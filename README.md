@@ -1,6 +1,6 @@
 # hdlbridge
 
-A lightweight command-line converter between VHDL, Verilog and SystemVerilog.
+A lightweight command-line converter between VHDL, Verilog, and SystemVerilog.
 
 ## Goals
 
@@ -18,7 +18,7 @@ A lightweight command-line converter between VHDL, Verilog and SystemVerilog.
 | SystemVerilog | Verilog, VHDL |
 
 VHDL to SystemVerilog comes first. SystemVerilog input goes through
-[sv2v](https://github.com/zachjs/sv2v) is currently the plan. Only synthesizable RTL is converted, not testbenches.
+[sv2v](https://github.com/zachjs/sv2v), which is currently the plan. Only synthesizable RTL is converted, not testbenches.
 
 ## Usage
 
