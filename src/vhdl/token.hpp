@@ -54,10 +54,9 @@ enum class token_kind {
     question_greater,    // ?>
     question_greater_eq, // ?>=
 
-    // Keywords: VHDL-93 plus the VHDL-2008 additions this project's RTL
-    // subset needs (see docs/PLAN.md section 1). PSL/verification-only
-    // 2008 keywords (property, sequence, cover, ...) are left out; they
-    // are out of scope and would otherwise never be recognized anyway.
+    // Keywords: VHDL-93 plus the VHDL-2008 additions this RTL subset needs (docs/PLAN.md section
+    // 1). PSL/verification-only 2008 keywords (property, sequence, cover, ...) are left out: out of
+    // scope, and never recognized anyway.
     kw_abs,
     kw_access,
     kw_after,

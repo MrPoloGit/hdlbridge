@@ -166,10 +166,9 @@ HB_TEST(parser_accepts_matching_end_label_case_insensitively)
 
 HB_TEST(parser_terminates_on_architecture_missing_begin)
 {
-    // Regression test: a fuzzer found that landing on 'end' while still
-    // in the declarative part (missing/corrupted 'begin') made
-    // recover_to_semicolon() a no-op, looping forever reporting the same
-    // diagnostic. The declarative-part loop must also stop at 'end'.
+    // Regression test: a fuzzer found landing on 'end' in the declarative part (missing/corrupted
+    // 'begin') made recover_to_semicolon() a no-op, looping forever. The declarative-part loop must
+    // also stop at 'end'.
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
@@ -585,10 +584,8 @@ HB_TEST(parser_does_not_accept_when_else_in_a_sequential_assignment)
     std::string vhdl_src =
         read_vhdl_snippet("parser/parser_does_not_accept_when_else_in_a_sequential_assignment.vhd");
     parse(vhdl_src, a, diagnostics);
-    // VHDL only allows 'when ... else' on a *concurrent* signal
-    // assignment; a sequential one inside a process must use 'if' or
-    // 'case' instead, so this is a parse error, not a silently-accepted
-    // extension.
+    // VHDL allows 'when ... else' only on a concurrent signal assignment; a sequential one in a
+    // process must use 'if' or 'case', so this is a parse error, not a silently accepted extension.
     HB_EXPECT(diagnostics.has_errors());
 }
 
@@ -766,13 +763,9 @@ HB_TEST(parser_parses_a_record_field_assignment_target_in_a_process)
 
 HB_TEST(parser_recovers_from_a_record_field_missing_a_semicolon)
 {
-    // Regression test: `make fuzz` found that a missing ';' after a
-    // record field looped forever (zero token progress each iteration),
-    // growing the diagnostics list without bound until out-of-memory --
-    // the same bug class as M1's "architecture missing 'begin'" finding.
-    // This must terminate (the real assertion here is that the test
-    // process doesn't hang or get OOM-killed); it's fine for it to
-    // report more errors along the way.
+    // Regression test: `make fuzz` found a missing ';' after a record field looping forever
+    // (no token progress), growing diagnostics until out-of-memory (an M1 bug class).
+    // It must terminate; reporting more errors along the way is fine.
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
@@ -783,10 +776,9 @@ HB_TEST(parser_recovers_from_a_record_field_missing_a_semicolon)
 
 HB_TEST(parser_recovers_from_a_port_default_with_unbalanced_parens)
 {
-    // Regression test: `make fuzz` found that a port's ':=' default with
-    // more ')' than '(' drove skip_default_expression's depth negative,
-    // so its depth==0-gated EOF check never fired -- an infinite loop,
-    // same bug class as the record-field test above. Must terminate.
+    // Regression test: `make fuzz` found a port's ':=' default with more ')' than '(' drove
+    // skip_default_expression's depth negative, so its depth==0-gated EOF check never fired: an
+    // infinite loop. Must terminate.
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
@@ -895,13 +887,9 @@ HB_TEST(parser_parses_an_open_port_in_a_port_map)
 
 HB_TEST(parser_parses_a_bare_component_style_instantiation_with_no_entity_keyword)
 {
-    // A bare name (no 'entity'/'component' keyword at all) is the
-    // historical component-instantiation form, which VHDL allows to
-    // omit 'component' entirely -- unlike a direct entity instantiation,
-    // whose 'entity' keyword is never optional. Whether a matching
-    // 'component' declaration (and, through it, an entity) actually
-    // exists is a lowering-level check, not a parse-level one; see
-    // test_lower.cpp.
+    // A bare name (no 'entity'/'component' keyword) is the historical component-instantiation form,
+    // which may omit 'component' (unlike a direct entity instantiation's 'entity' keyword). Whether
+    // a matching component_decl exists is a lowering check; see test_lower.cpp.
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src = read_vhdl_snippet(
@@ -916,11 +904,9 @@ HB_TEST(parser_parses_a_bare_component_style_instantiation_with_no_entity_keywor
 
 HB_TEST(parser_rejects_a_direct_entity_instantiation_with_no_library_prefix_but_recovers)
 {
-    // Checked directly against GHDL: 'entity sub' with no library
-    // prefix is rejected ('entity name expected'), unlike the implicit-
-    // component form, which has no 'entity' keyword at all and can be
-    // bare. Recovers by still treating the bare name as the entity
-    // name, so this doesn't mask the rest of the statement's own errors.
+    // Checked against GHDL: 'entity sub' with no library prefix is rejected ('entity name
+    // expected'), unlike the implicit-component form. Recovers by still treating the bare name as
+    // the entity name, so the statement's other errors are not masked.
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src = read_vhdl_snippet(
@@ -1221,13 +1207,9 @@ HB_TEST(parser_rejects_a_bare_return_statement_but_recovers)
 
 HB_TEST(parser_rejects_a_procedure_declaration)
 {
-    // Recovering cleanly past this one isn't promised: a 'procedure'
-    // declaration has its own nested 'begin'/'end', which
-    // recover_to_semicolon (deliberately stopping at a bare 'begin' or
-    // 'end' too, for the common case of a bad declaration right before
-    // the architecture's own 'begin') doesn't skip over -- a pre-
-    // existing recovery limitation for any unsupported declaration
-    // shaped this way, not specific to procedures.
+    // Clean recovery past this is not promised: a 'procedure' declaration has its own nested
+    // 'begin'/'end', which recover_to_semicolon (which stops at a bare 'begin' or 'end') does not
+    // skip. A pre-existing limitation for any unsupported declaration shaped this way.
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src = read_vhdl_snippet("parser/parser_rejects_a_procedure_declaration.vhd");

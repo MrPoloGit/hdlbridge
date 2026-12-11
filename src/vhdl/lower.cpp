@@ -31,22 +31,18 @@ std::string to_lower(std::string_view s)
     return r;
 }
 
-// Every vector-family type name this project lowers (std_logic_vector/
-// std_ulogic_vector/bit_vector/unsigned/signed) -- used to recognize a
-// genuinely unconstrained one (no range at all), real VHDL's own
-// polymorphic-width subprogram parameter (docs/CHECKLIST.md M4's
-// "NEORV32 whole core"; see lowerer::lower_function_specialization).
+// Every vector-family type name this project lowers (std_logic_vector, std_ulogic_vector,
+// bit_vector, unsigned, signed). Recognizes a genuinely unconstrained one (no range at all),
+// i.e. real VHDL's polymorphic-width subprogram parameter (see lower_function_specialization).
 bool is_vector_family_type_name(std::string_view lname)
 {
     return lname == "std_logic_vector" || lname == "std_ulogic_vector" || lname == "bit_vector" ||
            lname == "unsigned" || lname == "signed";
 }
 
-// VHDL std_logic/std_ulogic has nine values; SV only has four (0, 1, x,
-// z). This is the default "map" mapping (docs/PLAN.md section 5,
-// `nine-value` option): weak values collapse to their strength-implied
-// logic value, and everything else unknown becomes 'x'. An empty result
-// means `c` isn't a std_logic value at all.
+// VHDL std_logic/std_ulogic has nine values; SV has four (0, 1, x, z). This is the default
+// 'nine-value' map (docs/PLAN.md section 5): weak values collapse to their strength-implied value,
+// and everything else unknown becomes 'x'. Empty result means `c` is not a std_logic value.
 std::string_view map_bit_literal(char c)
 {
     switch (c) {
@@ -98,26 +94,9 @@ struct unconstrained_width_context {
     int width = 0;
 };
 
-// Folds a package constant's value expression against the constants
-// already known (earlier constants in the same package, in declaration
-// order). A literal, a name lookup, unary negate, +, -, *, / and (for an
-// if-generate condition, docs/CHECKLIST.md M4: see
-// lowerer::lower_if_generate, the only caller that ever produces one of
-// these) a comparison are all supported directly -- enough for the
-// derived-width constants real packages use (e.g. "ADDR_WIDTH : integer
-// := DATA_WIDTH / 8") and a generic-dependent if-generate condition
-// (e.g. "if WIDTH > 8 generate"). A single further case, 'integer(..)',
-// is the one bridge back from `fold_const_real_expr`'s own, separate
-// `ieee.math_real` folding (docs/CHECKLIST.md M4): real code's most
-// common use of that package is exactly the
-// "integer(ceil(log2(real(DEPTH))))" idiom for a memory's address
-// width, which needs a real-valued intermediate this function's own
-// `long long` can't represent, but always ends back in one real VHDL
-// itself also requires an explicit 'integer(..)' conversion for, which
-// is why that's the only math_real-shaped case handled here directly
-// rather than in the real-valued function itself. This still isn't
-// general constant folding: no other functions, no non-integer types,
-// and no 'and'/'or'/'not' are supported.
+// Folds a package constant's value against earlier constants in the same package. Supports
+// literals, names, unary -/+, + - * /, comparisons (if-generate conditions): enough for derived
+// widths like "ADDR_WIDTH : integer := DATA_WIDTH / 8". 'integer(..)' bridges fold_const_real_expr.
 std::optional<long long> fold_const_expr(const expr &e, const constant_table &known,
                                          const unconstrained_width_context &unconstrained = {})
 {
@@ -187,10 +166,8 @@ std::optional<long long> fold_const_expr(const expr &e, const constant_table &kn
         case binary_op::gte:
             return *a >= *b ? 1 : 0;
         case binary_op::pow: {
-            // VHDL itself requires a non-negative exponent for an
-            // integer base (LRM 9.2.5: a negative one only ever makes
-            // sense for a real-typed base, which this folder doesn't
-            // handle at all).
+            // VHDL requires a non-negative exponent for an integer base (LRM 9.2.5); a negative one
+            // only makes sense for a real base, which this folder never handles.
             if (*b < 0) {
                 return std::nullopt;
             }
@@ -222,19 +199,9 @@ std::optional<long long> fold_const_expr(const expr &e, const constant_table &kn
     }
 }
 
-// The 'ieee.math_real' side of constant folding (docs/CHECKLIST.md M4):
-// a narrow, separate real-valued mirror of `fold_const_expr` above, for
-// exactly the functions that package's own most common RTL idiom needs
-// -- computing a memory's address width from its depth, e.g.
-// "integer(ceil(log2(real(DEPTH))))". 'real(..)' is the one bridge *into*
-// this from the integer world (the reverse of `fold_const_expr`'s own
-// 'integer(..)' case); 'ceil', 'floor', 'sqrt' and 'log2' are its single-
-// argument functions, and +, -, *, / between two already-real
-// subexpressions are supported too, for the rarer case of real
-// arithmetic before a final 'ceil'/'floor'. Nothing here ever reaches
-// emitted SV text directly: every value folded through this always ends
-// at an 'integer(..)' conversion back in `fold_const_expr`, which is the
-// only thing a width or a generic default can actually use.
+// The ieee.math_real side of constant folding (docs/CHECKLIST.md M4): a narrow real-valued mirror
+// of fold_const_expr, e.g. "integer(ceil(log2(real(DEPTH))))" for a memory's address width.
+// Nothing here reaches emitted SV: every value ends at 'integer(..)' in fold_const_expr.
 std::optional<double> fold_const_real_expr(const expr &e, const constant_table &known)
 {
     switch (e.kind) {
@@ -453,52 +420,29 @@ class lowerer
                                 int column, std::vector<ir::connection> &out);
     void lower_component_decl(const component_decl &c);
 
-    // Lowers one architecture-local 'function' declaration into a
-    // genuinely separate ir::function (docs/CHECKLIST.md M4's
-    // "subprograms"); registers it into functions_ so later calls to it
-    // (never earlier ones -- see this method's own implementation) are
-    // recognized by lower_expr's own 'call' case. Returns nullopt,
-    // having already reported why, if its name collides with an
-    // existing function/component/entity or any part of it fails to
-    // lower.
+    // Lowers one architecture-local 'function' into a separate ir::function (docs/CHECKLIST.md M4's
+    // "subprograms") and registers it in functions_, so only later calls are recognized. Returns
+    // nullopt, having reported why, on a name collision or a lowering failure.
     std::optional<ir::function> lower_function_decl(const function_decl &f);
 
-    // Lowers one already-constant-shaped element of a memory's own
-    // initial value (docs/CHECKLIST.md M4's "memory init"): a literal
-    // value only -- a general expression (even one that happens to fold,
-    // e.g. another constant's name) isn't accepted, since a real
-    // elaboration-time memory initializer in practice is always written
-    // as a literal. Returns nullptr, having already reported why, for
-    // anything else.
+    // Lowers one element of a memory's initial value (docs/CHECKLIST.md M4): a literal only.
+    // Elaboration-time initializers are always literals, so a general expression, even one that
+    // folds, is rejected. Returns nullptr, having reported why.
     ir::expr *lower_constant_literal(const expr &e, std::string_view signal_name);
-    // Lowers an array-typed signal's own ':=' default (either an
-    // array_aggregate's positional list or an others_fill) into `out`,
-    // one already-lowered literal per element, matching `t.array_depth`
-    // exactly. Reports a clear error, leaving `out` empty, for anything
-    // else (a plain, un-parenthesized default, a wrong element count, or
-    // a non-literal element).
+    // Lowers an array-typed signal's ':=' default (positional list or others_fill) into `out`, one
+    // literal per element, matching `t.array_depth`. Reports an error and leaves `out` empty for
+    // anything else (a bare default, a wrong element count, or a non-literal element).
     void lower_array_initial_value(const expr &default_value, const ir::type &t,
                                    std::string_view signal_name, std::vector<ir::expr *> &out);
 
-    // Lowers a concurrent assert statement into a synthetic, always-
-    // re-evaluating process containing just the one assertion -- real
-    // VHDL already gives a concurrent assertion exactly that
-    // "re-evaluate whenever anything it reads changes" meaning a plain
-    // combinational process has, so no new IR shape is needed for it.
+    // Lowers a concurrent assert into a synthetic, always-re-evaluating process holding just that
+    // assertion. A concurrent assertion already re-evaluates whenever what it reads changes, the
+    // meaning a combinational process has, so no new IR shape is needed.
     ir::process lower_concurrent_assert(const concurrent_assert &a);
 
-    // Lowers one concurrent region's own signal declarations and
-    // concurrent statements -- shared between the architecture's own
-    // top-level content and each of its (transparent) block statements,
-    // see block_decl's own doc comment (a block's own *types*, if any,
-    // are lowered separately by the caller, same as the architecture's
-    // own already were by the time this is ever called: see run()).
-    // Appends to the caller's
-    // `assigns_out`/`processes_out`/`instances_out` (never replaces
-    // them, since a block's contents join the same flat lists the
-    // architecture's own do); `process_index` threads through across
-    // every call so read-after-write shadow names stay unique module-
-    // wide, not just within one call.
+    // Lowers one concurrent region's signals and concurrent statements, shared by the architecture
+    // and each transparent block (block_decl). Appends to the output lists, not replacing them;
+    // `process_index` threads through so read-after-write shadow names stay unique module-wide.
     void lower_block_contents(std::span<signal_decl> signal_decls,
                               std::span<concurrent_assign> raw_assigns,
                               std::span<process_stmt> raw_processes,
@@ -536,10 +480,9 @@ class lowerer
     std::unordered_map<std::string, std::string_view> raw_shadow_; // active during one comb process
     std::vector<ir::signal> signals_;
 
-    // One declared enumeration type's encoding: `name` is its own
-    // original spelling (for lower_subtype's result), `width` its
-    // ceil(log2(count)) encoding width, `literal_spellings` its
-    // literals' original spellings in declaration (encoding) order.
+    // One declared enumeration type's encoding: `name` is its original spelling (for
+    // lower_subtype), `width` its ceil(log2(count)) encoding width, and `literal_spellings` its
+    // literals' original spellings in encoding order.
     struct enum_info {
         std::string_view name;
         int width;
@@ -565,30 +508,23 @@ class lowerer
     };
     std::unordered_map<std::string, record_info> record_types_; // lowercase type name
 
-    // One of this entity's own declared generics: `name` is its own
-    // original spelling (for symbolic emission, see
-    // resolve_vector_width), `value` its default's folded value (used
-    // for hdlbridge's own internal bookkeeping only -- see
-    // ir::type::width_expr).
+    // One of this entity's declared generics: `name` is its original spelling (for symbolic
+    // emission, see resolve_vector_width); `value` is its default's folded value, used only for
+    // internal bookkeeping (see ir::type::width_expr).
     struct generic_info {
         std::string_view name;
         long long value;
     };
     std::unordered_map<std::string, generic_info> generics_; // lowercase name
 
-    // One 'component' declared in this architecture (docs/CHECKLIST.md
-    // M4): its own declared generic/port names, in declaration order,
-    // exactly the shape entity_signature already is -- an instantiation
-    // of it is checked against this, never against the entity it binds
-    // to by name (see instance_decl's own doc comment).
+    // One 'component' declared in this architecture (docs/CHECKLIST.md M4): its generic and port
+    // names, in declaration order. An instantiation is checked against this, never against the
+    // entity it binds to by name (see instance_decl).
     std::unordered_map<std::string, entity_signature> components_; // lowercase name
 
-    // One 'function' declared in this architecture (docs/CHECKLIST.md
-    // M4's "subprograms"): its own declared spelling (every call site
-    // is emitted using this, not the call's own spelling, matching how
-    // an instantiated entity's own name is always used over a
-    // component's bare instantiation label) and parameter count, enough
-    // to check a call against.
+    // One 'function' declared in this architecture (docs/CHECKLIST.md M4's "subprograms"): its
+    // spelling and parameter count, enough to check a call. Every call site is emitted with this
+    // spelling, not the call's own, as an instance uses its entity's name.
     struct function_info {
         std::string_view name;
         std::size_t param_count;
@@ -598,37 +534,24 @@ class lowerer
     };
     std::unordered_map<std::string, function_info> functions_; // lowercase name
 
-    // A function with a genuinely unconstrained vector parameter (real
-    // VHDL's own polymorphic-width subprogram, e.g. NEORV32's
-    // 'or_reduce_f(d : std_ulogic_vector)'): never lowered up front like
-    // functions_ above, since there is no single SV function signature
-    // for it -- see lower_function_specialization. Kept as the raw,
-    // unlowered declaration; a call site lowers (or reuses) one
-    // concrete-width specialization of it, lazily, from the actual
-    // argument's own resolved width.
+    // A function with a genuinely unconstrained vector parameter (NEORV32's 'or_reduce_f(d :
+    // std_ulogic_vector)'). No single SV signature exists, so it is kept raw; each call lazily
+    // builds or reuses one concrete-width specialization (lower_function_specialization).
     std::unordered_map<std::string, const function_decl *> unconstrained_functions_;
 
-    // Every specialization already built so far (mangled name, e.g.
-    // 'or_reduce_f_8', lowercase-keyed for dedup) and its own lowered
-    // ir::function, in first-built order -- merged into the module's
-    // own functions list at the very end of run().
+    // Specializations built so far (mangled name, e.g. 'or_reduce_f_8', lowercase-keyed for dedup)
+    // and their lowered ir::function, in build order. Merged into the module's functions at the end
+    // of run().
     std::unordered_set<std::string> specialized_names_;
     std::vector<ir::function> specializations_;
-    // Marked while its own body is being lowered, so a specialization
-    // that calls itself (at the same width) is a clear "recursion isn't
-    // supported" error, the same stance an ordinary function already
-    // takes, rather than unbounded C++ recursion in this lowerer itself.
+    // Set while a specialization's body is lowered, so a self-call at the same width is a clear
+    // "recursion isn't supported" error, as for ordinary functions, instead of unbounded C++
+    // recursion.
     std::unordered_set<std::string> specializing_names_;
 
-    // While lowering one specialization's own body: every unconstrained
-    // parameter's own lowercase name (more than one exactly when they
-    // all had to agree on the same actual width, e.g. 'sel_suv_f's own
-    // 't'/'f') and this specialization's concrete width, so an
-    // attribute on any of them ('length/'low/'high, or a for loop's own
-    // '<name>'range') resolves against a real number instead of
-    // erroring as it would for a genuine runtime-unknown width. Saved
-    // and restored around each specialization the same way loop_vars_
-    // is, in case one specialization's body itself calls another.
+    // While lowering one specialization: each unconstrained parameter's name (several if
+    // they share a width, e.g. 'sel_suv_f's 't'/'f'), so 'length/'low/'high resolve.
+    // Saved and restored around each one, like loop_vars_, in case one calls another.
     std::optional<std::pair<std::vector<std::string>, int>> unconstrained_param_width_;
 
     // The enclosing function's declared return type, so an ambiguous
@@ -636,14 +559,9 @@ class lowerer
     // Saved/restored the same way unconstrained_param_width_ is.
     std::optional<ir::type> current_return_type_;
 
-    // A for-generate's own loop variable, while lowering one unrolled
-    // iteration of its body (lower_for_generate): a plain reference to
-    // it resolves through the same chain lower_expr's 'name' case
-    // already checks for constants_/generics_, folding to this
-    // iteration's literal value -- it never reaches emitted text as a
-    // real identifier, since the loop itself is fully unrolled, not
-    // emitted as SV's own 'generate for' (see for_generate_decl's own
-    // doc comment).
+    // A for-generate's loop variable while lowering one unrolled iteration (lower_for_generate): a
+    // reference folds through the constants_/generics_ lookup to this iteration's literal. It never
+    // reaches emitted text, since the loop is fully unrolled (see for_generate_decl).
     std::unordered_map<std::string, long long> loop_vars_; // lowercase name
 
     // Every whole-signal driver (a concurrent assignment, or a process
@@ -674,11 +592,9 @@ void lowerer::declare(std::string_view name, ir::type t)
     spelling_[lname] = name;
 }
 
-// Checks `name` (case-insensitively) against every name declared so far
-// anywhere in this module -- ports, signals and process-local variables
-// all end up as SV declarations in the same module scope, so a collision
-// between any two of them would be an invalid, silently-wrong emission
-// rather than a VHDL-level error. Reports and returns false on collision.
+// Checks `name` (case-insensitively) against every name declared so far in this module. Ports,
+// signals and process variables all share one SV module scope, so a collision would emit invalid SV
+// silently, not a VHDL-level error. Reports and returns false on collision.
 bool lowerer::declare_unique(std::string_view name, int line, int column, std::string_view what)
 {
     std::string lname = to_lower(name);
@@ -705,13 +621,9 @@ std::string_view lowerer::arena_string(const std::string &s)
     return std::string_view(data, s.size());
 }
 
-// Resolves one range bound: `name` empty means `offset` is already the
-// literal value (the common case); otherwise `name` must be a package
-// constant visible here, and the bound is its value plus `offset`. A
-// *generic* reference does not come through here -- see
-// resolve_vector_width, which checks for one first and keeps the result
-// symbolic instead of baking its default value into a number the way a
-// package constant already (acceptably) is.
+// Resolves one range bound: an empty `name` means `offset` is the literal; otherwise `name` must be
+// a visible package constant and the bound is its value plus `offset`. Generic references are
+// checked first in resolve_vector_width and stay symbolic there, not baked into a number.
 std::optional<int> lowerer::resolve_bound(std::string_view name, int offset, int line, int column)
 {
     if (name.empty()) {
@@ -729,14 +641,9 @@ std::optional<int> lowerer::resolve_bound(std::string_view name, int offset, int
     return static_cast<int>(it->second) + offset;
 }
 
-// Resolves a for-generate's own range bound (docs/CHECKLIST.md M4):
-// unlike resolve_bound (used for a vector's or array's width, where
-// baking a generic's value in would be a real, documented correctness
-// gap -- see resolve_vector_width), a for-generate's own bound always
-// gets baked in anyway, since the whole loop is unrolled at conversion
-// time regardless (there is no symbolic form left to preserve in the
-// output either way); so a generic, or an enclosing for-generate's own
-// loop variable, is accepted here too, not just a package constant.
+// Resolves a for-generate's range bound. Unlike resolve_bound (see resolve_vector_width), a generic
+// or enclosing loop variable is accepted too: the loop is unrolled anyway, so nothing stays
+// symbolic and baking the value in is harmless. Not just a package constant.
 std::optional<int> lowerer::resolve_generate_bound(std::string_view name, int offset, int line,
                                                    int column)
 {
@@ -763,12 +670,9 @@ std::optional<int> lowerer::resolve_generate_bound(std::string_view name, int of
     return std::nullopt;
 }
 
-// A sequential for loop's own bound (see stmt_kind::for_loop's own doc
-// comment): either the ordinary shape (delegated to
-// resolve_generate_bound unchanged), or '<attribute_base>'length
-// [+N|-N]', resolved against the unconstrained parameter currently
-// being specialized -- the same stance resolve_vector_width's own
-// `first_bound_attribute_base` handling already takes.
+// A sequential for loop's bound (see stmt_kind::for_loop): either the ordinary shape (delegated to
+// resolve_generate_bound) or '<attribute_base>'length [+N|-N]', resolved against the unconstrained
+// parameter being specialized (as in resolve_vector_width's first_bound_attribute_base).
 std::optional<int> lowerer::resolve_for_loop_bound(std::string_view name,
                                                    std::string_view attribute_base, int offset,
                                                    int line, int column)
@@ -786,10 +690,9 @@ std::optional<int> lowerer::resolve_for_loop_bound(std::string_view name,
     return unconstrained_param_width_->second + offset;
 }
 
-// A bound that has to be a general expression, e.g. '(d'length/4)-1'
-// (a for loop's own bound or a constant-bounded slice read's): folded
-// like lower_pow's own '**' operand, plus an unconstrained parameter's
-// own '<name>'length/'high/'low while one is being specialized.
+// A bound that must be a general expression, e.g. '(d'length/4)-1' (a for loop bound or a
+// constant-bounded slice): folded like lower_pow's '**' operand, plus an unconstrained parameter's
+// 'length/'high/'low while one is specialized.
 std::optional<int> lowerer::fold_bound_expr(const expr &e)
 {
     constant_table fold_scope = constants_;
@@ -815,10 +718,9 @@ std::optional<int> lowerer::fold_bound_expr(const expr &e)
     return static_cast<int>(*folded);
 }
 
-// Whether `lname` (already lowercase) is one of the unconstrained
-// parameters currently being specialized (see
-// lower_function_specialization) -- more than one exactly when they
-// all had to agree on the same actual width.
+// Whether `lname` (lowercase) is one of the unconstrained parameters being specialized
+// (lower_function_specialization). More than one only when they all had to agree on the same actual
+// width.
 bool lowerer::is_unconstrained_param_name(std::string_view lname) const
 {
     if (!unconstrained_param_width_) {
@@ -828,11 +730,9 @@ bool lowerer::is_unconstrained_param_name(std::string_view lname) const
     return std::find(names.begin(), names.end(), lname) != names.end();
 }
 
-// Resolves a 'string' subtype's declared length: either the ordinary
-// simple shape (same resolution resolve_vector_width uses), or the
-// 'string'-only '<name>'length [+|-|*|/ N]' low bound, resolved against
-// the unconstrained parameter being specialized. Always a clear error
-// on failure -- there's no "couldn't resolve" fallback here.
+// Resolves a 'string' subtype's declared length: the ordinary shape (as resolve_vector_width does),
+// or the 'string'-only '<name>'length [+|-|*|/ N]' low bound against the parameter being
+// specialized. Always a clear error on failure.
 std::optional<int> lowerer::resolve_string_length(const subtype_indication &t)
 {
     std::optional<int> first =
@@ -880,21 +780,9 @@ std::optional<int> lowerer::resolve_string_length(const subtype_indication &t)
     return std::abs(*first - second) + 1;
 }
 
-// Resolves a std_logic_vector/bit_vector/unsigned/signed subtype's
-// width (`is_signed` is filled in by the caller): the plain
-// literal/package-constant case `resolve_bound` already covers for both
-// bounds, or -- new for this bullet -- a generic sizing the vector's own
-// width, in exactly the one shape docs/PLAN.md's 'generic-width: keep'
-// default is for: a generic name (optionally with a literal '+N'/'-N'
-// offset) as the HIGH bound, and a plain literal 0 as the LOW bound,
-// 'downto'. That shape keeps the result's width genuinely symbolic (a
-// real SV 'parameter' still controls it, see ir::type::width_expr)
-// instead of baking the generic's default value into a number that
-// would silently stop tracking the parameter the moment anything ever
-// specializes it differently. Anything else involving a generic
-// (ascending, a non-zero low bound, a generic in the low bound, two
-// generics) falls through to resolve_bound, whose own error already
-// explains the one shape that is supported.
+// Resolves a vector subtype's width (`is_signed` set by caller). Constant bounds: resolve_bound.
+// A generic as HIGH bound (optional '+N'/'-N'), literal 0 LOW, 'downto', stays symbolic
+// (ir::type::width_expr); other generic shapes fall to resolve_bound.
 std::optional<ir::type> lowerer::resolve_vector_width(const subtype_indication &t)
 {
     if (!t.first_bound_attribute_base.empty()) {
@@ -929,10 +817,8 @@ std::optional<ir::type> lowerer::resolve_vector_width(const subtype_indication &
         !t.first_bound_name.empty()) {
         auto git = generics_.find(to_lower(t.first_bound_name));
         if (git != generics_.end()) {
-            // `high` is the resolved HIGH bit index (the low bound is
-            // always the literal 0 checked above), so the width is one
-            // more than it, same as the general "abs(high - low) + 1"
-            // below.
+            // `high` is the resolved HIGH bit index (the low bound is always the literal 0), so the
+            // width is high + 1, as in the general "abs(high - low) + 1" below.
             long long high = git->second.value + t.first_bound;
             long long width = high + 1;
             if (width < 1) {
@@ -973,10 +859,9 @@ std::optional<ir::type> lowerer::resolve_vector_width(const subtype_indication &
     return ir::type{std::abs(*first - *second) + 1, false, {}, 0, {}, {}};
 }
 
-// Only the enumeration-type form reaches here (the parser rejects every
-// other 'type' declaration). Literal order is encoding order (the first
-// literal is 0), matching both VHDL's and SV's own default; the width is
-// the smallest that fits (ceil(log2(count)), minimum 1 bit).
+// Only the enumeration form reaches here (the parser rejects other 'type' declarations). Literal
+// order is encoding order (first literal is 0), matching VHDL and SV defaults. Width is the
+// smallest that fits: ceil(log2(count)), minimum 1 bit.
 void lowerer::lower_type_decl(const type_decl &t)
 {
     if (t.is_array) {
@@ -1010,11 +895,9 @@ void lowerer::lower_type_decl(const type_decl &t)
     enum_types_[to_lower(t.name)] = enum_info{t.name, width, std::move(spellings)};
 }
 
-// 'type <name> is array (<bound> to|downto <bound>) of <element>;'.
-// `element` can be any subtype_indication lower_subtype already handles
-// -- std_logic, a vector, or even a previously declared enumeration type
-// -- so a memory of enum-typed words works the same way a plain one
-// does, with no extra code.
+// 'type <name> is array (<bound> to|downto <bound>) of <element>;'. `element` can be any subtype
+// lower_subtype handles (std_logic, a vector, or an enum type), so a memory of enum-typed words
+// needs no extra code.
 void lowerer::lower_array_type_decl(const type_decl &t)
 {
     if (!declare_unique(t.name, t.line, t.column, "type")) {
@@ -1057,13 +940,9 @@ void lowerer::lower_array_type_decl(const type_decl &t)
     array_types_[to_lower(t.name)] = array_info{depth, *element};
 }
 
-// 'type <name> is record <field> : <type>; ... end record;'. A field's
-// name lives in its own record's namespace, not the module's flat one
-// (SV struct members are always accessed as 'recordvar.field', so they
-// can't collide with a signal or port the way a signal, port, variable,
-// enum literal or type name all could) -- only the *type* name itself
-// goes through declare_unique, and field names only need to be unique
-// within their own record.
+// 'type <name> is record <field> : <type>; ... end record;'. Field names live in their record's
+// namespace (SV accesses them as 'recordvar.field', so they cannot collide with other names). Only
+// the type name goes through declare_unique; fields need only be unique within their record.
 void lowerer::lower_record_type_decl(const type_decl &t)
 {
     if (t.fields.empty()) {
@@ -1120,11 +999,9 @@ std::optional<ir::type> lowerer::lower_subtype(const subtype_indication &t)
         return ir::type{1, false, {}, 0, {}, {}};
     }
     if (lname == "integer" || lname == "natural" || lname == "positive") {
-        // VHDL's own `integer` is at least 32-bit signed, and exactly 32
-        // in GHDL (this project's own equivalence oracle); `natural`/
-        // `positive` are just range-constrained subtypes of it, with no
-        // range check attempted here (same stance entity generics already
-        // take on these three types, see run()'s own generic loop).
+        // VHDL's `integer` is at least 32-bit signed (exactly 32 in GHDL, this project's
+        // equivalence oracle). `natural`/`positive` are range-constrained subtypes of it, with no
+        // range check here, as entity generics also do (see run()'s generic loop).
         if (t.has_constant_range) {
             report(t.line, t.column, std::format("'{}' cannot have a range constraint", t.name));
             return std::nullopt;
@@ -1153,12 +1030,9 @@ std::optional<ir::type> lowerer::lower_subtype(const subtype_indication &t)
                    "positive-indexed form every string index in this project assumes)");
             return std::nullopt;
         }
-        // The declared length only matters for pre-sizing a local before
-        // an indexed write (SV's 'string' never auto-extends on one);
-        // reused into `ir::type::width` below, 0 meaning "unresolved,
-        // don't pre-size" -- correct only for a genuinely unconstrained
-        // parameter, never written by index before the caller's value
-        // arrives. A constraint that can't resolve is a clear error.
+        // The declared length only pre-sizes a local before an indexed write (SV's 'string' never
+        // auto-extends). It becomes `ir::type::width`, 0 meaning unresolved: correct only for an
+        // unconstrained parameter, which is never indexed before the caller's value arrives.
         std::optional<int> length;
         if (t.has_constant_range || !t.string_length_base.empty()) {
             length = resolve_string_length(t);
@@ -1269,10 +1143,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
             }
             auto literal = enum_literals_.find(lname);
             if (literal != enum_literals_.end()) {
-                // Passed through verbatim, not resolved to a number: the
-                // emitted SV 'typedef enum' declares this exact name as a
-                // real identifier, which reads far better than a magic
-                // number and keeps SV's own type checking on the value.
+                // Passed through verbatim, not resolved to a number: the emitted SV 'typedef enum'
+                // declares this exact name, which reads better than a magic number and keeps SV's
+                // type checking on the value.
                 auto *node = arena_.make<ir::expr>();
                 node->kind = ir::expr_kind::name;
                 node->text = literal->second;
@@ -1280,11 +1153,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
             }
             auto generic = generics_.find(lname);
             if (generic != generics_.end()) {
-                // Also passed through verbatim, not folded to its
-                // default's number: it is a real SV 'parameter' in the
-                // output (see ir::generic), so a plain reference to it
-                // stays genuinely parameterized too, not just its own
-                // width bound (ir::type::width_expr).
+                // Also passed through verbatim, not folded to its default: it is a real SV
+                // 'parameter' (see ir::generic), so a plain reference stays parameterized, not just
+                // its width bound (ir::type::width_expr).
                 auto *node = arena_.make<ir::expr>();
                 node->kind = ir::expr_kind::name;
                 node->text = generic->second.name;
@@ -1296,11 +1167,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
             }
             auto loop_var = loop_vars_.find(lname);
             if (loop_var != loop_vars_.end()) {
-                // Unlike a generic, this *is* folded to a plain literal:
-                // the loop itself is fully unrolled before this is ever
-                // reached, so there is no identifier left in the output
-                // for it to stay symbolic as (see loop_vars_'s own doc
-                // comment).
+                // Unlike a generic, this is folded to a plain literal: the loop is fully unrolled
+                // before this is reached, so no identifier remains in the output for it to stay
+                // symbolic as (see loop_vars_).
                 auto *node = arena_.make<ir::expr>();
                 node->kind = ir::expr_kind::int_const;
                 node->text = arena_string(std::to_string(loop_var->second));
@@ -1400,20 +1269,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
     }
     case expr_kind::call: {
         std::string lcallee = to_lower(e.callee);
-        // A call-shaped name that's actually a declared array signal is
-        // an element read, 'mem(addr)'; the exact same shape on a plain
-        // vector signal (not array_depth > 0: an ordinary
-        // std_logic_vector/unsigned/signed, never enum or record) is
-        // VHDL's own single-bit dynamic selection, 'vec(i)' -- the
-        // common case a for-generate loop variable needs (see
-        // for_generate_decl), unlike a constant-bounded slice
-        // ('vec(7 downto 0)'), which is a different grammar shape
-        // entirely (a range, not a call) handled elsewhere. Either way
-        // VHDL has no separate indexing syntax, it looks exactly like a
-        // function call, so this is checked before any of the builtin
-        // function names below (a signal name can't collide with one of
-        // those anyway, since they're never valid VHDL identifiers for
-        // anything else).
+        // A call-shaped name that is a declared array signal is an element read, 'mem(addr)'.
+        // On a plain vector (array_depth 0) it is 'vec(i)', e.g. a for-generate loop variable.
+        // VHDL has no separate index syntax, so this is checked before the builtin names.
         const ir::type *array_type = lookup(e.callee);
         // A 'string' is always indexable too (its own `width` is
         // meaningless, see lower_subtype), the same exception the
@@ -1454,10 +1312,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
                        std::format("'{}' expects exactly one argument", e.callee));
                 return placeholder();
             }
-            // Unlike unsigned(..), this isn't a no-op: an undeclared-signed
-            // SV value already behaves as unsigned, so making numeric_std's
-            // signed semantics (sign-extension on widening, signed
-            // comparison, ...) actually happen needs an explicit $signed().
+            // Unlike unsigned(..), this is not a no-op: an undeclared-signed SV value already
+            // behaves as unsigned, so numeric_std's signed semantics (sign-extension, signed
+            // comparison, ...) need an explicit $signed().
             auto *node = arena_.make<ir::expr>();
             node->kind = ir::expr_kind::signed_cast;
             node->a = lower_expr(*e.args[0]);
@@ -1479,11 +1336,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
             }
             auto *node = arena_.make<ir::expr>();
             node->kind = ir::expr_kind::binary;
-            // shift_left is always logical (fills with '0'); shift_right is
-            // emitted as '>>>', which SV only treats as arithmetic
-            // (sign-filling) for a $signed(..)-wrapped operand and as plain
-            // logical otherwise -- exactly shift_right's own signed/unsigned
-            // distinction, so no separate "logical shift_right" op is needed.
+            // shift_left is always logical (fills with '0'). shift_right emits '>>>', which SV
+            // treats as arithmetic only for a $signed(..) operand and logical otherwise, which is
+            // exactly shift_right's signed/unsigned split, so no separate op is needed.
             node->bop = lcallee == "shift_left" ? ir::binary_op::shl : ir::binary_op::shr;
             node->a = lower_expr(*e.args[0]);
             node->b = lower_expr(*e.args[1]);
@@ -1527,12 +1382,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
         return placeholder();
     }
     case expr_kind::attribute: {
-        // 'length/'low/'high on the unconstrained parameter currently
-        // being specialized (see lower_function_specialization):
-        // resolved against its real, now-known width, the same "0 to
-        // width-1" indexing this project already uses for every vector
-        // everywhere else (see is_vector_family_type_name's own doc
-        // comment).
+        // 'length/'low/'high on the unconstrained parameter being specialized
+        // (lower_function_specialization) resolve against its now-known width, using the same "0 to
+        // width-1" indexing used for every vector (see is_vector_family_type_name).
         if (is_unconstrained_param_name(to_lower(e.text))) {
             std::string lattr = to_lower(e.callee);
             int width = unconstrained_param_width_->second;
@@ -1566,10 +1418,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
         return node;
     }
     case expr_kind::field: {
-        // Only one level deep ('a.field', not 'a.b.c'): the parser only
-        // ever builds this with a plain name as the base (see
-        // parse_name_or_call_or_attribute), so this is always true, not
-        // a real restriction being checked here.
+        // Only one level deep ('a.field', not 'a.b.c'): the parser only builds this with a plain
+        // name as base (parse_name_or_call_or_attribute), so this is always true, not a restriction
+        // checked here.
         std::string lname = to_lower(e.a->text);
         const ir::type *base_type = lookup(e.a->text);
         if (!base_type || base_type->record_type_name.empty()) {
@@ -1602,10 +1453,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
         return node;
     }
     case expr_kind::array_aggregate:
-        // Only ever built by parse_initial_value, for a signal's own
-        // ':=' default; lower_block_contents's own signal-declaration
-        // loop consumes that directly (lower_array_initial_value), never
-        // through this general expression lowerer.
+        // Only built by parse_initial_value for a signal's ':=' default. lower_block_contents'
+        // signal loop consumes it directly (lower_array_initial_value), never through this general
+        // expression lowerer.
         report(e.line, e.column,
                "a parenthesized element list ('(v0, v1, ..)') is only supported as a memory "
                "signal's own initial value, not here");
@@ -1618,21 +1468,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
     return placeholder(); // unreachable
 }
 
-// VHDL 'mod' takes the sign of the *right* operand; SV has only one
-// "%"-shaped operator, matching VHDL 'rem' (sign of the left operand).
-// The textbook "floor-mod from rem" identity, ((a % b) + b) % b, is only
-// exact under infinite-precision arithmetic: in fixed-width two's-
-// complement hardware, the intermediate (a % b) + b can itself overflow
-// on exactly the inputs where no correction was even needed (a and b
-// already the same sign), silently corrupting the result -- a real bug
-// a previous version of this function had, caught by `make equiv`'s
-// formal check, not by hand-picked simulation vectors.
-//
-// The correct, overflow-free fix only adds b when a correction is
-// actually required (r = a rem b is non-zero and its sign differs from
-// b's): r and b then have *opposite* signs, so |r + b| < |b| always --
-// strictly smaller in magnitude than b itself, which is representable,
-// so the addition can never overflow.
+// VHDL 'mod' takes the sign of the *right* operand; SV's "%" matches 'rem' (left operand's sign).
+// ((a % b) + b) % b is exact only with infinite precision and overflows on inputs needing no fix
+// (caught by `make equiv`). Adding b only when a correction is needed keeps |r + b| < |b|.
 ir::expr *lowerer::lower_record_aggregate(const expr &e)
 {
     std::vector<ir::expr *> values;
@@ -1647,10 +1485,9 @@ ir::expr *lowerer::lower_record_aggregate(const expr &e)
     return node;
 }
 
-// A constant-bounded slice read, e.g. 'd(hi downto lo)' as a call
-// argument: both bounds are folded with fold_bound_expr. Only a plain
-// vector-family name (never an enum, record, memory or 'string') is
-// accepted as the base.
+// A constant-bounded slice read, e.g. 'd(hi downto lo)' as a call argument: both bounds are folded
+// with fold_bound_expr. Only a plain vector-family name (never an enum, record, memory or 'string')
+// is accepted as the base.
 ir::expr *lowerer::lower_slice_read(const expr &e)
 {
     const ir::type *t = lookup(e.a->text);
@@ -1688,10 +1525,9 @@ ir::expr *lowerer::lower_slice_read(const expr &e)
     return node;
 }
 
-// '**' only ever lowers when both sides fold, at conversion time, to a
-// literal, constant, generic or already-unrolled loop variable (the
-// same `fold_scope` lower_if_generate's own condition folding uses):
-// there is no synthesizable SV operator for a general runtime power.
+// '**' lowers only when both sides fold at conversion time to a literal, constant, generic or
+// unrolled loop variable (the same fold_scope lower_if_generate uses). There is no synthesizable SV
+// operator for a general runtime power.
 ir::expr *lowerer::lower_pow(const expr &e)
 {
     constant_table fold_scope = constants_;
@@ -1777,22 +1613,17 @@ ir::expr *lowerer::lower_mod(const expr &e)
     return result;
 }
 
-// Finds the width and effective signedness of `e`, for 'resize' (which
-// needs to know how many bits to add or drop). Only a bare name,
-// optionally wrapped in a single unsigned(..)/signed(..) cast -- by far
-// the common case in real RTL -- is supported; nullopt means "don't
-// know", and the caller reports that as an error rather than guessing.
+// Finds the width and effective signedness of `e`, for 'resize'. Only a bare name, optionally
+// wrapped in one unsigned(..)/signed(..) cast (by far the common case), is supported; nullopt means
+// "don't know" and the caller reports an error.
 std::optional<lowerer::operand_info> lowerer::resolve_operand_info(const expr &e)
 {
     if (e.kind == expr_kind::name) {
         const ir::type *t = lookup(e.text);
         if (!t || !t->enum_type_name.empty() || !t->width_expr.empty()) {
-            // An enumeration type is never a valid numeric operand; nor
-            // is a generic-dependent width -- resize/rotate/abs's sign-
-            // bit slice all need to bake a real bit index into the
-            // output text, which would silently stop tracking the
-            // generic the moment it's ever specialized differently (the
-            // same reasoning resolve_vector_width documents).
+            // An enum is never a valid numeric operand, nor is a generic-dependent width:
+            // resize/rotate/abs bake a sign-bit index into the output, so need a fixed width
+            // (see resolve_vector_width).
             return std::nullopt;
         }
         return operand_info{t->width, t->is_signed};
@@ -1908,10 +1739,9 @@ ir::expr *lowerer::lower_resize(const expr &e)
         return node;
     }
 
-    // Truncating. For unsigned, just the low new_width bits. For signed,
-    // numeric_std's resize keeps the *original* sign bit plus the low
-    // new_width-1 bits -- not simply the low new_width bits, which could
-    // silently change the sign if the dropped bits didn't all match it.
+    // Truncating. For unsigned, keep the low new_width bits. For signed, numeric_std's resize keeps
+    // the *original* sign bit plus the low new_width-1 bits, not simply the low new_width bits
+    // (which could change the sign).
     if (!is_signed || new_width == 1) {
         auto *node = arena_.make<ir::expr>();
         node->kind = ir::expr_kind::slice;
@@ -1940,11 +1770,9 @@ ir::expr *lowerer::lower_resize(const expr &e)
     return node;
 }
 
-// numeric_std's abs is only defined for SIGNED; unlike resize, no sized
-// value needs resolving beyond the sign bit, but that still needs a
-// known width (hence the same name-or-cast-of-a-name requirement as
-// resize). Built as 'sign_bit ? -arg : arg': SV treats the 1-bit sign
-// slice directly as a boolean condition.
+// numeric_std's abs is only defined for SIGNED. It needs a known width, hence the same
+// name-or-cast-of-a-name requirement as resize. Built as 'sign_bit ? -arg : arg': SV treats the
+// 1-bit sign slice directly as a boolean condition.
 ir::expr *lowerer::lower_abs(const expr &e)
 {
     if (e.args.size() != 1) {
@@ -1980,10 +1808,9 @@ ir::expr *lowerer::lower_abs(const expr &e)
     return result;
 }
 
-// numeric_std's rotate_left/rotate_right. SV has no rotate operator, so
-// this builds the result from slice/concat, which needs the rotate
-// amount to be a constant known now -- unlike shift_left/shift_right
-// (plain SV '<<'/'>>>'), which accept any expression as the count.
+// numeric_std's rotate_left/rotate_right. SV has no rotate operator, so the result is built from
+// slice/concat, which needs the rotate amount to be a constant now (unlike shift_left/shift_right,
+// which accept any count expression).
 ir::expr *lowerer::lower_rotate(const expr &e, bool is_left)
 {
     if (e.args.size() != 2) {
@@ -2017,11 +1844,9 @@ ir::expr *lowerer::lower_rotate(const expr &e, bool is_left)
     if (amount == 0) {
         return arg;
     }
-    // rotate_left by n: arg's low (width-n) bits become the result's new
-    // high bits, and arg's top n bits (the ones that "fall off" the left
-    // end) become the result's new low bits. rotate_right by n is the
-    // same with the boundary at n instead of (width-n). Either way the
-    // concat order is the same: {new high bits, new low bits}.
+    // rotate_left by n: arg's low (width-n) bits become the new high bits, and its top n bits
+    // become the new low bits. rotate_right by n is the same with the boundary at n. Either way the
+    // concat is {new high bits, new low bits}.
     int boundary = is_left ? width - amount : amount;
 
     auto *new_high_bits = arena_.make<ir::expr>();
@@ -2044,21 +1869,9 @@ ir::expr *lowerer::lower_rotate(const expr &e, bool is_left)
     return node;
 }
 
-// numeric_std's 'to_integer' is the real, required way to turn a vector
-// into something usable as an array index (VHDL's own array index type
-// is 'integer', never 'std_logic_vector'/'unsigned'/'signed' directly) --
-// but a real 'integer' type, usable generally, is broader M4 territory
-// (docs/CHECKLIST.md). This narrowly recognizes just the one shape real
-// RTL actually needs: 'to_integer' applied directly to 'unsigned(..)' or
-// 'signed(..)'. An unsigned vector's own bits already *are* its integer
-// value in SV (array indexing, like any other context, reads it that
-// way), so 'to_integer(unsigned(x))' needs no node of its own, just x
-// itself; 'to_integer(signed(x))' becomes '$signed(x)', the same cast
-// 'signed(..)' alone already produces, so indexing (or anything else)
-// sees it as negative-capable. Anything else -- 'to_integer' of a bare
-// vector with no sign cast, or of a general expression -- is an error:
-// it would need VHDL's implicit unsigned-vector-to-integer conversion,
-// which doesn't exist without a real integer type to convert *to*.
+// numeric_std's 'to_integer', only of an 'unsigned(..)' or 'signed(..)' cast (real RTL's shape).
+// to_integer(unsigned(x)) is just x (its bits already are the index value); to_integer(signed(x))
+// becomes '$signed(x)'. Anything else is an error.
 ir::expr *lowerer::lower_to_integer(const expr &e)
 {
     if (e.args.size() != 1) {
@@ -2117,10 +1930,9 @@ ir::expr *lowerer::lower_char_literal(const expr &e)
     return node;
 }
 
-// Lowers `e` with `expected`'s type as context, to pick between the two
-// readings a bare quoted literal's spelling can't tell apart alone
-// (string/character vs. std_logic_vector/std_ulogic). Falls through to
-// lower_expr unchanged for everything else.
+// Lowers `e` with `expected`'s type as context, to pick between the two readings a bare quoted
+// literal can't tell apart alone (string/character vs. std_logic_vector/std_ulogic). Everything
+// else falls through to lower_expr unchanged.
 ir::expr *lowerer::lower_expr_as(const expr &e, const ir::type &expected)
 {
     if (expected.is_string && e.kind == expr_kind::vector_literal) {
@@ -2147,13 +1959,9 @@ ir::expr *lowerer::to_zero_based(ir::expr *one_based_index)
     return node;
 }
 
-// Validates an assignment target, plain ('target') or indexed
-// ('target(index)'), and returns the lowered index expression -- or
-// nullptr, for a plain target with no index at all, *or* after an error
-// already reported here (an undeclared name, an index on a non-array,
-// or a missing index on an array); the two nullptr cases are never told
-// apart because a real error already poisons ok_, which run() checks
-// before anything downstream would see the difference.
+// Validates an assignment target, plain ('target') or indexed ('target(index)'), returning the
+// lowered index, or nullptr for a plain target or after a reported error (undeclared name,
+// index/no index on a wrong kind). A real error poisons ok_, which run() checks first.
 lowerer::target_selector lowerer::lower_target_selector(std::string_view target, const expr *index,
                                                         std::string_view field, int line,
                                                         int column)
@@ -2185,13 +1993,9 @@ lowerer::target_selector lowerer::lower_target_selector(std::string_view target,
         return target_selector{nullptr, field};
     }
     if (index && t->array_depth <= 0) {
-        // The same single-bit dynamic selection the read side (lower_expr's
-        // 'call' case) accepts on a plain vector target too, e.g.
-        // 'vec(i) <= ..;' -- never on a scalar, an enum or a record (which
-        // all use '.field' instead, or have no element at all to select);
-        // a 'string' target is always indexable regardless of `width`
-        // (meaningless for it, see lower_subtype), the same exception the
-        // read side takes.
+        // Same single-bit selection as the read side on a plain vector: 'vec(i) <= ..;'.
+        // Never on a scalar, enum or record (those use '.field'). A 'string' target is always
+        // indexable regardless of `width`, as on the read side.
         if (!t->enum_type_name.empty() || !t->record_type_name.empty() ||
             (t->width <= 1 && !t->is_string)) {
             report(line, column, std::format("'{}' can't be indexed", target));
@@ -2295,22 +2099,18 @@ ir::stmt *lowerer::lower_stmt(const stmt &s)
     return node; // unreachable
 }
 
-// Fully unrolls a sequential for-loop (see stmt_kind::for_loop's own
-// doc comment), the exact same bound-resolving and loop_vars_ save/
-// restore lower_for_generate already uses -- the only difference is
-// appending each iteration's lowered body directly to `out`, since a
-// sequential loop's body is an ordinary flat statement list, not a
-// generate body's own assigns/instances pair.
+// Fully unrolls a sequential for-loop (see stmt_kind::for_loop), with the same bound resolution and
+// loop_vars_ save/restore as lower_for_generate. Each iteration's body is appended directly to
+// `out`, since a sequential body is a flat statement list.
 void lowerer::lower_for_loop_stmt(const stmt &s, std::vector<ir::stmt *> &out)
 {
     std::optional<int> first;
     std::optional<int> second;
     bool ascending = s.loop_ascending;
     if (!s.loop_range_attribute_base.empty()) {
-        // '<name>'range': only resolvable when '<name>' is the
-        // unconstrained parameter currently being specialized -- the
-        // same "0 to width-1" indexing lower_expr's own 'length/'low/
-        // 'high handling already uses for it.
+        // '<name>'range: only resolvable when '<name>' is the unconstrained parameter being
+        // specialized, with the same "0 to width-1" indexing lower_expr's 'length/'low/'high
+        // handling uses.
         if (is_unconstrained_param_name(to_lower(s.loop_range_attribute_base))) {
             ascending = true;
             first = 0;
@@ -2364,14 +2164,9 @@ void lowerer::lower_for_loop_stmt(const stmt &s, std::vector<ir::stmt *> &out)
     }
 }
 
-// A call to a function with a genuinely unconstrained vector parameter
-// (see unconstrained_functions_'s own doc comment): resolves that
-// parameter's actual width from this call's own argument (the same
-// resolve_operand_info an ordinary resize(..)/signed(..) call already
-// uses), then lowers (or reuses, if some earlier call already needed
-// this exact function/width pair) one concrete-width specialization of
-// it -- real VHDL's own per-call-site resolution, done once per
-// distinct width actually used, not once per call.
+// A call to a function with a genuinely unconstrained vector parameter (see
+// unconstrained_functions_). Resolves that parameter's width from this call's argument (as resize
+// does), then lowers or reuses one concrete-width specialization: once per distinct width used.
 ir::expr *lowerer::lower_unconstrained_call(const expr &e, const function_decl &f)
 {
     if (e.args.size() != f.params.size()) {
@@ -2403,11 +2198,9 @@ ir::expr *lowerer::lower_unconstrained_call(const expr &e, const function_decl &
         if (i == 0) {
             width = info->width;
         } else if (info->width != width) {
-            // Every unconstrained parameter of one function is assumed
-            // to share the same actual width at any one call (true for
-            // every real case so far, e.g. 'sel_suv_f's own 't'/'f'):
-            // real VHDL itself has no other sensible use for two
-            // differently-sized ones in the same call anyway.
+            // All unconstrained parameters of one function are assumed to share one actual width
+            // per call, as in every real case so far (e.g. 'sel_suv_f's 't'/'f'). VHDL has no other
+            // sensible use for two differently sized ones in one call.
             report(e.line, e.column,
                    std::format("'{}''s own unconstrained parameters were called with "
                                "different widths ({} vs {}); not supported",
@@ -2440,14 +2233,9 @@ ir::expr *lowerer::lower_unconstrained_call(const expr &e, const function_decl &
     return node;
 }
 
-// Lowers one concrete-width specialization of an unconstrained
-// function (see lower_unconstrained_call above), mirroring
-// lower_function_decl's own structure exactly except: the unconstrained
-// parameter's own type is built directly from `width` instead of
-// through lower_subtype, an unconstrained return type is resolved the
-// same way, and unconstrained_param_width_ is set for the body's own
-// duration so an attribute on that parameter ('length/'low/'high, or a
-// for loop's own '<name>'range) resolves against it too.
+// Lowers one concrete-width specialization of an unconstrained function (see
+// lower_unconstrained_call), mirroring lower_function_decl except: the parameter's type comes from
+// `width`, and unconstrained_param_width_ is set so the body's attributes resolve against it.
 void lowerer::lower_function_specialization(const function_decl &f,
                                             const std::vector<std::size_t> &param_indices,
                                             int width, const std::string &mangled_name)
@@ -2565,11 +2353,9 @@ std::vector<ir::stmt *> lowerer::lower_stmts(std::span<stmt *> in)
     return out;
 }
 
-// Recognizes the clock-edge idioms this milestone supports: rising_edge
-// or falling_edge calls, and the equivalent "clk'event and clk = '1'"
-// (or '0') form. Anything else returns nullopt, meaning "not a clock
-// edge" rather than "malformed" -- the caller treats that as ordinary
-// combinational logic.
+// Recognizes the clock-edge idioms supported here: rising_edge/falling_edge calls, and the
+// equivalent "clk'event and clk = '1'" (or '0') form. nullopt means "not a clock edge" (ordinary
+// combinational logic), not "malformed".
 std::optional<std::pair<std::string_view, ir::clock_edge>>
 lowerer::recognize_clock_edge(const expr &cond)
 {
@@ -2719,10 +2505,8 @@ void lowerer::collect_read_names(const expr &e, std::unordered_set<std::string> 
         collect_read_names(*e.a, out); // e.a is the base record's own plain-name expr
         break;
     case expr_kind::array_aggregate:
-        // Never actually reachable from a process body statement (only
-        // ever built for a signal's own declarative ':=' default, which
-        // this function's caller never walks into); here only so the
-        // switch stays exhaustive.
+        // Never reached from a process body statement (only built for a signal's declarative ':='
+        // default, which callers never walk into). Kept only so the switch stays exhaustive.
         break;
     case expr_kind::record_aggregate:
         for (const expr *v : e.args) {
@@ -2784,23 +2568,9 @@ void lowerer::collect_read_names(std::span<stmt *> body, std::unordered_set<std:
     }
 }
 
-// A combinational process must use blocking assignment in SV (always_ff
-// with non-blocking '<=' is what naturally gives a clocked process's
-// reads the deferred-update semantics VHDL signals have; always_comb's
-// blocking '=' does not). That makes reading a signal after writing it
-// earlier in the very same combinational process a real hazard: VHDL
-// still returns the signal's value from *before* this process invocation
-// (9.5.1), but naive blocking assignment would return the value just
-// written here, silently changing behavior.
-//
-// The fix (docs/PLAN.md `read-after-write` option, default `temp`): for
-// every signal both written and read somewhere in this process, snapshot
-// its value into a generated shadow signal as the very first statement
-// (blocking, so the snapshot itself is visible immediately), then lower
-// every read of that signal in this process body to read the shadow
-// instead. The real signal is still the assignment target, so later
-// processes and concurrent assignments see the correctly updated value;
-// only this process's own reads are affected, exactly matching VHDL.
+// Combinational processes use blocking assignment in SV, so reading a signal after writing it in
+// the same process would see the new value, but VHDL returns the pre-invocation value (9.5.1).
+// Fix (docs/PLAN.md `read-after-write`, default `temp`): reads use a start-of-process shadow.
 void lowerer::lower_comb_process(const process_stmt &p, ir::process &out, int process_index)
 {
     out.kind = ir::process_kind::comb;
@@ -2931,11 +2701,9 @@ bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process
         }
     }
 
-    // The 'wait until <clock edge>' idiom: a process with no sensitivity
-    // list whose first (and here, only recognized) statement is a wait.
-    // Everything after it is the clocked body, same as the sensitivity-
-    // list form above, minus the clock check itself (the wait already
-    // is it).
+    // The 'wait until <clock edge>' idiom: a process with no sensitivity list whose first (and only
+    // recognized) statement is a wait. Everything after it is the clocked body, the same as the
+    // sensitivity-list form, minus the clock check (the wait is it).
     if (p.sensitivity.empty() && !p.body.empty() && p.body[0]->kind == stmt_kind::wait_until) {
         auto clk = recognize_clock_edge(*p.body[0]->value);
         if (!clk) {
@@ -2955,15 +2723,9 @@ bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process
     return true;
 }
 
-// Resolves and lowers one instance's generic or port map against the
-// instantiated entity's own declared names (`decl_names`, in
-// declaration order: a positional item consumes the next one each
-// time). Reports (and keeps going past) an unknown formal name, a name
-// connected more than once, a positional item past the last declared
-// name, and -- when `require_all` (ports; never generics, which may
-// freely fall back to their own default) -- any declared name never
-// covered at all. Returns false if anything was wrong, in which case
-// `out` should not be trusted as complete.
+// Lowers one instance's generic or port map against the entity's declared names (`decl_names`).
+// Positional items take the next name. Reports and continues past unknown or duplicate formals,
+// a surplus positional item, and (if `require_all`, ports only) any uncovered name. False on error.
 bool lowerer::lower_association_list(std::span<association_item> items,
                                      const std::vector<std::string_view> &decl_names,
                                      bool is_generic, bool require_all,
@@ -3033,13 +2795,9 @@ bool lowerer::lower_association_list(std::span<association_item> items,
     return ok;
 }
 
-// A component's own declared name has to go in an unordered_map (for
-// lookup elsewhere, e.g. default-binding resolution); every empty-
-// association-list use of entity_signature's own two fields on an
-// *entity*'s behalf already goes through entities_, built once up
-// front (build_entity_registry) -- a component_decl, being purely
-// architecture-local, has no equivalent single build step, so
-// lower_component_decl below builds one entry at a time instead.
+// A component's declared name goes in an unordered_map for lookup (e.g. default-binding
+// resolution). Entities are built once up front (build_entity_registry), but a component_decl is
+// architecture-local, so lower_component_decl adds one entry at a time.
 void lowerer::lower_component_decl(const component_decl &c)
 {
     std::string lname = to_lower(c.name);
@@ -3066,13 +2824,9 @@ std::optional<ir::function> lowerer::lower_function_decl(const function_decl &f)
         return std::nullopt;
     }
 
-    // A genuinely unconstrained vector parameter (no range at all, e.g.
-    // NEORV32's own 'or_reduce_f(d : std_ulogic_vector)') is never
-    // lowered here: there is no single SV function signature for a
-    // real VHDL subprogram whose own width varies by the actual
-    // argument at each call site. Deferred instead, as the raw
-    // declaration, to lower_function_specialization, called lazily
-    // from each call site once its own argument's width is known.
+    // An unconstrained vector parameter (NEORV32's 'or_reduce_f(d : std_ulogic_vector)') has no
+    // single SV signature (its width varies per call), so it is deferred to
+    // lower_function_specialization, called lazily from each call site with that argument's width.
     bool has_unconstrained_param = false;
     for (const param_decl &p : f.params) {
         if (is_vector_family_type_name(to_lower(p.type.name)) && !p.type.has_constant_range) {
@@ -3085,21 +2839,9 @@ std::optional<ir::function> lowerer::lower_function_decl(const function_decl &f)
         return std::nullopt;
     }
 
-    // A function's own parameters and local variables are scoped to it
-    // alone, never hoisted to the module the way a process-local
-    // variable's own are (see ir::function's own doc comment) -- every
-    // name declared below is unscoped again on every exit path, however
-    // this function returns, by this RAII guard. Unlike
-    // lower_process's own equivalent guard, this one also erases from
-    // declared_names_: that set exists to keep every *module-scope*
-    // name permanently unique (ports, signals, and process-locals,
-    // which really are hoisted to module scope -- see declare_unique's
-    // own doc comment), but a function's own params/locals never reach
-    // module scope at all, so nothing outside this function could ever
-    // collide with them regardless of their own names; without this,
-    // a function parameter could never again share a name with
-    // anything declared *later* in the same architecture (e.g. a port
-    // of the same common name, 'a'/'b'/...), a real bug this fixes.
+    // A function's params and locals never reach module scope. The RAII guard unscopes them all,
+    // and also erases them from declared_names_, so a param may reuse a later port's name.
+    // (declared_names_ keeps module-scope names unique.)
     struct scope_guard {
         lowerer *self;
         std::vector<std::string> names;
@@ -3168,12 +2910,9 @@ std::optional<ir::function> lowerer::lower_function_decl(const function_decl &f)
     fn.locals = hb::common::make_array<ir::signal>(arena_, locals);
     fn.body = hb::common::make_array<ir::stmt *>(arena_, body);
 
-    // Only registered now, after its own body already lowered: a
-    // function calling itself (or one declared later calling one
-    // declared earlier calling it back) isn't supported -- recursion
-    // has no synthesis mapping this project would give it anyway -- so
-    // such a call is simply not found, the same clear "unknown
-    // function" error any other undeclared name gets.
+    // Registered only after its body lowers: a function calling itself (directly, or via a later
+    // one calling back) is not supported (no synthesis mapping), so such a call is not found and
+    // gets the usual "unknown function" error.
     std::vector<ir::type> param_types;
     param_types.reserve(params.size());
     for (const ir::param &p : params) {
@@ -3198,10 +2937,9 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
             return std::nullopt;
         }
         sig = &comp_it->second;
-        // Default binding (docs/CHECKLIST.md M4; no 'configuration'
-        // support): the component's instantiations still need a real
-        // entity of the exact same name to actually become an SV module
-        // instantiation of.
+        // Default binding (docs/CHECKLIST.md M4; no 'configuration' support): the component's
+        // instantiations still need a real entity of the exact same name to become an SV module
+        // instantiation.
         if (!entities_.contains(to_lower(inst.entity_name))) {
             report(inst.line, inst.column,
                    std::format("no entity named '{}' found for component '{}''s default "
@@ -3220,13 +2958,9 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
         }
         sig = &entity_it->second;
         if (!inst.architecture_name.empty()) {
-            // An explicit 'entity_name(architecture_name)' selection has
-            // to name a real architecture of this entity, and -- since
-            // this project only ever converts one architecture per
-            // entity, the last-declared one, everywhere else too (see
-            // entity_signature's own doc comment) -- it has to be that
-            // same last one, or it would silently disagree with the SV
-            // module this entity actually becomes.
+            // An explicit 'entity(arch)' must name a real architecture of this entity:
+            // only the last-declared one is converted (entity_signature), so it must be that one,
+            // or it would disagree with the SV module.
             if (sig->architecture_names.empty()) {
                 report(inst.line, inst.column,
                        std::format("entity '{}' has no architecture declared, so '{}' can't "
@@ -3378,14 +3112,9 @@ void lowerer::lower_block_contents(std::span<signal_decl> signal_decls,
                     "INITVAL");
             }
         }
-        // A scalar/vector signal's own default value (s.default_value
-        // when t->array_depth == 0) is deliberately not handled here at
-        // all -- a separate, pre-existing scope boundary (see
-        // signal_decl's own doc comment), not something this bullet
-        // changes. '--opt init-value=drop' (options_.drop_init_values)
-        // skips this block entirely, so a dropped array never gets this
-        // warning either -- there is no longer anything in the output to
-        // warn about.
+        // A scalar/vector signal's default (array_depth 0) is not handled here (see signal_decl):
+        // a pre-existing scope boundary. '--opt init-value=drop' skips this block, so a dropped
+        // array never gets this warning, since nothing in the output is left to warn about.
         signals_.push_back(
             ir::signal{s.name, *t, hb::common::make_array<ir::expr *>(arena_, init_values)});
     }
@@ -3431,14 +3160,9 @@ void lowerer::lower_block_contents(std::span<signal_decl> signal_decls,
     }
 }
 
-// Lowers one generate body's assigns/instances (never a process or a
-// further nested block/generate: the parser already rejected those,
-// see generate_body's own doc comment), prefixing every instance's own
-// label with `label_prefix` so one unrolled-for-generate iteration's
-// (or one if-generate's chosen branch's) instance labels can never
-// collide with another's in the flat SV namespace an unrolled/
-// specialized design ends up with -- see lower_for_generate and
-// lower_if_generate, this function's only two callers.
+// Lowers one generate body's assigns and instances (the parser rejects processes and nesting).
+// Prefixes each instance label with `label_prefix`, so no two iterations' or if-branches' labels
+// collide in the flat SV namespace. Callers: lower_for_generate and lower_if_generate.
 void lowerer::lower_generate_body(const generate_body &body, std::string_view label_prefix,
                                   std::vector<ir::concurrent_assign> &assigns_out,
                                   std::vector<ir::instance> &instances_out)
@@ -3458,17 +3182,9 @@ void lowerer::lower_generate_body(const generate_body &body, std::string_view la
     }
 }
 
-// Fully unrolls a for-generate (docs/CHECKLIST.md M4): its own range
-// bound already has to resolve to concrete values the same way every
-// other bound in this parser's grammar does (resolve_bound), so there
-// is nothing a real SV 'generate for' would keep symbolic that this
-// doesn't already know at conversion time. Each iteration's own loop-
-// variable value is bound in loop_vars_ (restored to whatever it was
-// before, so a nested reference from an enclosing for-generate -- not
-// itself supported as *nesting*, but checked anyway for safety -- isn't
-// permanently clobbered) just long enough to lower that one iteration's
-// body; see lower_generate_body for the label-collision-avoiding prefix
-// each iteration's own instances get.
+// Fully unrolls a for-generate (docs/CHECKLIST.md M4). Its range bound must resolve to concrete
+// values (resolve_bound), so nothing is left symbolic that an SV 'generate for' would keep. Each
+// iteration binds its loop variable in loop_vars_ (restored afterward), then lowers that body.
 void lowerer::lower_for_generate(const for_generate_decl &g,
                                  std::vector<ir::concurrent_assign> &assigns_out,
                                  std::vector<ir::instance> &instances_out)
@@ -3506,15 +3222,9 @@ void lowerer::lower_for_generate(const for_generate_decl &g,
     }
 }
 
-// Selects exactly one branch of an if-generate statement (the first
-// whose condition folds true, or the final 'else' if every condition
-// folds false, or none at all if there is no 'else' either -- matching
-// real VHDL's own elaboration-time choice exactly) and lowers only that
-// one, at conversion time, from whatever constants/generics are already
-// known (fold_scope below) -- there is no way to keep an entire
-// alternative circuit symbolic the way a plain generic-dependent width
-// can (ir::type::width_expr), so unlike that case, this one really does
-// specialize, never keep.
+// Selects one branch of an if-generate (first true condition, else the 'else', else none, as VHDL
+// elaborates) and lowers only that, using constants and generics known at conversion time
+// (fold_scope). An alternative circuit can't stay symbolic, so this always specializes.
 void lowerer::lower_if_generate(const if_generate_decl &g,
                                 std::vector<ir::concurrent_assign> &assigns_out,
                                 std::vector<ir::instance> &instances_out)
@@ -3548,13 +3258,9 @@ void lowerer::lower_if_generate(const if_generate_decl &g,
 
 ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &architecture)
 {
-    // Generics first: a type, port or signal declared below may size
-    // itself from one (resolve_vector_width), so generics_ has to be
-    // populated before anything else is lowered. `fold_scope` starts as
-    // a copy of the package constants visible here and gains each
-    // generic as it folds, so a later generic's default may reference
-    // an earlier one (real VHDL allows this), same as package constants
-    // already allow among themselves (fold_package_constants).
+    // Generics first: declarations below may size themselves from one (resolve_vector_width),
+    // so generics_ must be populated first. `fold_scope` gains each generic as it folds, so a
+    // later default may reference an earlier one, as VHDL allows.
     constant_table fold_scope = constants_;
     std::vector<ir::generic> generics_out;
     for (const generic_decl &g : entity.generics) {
@@ -3594,10 +3300,9 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
             ir::generic{g.name, arena_string(std::to_string(*folded)), is_boolean_generic});
     }
 
-    // A used package's own types and functions (docs/CHECKLIST.md M4's
-    // "NEORV32 whole core") are lowered first, as if declared locally,
-    // through the exact same lower_type_decl/lower_function_decl the
-    // architecture's own types/functions use right below.
+    // A used package's types and functions (docs/CHECKLIST.md M4's "NEORV32 whole core") are
+    // lowered first, as if declared locally, through the same lower_type_decl/lower_function_decl
+    // the architecture's own use right below.
     for (const type_decl &t : visible_types_) {
         lower_type_decl(t);
     }
@@ -3683,17 +3388,9 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
         ports.push_back(ir::port{p.name, dir, *t});
     }
 
-    // A shared variable is declared storage, exactly like a signal (see
-    // ir::signal's own doc comment) -- the only difference real VHDL
-    // gives it is *assignment* semantics, which the front-end-agnostic
-    // statement grammar already resolves purely from whether the source
-    // wrote ':=' or '<=' (stmt::is_variable), needing no help here.
-    // Marking its name into variable_names_ -- and, unlike a process-
-    // local variable's own entry there, never unmarking it -- exempts
-    // every read of it, in every process, from the read-after-write
-    // shadowing a signal gets (lower_comb_process checks this same set),
-    // matching real VHDL: a variable's read always sees the latest
-    // write immediately, never a deferred, pre-process value.
+    // A shared variable is storage like a signal; only ':=' vs '<=' assignment differs.
+    // Marking it in variable_names_ (never unmarked) exempts its reads from shadowing
+    // (lower_comb_process), so reads always see the latest write.
     for (const shared_variable_decl &v : architecture.shared_variables) {
         std::optional<ir::type> t = lower_subtype(v.type);
         if (!t) {
@@ -3729,11 +3426,9 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
     lower_block_contents(architecture.signals, architecture.assigns, architecture.processes,
                          architecture.instances, architecture.asserts, assigns, processes,
                          instances, process_index);
-    // Every block statement is transparent (block_decl's own doc
-    // comment): its own types are lowered right here, in source order,
-    // same as the architecture's own already were above, and everything
-    // else it declares joins the architecture's own flat lists directly
-    // -- there is no separate scope left to preserve in the output.
+    // Every block statement is transparent (block_decl): its types are lowered here, in source
+    // order, as the architecture's were, and everything else it declares joins the architecture's
+    // flat lists. No separate scope is left to preserve in the output.
     std::vector<type_decl> all_types(visible_types_.begin(), visible_types_.end());
     all_types.insert(all_types.end(), architecture.types.begin(), architecture.types.end());
     for (const block_decl &b : architecture.blocks) {
@@ -3788,10 +3483,9 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
         return nullptr;
     }
 
-    // Rebuilt from all_types rather than iterated out of enum_types_
-    // directly, since that map's order isn't declaration order and
-    // output has to be deterministic (docs/PLAN.md section 1: "same
-    // input and options give byte-identical output").
+    // Rebuilt from all_types rather than iterated from enum_types_, whose order is not declaration
+    // order; output must be deterministic (docs/PLAN.md section 1: same input and options give
+    // byte-identical output).
     std::vector<ir::enum_type> enum_types_out;
     for (const type_decl &t : all_types) {
         auto it = enum_types_.find(to_lower(t.name));
@@ -3824,10 +3518,8 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
     out->signals = hb::common::make_array<ir::signal>(arena_, signals_);
     out->enum_types = hb::common::make_array<ir::enum_type>(arena_, enum_types_out);
     out->record_types = hb::common::make_array<ir::record_type>(arena_, record_types_out);
-    // Every unconstrained-function specialization any call site needed,
-    // lazily built throughout this whole run() (see
-    // lower_unconstrained_call); appended after the ordinary functions
-    // above, in first-needed order.
+    // Every unconstrained-function specialization any call site needed, built lazily during run()
+    // (lower_unconstrained_call). Appended after the ordinary functions, in first-needed order.
     functions_out.insert(functions_out.end(), specializations_.begin(), specializations_.end());
     out->functions = hb::common::make_array<ir::function>(arena_, functions_out);
     out->assigns = hb::common::make_array<ir::concurrent_assign>(arena_, assigns);
@@ -3862,10 +3554,9 @@ bool fold_package_constants(hb::common::diagnostic_engine &diagnostics,
             continue;
         }
         if (value_expr->kind == expr_kind::record_aggregate) {
-            // Not folded here at all: only lower() itself (run on
-            // whichever architecture references this constant) has the
-            // record type's own fields resolved, which this
-            // package-scoped function never builds.
+            // Not folded here: only lower() (run on the architecture that references this constant)
+            // has the record type's fields resolved, which this package-scoped function never
+            // builds.
             out_records[to_lower(c.name)] = {c.type.name, value_expr};
             continue;
         }

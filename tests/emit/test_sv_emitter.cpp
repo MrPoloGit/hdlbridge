@@ -33,10 +33,9 @@ std::string compile_to_sv(std::string_view text, arena &a, diagnostic_engine &di
     return hb::emit::emit_systemverilog(*m, "test.vhd");
 }
 
-// Same as compile_to_sv, but with `text`'s own package (one decl, one
-// optional body) merged in first, mirroring driver/main.cpp's own
-// build_package_registry/merge_used_packages sequence (docs/CHECKLIST.md
-// M4's "NEORV32 whole core").
+// Same as compile_to_sv, but with `text`'s package (one decl, one optional body) merged in first,
+// mirroring driver/main.cpp's build_package_registry/merge_used_packages sequence
+// (docs/CHECKLIST.md M4's "NEORV32 whole core").
 std::string compile_to_sv_with_package(std::string_view text, arena &a,
                                        diagnostic_engine &diagnostics)
 {
@@ -116,10 +115,8 @@ hb::vhdl::entity_registry build_registry(std::string_view text, arena &a,
 
 const std::string kSubEntity = read_vhdl_snippet("emitter/shared/sub_entity.vhd");
 
-// Same entity, with its own single architecture named 'rtl', for the
-// explicit-architecture-selection test below (needed so the selection
-// has a real last-declared architecture to match; see lower.hpp's
-// entity_signature).
+// Same entity, with one architecture named 'rtl', for the explicit-architecture-selection test
+// below: it needs a real last-declared architecture to match (see lower.hpp's entity_signature).
 const std::string kSubEntityWithArch = read_vhdl_snippet("emitter/shared/sub_entity_with_arch.vhd");
 
 } // namespace
@@ -707,10 +704,8 @@ HB_TEST(emitter_renders_each_width_specialization_as_its_own_sv_function)
     HB_EXPECT(sv.find("assign y4 = or_reduce_f_4(b);") != std::string::npos);
 }
 
-// A constant-bounded slice read as a general value expression
-// (docs/CHECKLIST.md M4's "NEORV32 whole core"), not an assignment
-// target: renders as plain SV bit-select syntax, same as any other
-// slice.
+// A constant-bounded slice read as a value expression (docs/CHECKLIST.md M4's "NEORV32 whole
+// core"), not an assignment target: renders as plain SV bit-select syntax, like any slice.
 HB_TEST(emitter_renders_a_constant_bounded_slice_read)
 {
     arena a;
@@ -722,13 +717,9 @@ HB_TEST(emitter_renders_a_constant_bounded_slice_read)
     HB_EXPECT(sv.find("assign y = a[7:4];") != std::string::npos);
 }
 
-// 'character'/'string' (docs/CHECKLIST.md M4's "NEORV32 whole core")
-// render as SV's own 'byte'/'string', a string literal as a plain SV
-// string literal, and an unconstrained vector parameter's own for-loop
-// bound ('(d'length/4)-1') and a slice-read call argument both fold
-// correctly once specialized -- NEORV32's own 'to_hexchar_f' composed
-// with 'to_hexstring_f', the exact real pattern that converting the
-// real neorv32_package.vhd surfaced.
+// 'character'/'string' render as SV 'byte'/'string'; a string literal as an SV string literal.
+// An unconstrained vector parameter's for-loop bound and a slice-read argument fold once
+// specialized: NEORV32's 'to_hexchar_f' composed with 'to_hexstring_f' (the real pattern).
 HB_TEST(emitter_renders_a_character_and_string_function_composition)
 {
     arena a;

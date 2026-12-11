@@ -83,16 +83,9 @@ std::string to_lower(std::string_view s)
     return r;
 }
 
-// The architecture to use for `entity`: the *last* one naming it, per
-// plan.md section 5's `multi-arch` option default ("last is VHDL
-// default binding") -- unless `--arch <entity>=<name>` names a
-// different one, which is always an error (this project only ever
-// converts the last-declared architecture of any entity, everywhere;
-// see entity_signature's own doc comment in vhdl/lower.hpp), or
-// `--opt multi-arch=error` is set and more than one architecture exists
-// with no override to make the choice explicit. nullptr, with no
-// diagnostic, if the entity has no architecture at all (a component/
-// package-only entity: nothing to emit, not an error).
+// The architecture for `entity`: the *last* one naming it (plan.md section 5 default binding).
+// Errors: `--arch` naming another, or `--opt multi-arch=error` with several and no --arch.
+// nullptr, with no diagnostic, if the entity has no architecture at all (package-only).
 const hb::vhdl::architecture_decl *
 resolve_architecture(const hb::vhdl::design_file &file, const hb::vhdl::entity_decl &entity,
                      const std::unordered_map<std::string, std::string> &arch_overrides,
@@ -134,18 +127,9 @@ resolve_architecture(const hb::vhdl::design_file &file, const hb::vhdl::entity_d
     return last;
 }
 
-// Every package declared across all parsed inputs, folded to its
-// constants. A package's declaration and body can be in different input
-// files and in either order; only the order files are given on the
-// command line stays insignificant here, nothing deeper (docs/CHECKLIST.
-// md M4's "dependency search": entities still need their own architecture
-// in the same file, but packages do not need to be in the same file, or
-// even given before, the units that use them).
-// Everything one package makes visible to a 'use' of it (docs/CHECKLIST.md
-// M4's "NEORV32 whole core"): plain-integer constants, record-valued
-// constants, record/array/enum types, function bodies and component
-// declarations, each the same shape lower() already accepts from an
-// architecture's own local declarations.
+// Every package across all parsed inputs, folded to its constants. A declaration and body may live
+// in different files, in either order; command-line file order is irrelevant here
+// (docs/CHECKLIST.md M4's "dependency search").
 struct package_contents {
     hb::vhdl::constant_table constants;
     hb::vhdl::record_constant_table record_constants;
@@ -188,10 +172,8 @@ build_package_registry(const std::vector<std::pair<std::string, hb::vhdl::design
         contents.functions.assign(decl->functions.begin(), decl->functions.end());
         contents.components.assign(decl->components.begin(), decl->components.end());
         if (body) {
-            // A prototype's own body lives in the package body, matched
-            // by name; a prototype with none left unresolved (lower()
-            // then can't find a definition for a call to it, its own
-            // clear error).
+            // A prototype's body lives in the package body, matched by name. One with none left
+            // unresolved is a clear error, since lower() can't find a definition for calls to it.
             for (hb::vhdl::function_decl &proto : contents.functions) {
                 for (const hb::vhdl::function_decl &impl : body->functions) {
                     if (to_lower(impl.name) == to_lower(proto.name)) {
@@ -207,10 +189,8 @@ build_package_registry(const std::vector<std::pair<std::string, hb::vhdl::design
     return registry;
 }
 
-// Merges every package `uses` names (from one entity's or architecture's
-// own 'use' clauses) into `out`; a name defined in more than one used
-// package is last-one-wins, in `uses` order. Reports an error for a
-// package name that isn't in `registry`.
+// Merges every package `uses` names into `out`; on a name clash the last one wins (in `uses`
+// order). Reports an error for a package name not in `registry`.
 void merge_used_packages(std::span<const hb::vhdl::use_ref> uses,
                          const std::unordered_map<std::string, package_contents> &registry,
                          const std::string &path, hb::common::diagnostic_engine &diagnostics,
@@ -237,11 +217,9 @@ void merge_used_packages(std::span<const hb::vhdl::use_ref> uses,
     }
 }
 
-// Lowers and emits every entity (with a matching architecture) in
-// `file`, appending {output path, text} to `outputs`. Nothing is
-// written to disk here: the caller only does that once every input has
-// been processed without error, so a later error never leaves a
-// previous file's half-converted output on disk.
+// Lowers and emits every entity (with a matching architecture) in `file`, appending {path, text} to
+// `outputs`. Nothing touches disk here: the caller writes only after all inputs succeed, so an
+// error never leaves half-converted output behind.
 void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_path,
                    const std::unordered_map<std::string, package_contents> &packages,
                    const hb::vhdl::entity_registry &entities,
@@ -286,10 +264,8 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
     }
 }
 
-// A minimal, deterministic JSON report for `--name-map` (docs/PLAN.md
-// section 5): the exact schema isn't fixed by the plan, so this picks
-// the simplest thing that says what changed and why something might not
-// match the source any more.
+// Minimal, deterministic JSON for `--name-map`. The plan fixes no schema, so this says only what
+// changed and why a name may no longer match the source.
 std::string format_name_map(const std::vector<hb::emit::name_mapping> &name_map)
 {
     std::string out = "[\n";
@@ -307,13 +283,9 @@ std::string_view target_text(hb::driver::target_device target)
     return target == hb::driver::target_device::fpga ? "fpga" : "asic";
 }
 
-// A minimal, deterministic JSON report for `--report report.json`
-// (docs/PLAN.md section 5): same spirit as `format_name_map` above --
-// the plan doesn't fix an exact schema, so this is the simplest thing
-// that says what the run was asked to do, what it produced, and how
-// many diagnostics of each severity it reported. Written regardless of
-// whether the run succeeded (a failed run's diagnostic counts are
-// exactly the point of asking for a report of one).
+// Minimal, deterministic JSON for `--report`, same spirit as `format_name_map`: what the run was
+// asked to do, what it produced, and diagnostic counts per severity. Written even on failure, since
+// those counts are the point.
 std::string format_report(const hb::driver::options &opts,
                           const std::vector<std::pair<std::filesystem::path, std::string>> &outputs,
                           const hb::common::diagnostic_engine &diagnostics)
@@ -428,11 +400,9 @@ int main(int argc, char **argv)
     std::vector<std::pair<std::filesystem::path, std::string>> outputs;
     std::vector<hb::emit::name_mapping> name_map;
 
-    // Every input is parsed before any of them is lowered: a package
-    // dependency can live in a different file from the unit that uses
-    // it, given in either order on the command line (docs/CHECKLIST.md
-    // M4's "dependency search"), so the whole set of packages has to be
-    // known before any entity's 'use' clauses can be resolved.
+    // Every input is parsed before any is lowered: a package may live in a different file than its
+    // user, in either order (docs/CHECKLIST.md M4's "dependency search"), so all packages must be
+    // known before any 'use' is resolved.
     bool all_loaded = true;
     std::vector<std::pair<std::string, hb::vhdl::design_file>> files;
     for (const std::string &input : result.opts.inputs) {
@@ -446,10 +416,8 @@ int main(int argc, char **argv)
     if (all_loaded && !result.opts.lint_only && !diagnostics.has_errors()) {
         std::unordered_map<std::string, package_contents> packages =
             build_package_registry(files, diagnostics);
-        // Every entity declared anywhere in the design, regardless of
-        // which file: an architecture's own instance statements (M4's
-        // "instances, port maps") may name one declared in any input,
-        // given in any order, same as a package already can.
+        // Every entity in the design, from any input and in any order: an instance (M4's
+        // "instances, port maps") may name one declared in any file, same as packages.
         std::vector<const hb::vhdl::entity_decl *> all_entities;
         std::vector<const hb::vhdl::architecture_decl *> all_architectures;
         for (const auto &[path, file] : files) {

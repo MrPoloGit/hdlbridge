@@ -12,11 +12,9 @@ namespace hb::emit
 namespace
 {
 
-// A practical subset of SystemVerilog/Verilog keywords: the ones a VHDL
-// RTL signal, port or variable name is actually likely to collide with.
-// Not the full grammar (there is no single authoritative list of all of
-// it worth hand-maintaining here); extend this as a real design hits a
-// gap, per docs/PLAN.md section 7's "build the default first" approach.
+// A practical subset of SystemVerilog/Verilog keywords that VHDL signal, port or variable names are
+// likely to collide with. Not the full grammar; extend it when a real design hits a gap
+// (docs/PLAN.md section 7).
 bool is_reserved_word(std::string_view name)
 {
     static const std::unordered_set<std::string_view> keywords = {
@@ -75,15 +73,12 @@ struct emitter {
         return escaped;
     }
 
-    // One indent level's worth of text ('--style indent'/'indent-char',
-    // docs/PLAN.md section 5); level 1 is this emitter's own pre-
-    // existing module-body indent, used throughout regardless of this
-    // option ever being given.
+    // One indent level of text ('--style indent'/'indent-char', docs/PLAN.md section 5). Level 1 is
+    // the emitter's own module-body indent, used regardless of that option.
     std::string indent(int level) const
     {
-        // A braced list here picks std::string's initializer_list<char>
-        // constructor instead of the fill constructor this needs,
-        // narrowing the count down to a char.
+        // A braced list would pick std::string's initializer_list<char> constructor, not the fill
+        // constructor needed here, narrowing the count to a char.
         // NOLINTNEXTLINE(modernize-return-braced-init-list)
         return std::string(static_cast<std::size_t>(level) *
                                static_cast<std::size_t>(style.indent_width),
@@ -91,14 +86,9 @@ struct emitter {
     }
 };
 
-// A module's '#( parameter int NAME = DEFAULT, ... )' parameter port
-// list, right after its name and before its own port list (SV's ANSI
-// header syntax) -- empty when the module has no generics, so the
-// header stays exactly as it was for every design that doesn't use one.
-// A generic is a real SV 'parameter' (ir::generic), never folded into a
-// literal the way a package constant already (acceptably) is, so the
-// output stays genuinely parameterizable, matching docs/PLAN.md's
-// 'generic-width: keep' default.
+// A module's '#( parameter int NAME = DEFAULT, ... )' list, between name and port list (SV ANSI).
+// Empty without generics, so headers are unchanged for designs without them. A generic is a real
+// SV 'parameter' (ir::generic), not a literal, so output stays parameterizable.
 std::string emit_generic_header(emitter &ctx, std::span<const hb::ir::generic> generics)
 {
     if (generics.empty()) {
@@ -132,14 +122,9 @@ std::string escape_string(std::string_view s)
     return out;
 }
 
-// A 'string'-typed local or signal's own pre-size initializer, e.g.
-// ' = {8{" "}}' -- needed only because SV's own 'string', unlike VHDL's
-// declared-length one, never auto-extends on an indexed write (see
-// lower.cpp's lowerer::resolve_string_length, which is what resolves
-// `t.width` to the declared length for exactly this, reusing that field
-// since it's otherwise meaningless for a 'string'). Empty when
-// `t.width <= 0`: an unresolved or genuinely unconstrained 'string'
-// (e.g. a subprogram parameter) never gets or needs one.
+// A 'string' local's or signal's pre-size initializer, e.g. ' = {8{" "}}'. SV's 'string' never
+// auto-extends on an indexed write (unlike VHDL's declared length), so lower.cpp's
+// resolve_string_length sets `t.width` to it. Empty when `t.width <= 0` (unconstrained).
 std::string string_pre_size_initializer(const hb::ir::type &t)
 {
     if (!t.is_string || t.width <= 0) {
@@ -183,11 +168,9 @@ std::string array_suffix(const hb::ir::type &t)
     return std::format(" [0:{}]", t.array_depth - 1);
 }
 
-// 'typedef enum logic [W-1:0] { LIT0, LIT1, ... } name;', one per module
-// enum type, emitted right after the module header so every signal's
-// declaration (the only place one is used; enum-typed ports are
-// rejected during lowering, see lower.cpp's run()) can simply name the
-// type instead of a bare 'logic [..]'.
+// 'typedef enum logic [W-1:0] { LIT0, LIT1, ... } name;', one per module enum type, right after the
+// module header. Signals name the type instead of a bare 'logic [..]' (enum-typed ports are
+// rejected in lower.cpp's run()).
 std::string emit_enum_typedef(emitter &ctx, const hb::ir::enum_type &e)
 {
     std::string out = ctx.indent(1) + "typedef enum logic";
@@ -203,10 +186,9 @@ std::string emit_enum_typedef(emitter &ctx, const hb::ir::enum_type &e)
     return out;
 }
 
-// The type-and-name part of a declaration, e.g. 'logic [7:0] name',
-// 'state_t name' or 'name [0:15]' -- shared between a module's own
-// signal declarations and a record type's own field declarations,
-// which need the exact same type rendering.
+// The type-and-name part of a declaration, e.g. 'logic [7:0] name', 'state_t name' or 'name
+// [0:15]'. Shared by module signal declarations and record field declarations, which need identical
+// type rendering.
 std::string emit_decl(emitter &ctx, const hb::ir::type &t, std::string_view name)
 {
     std::string out;
@@ -229,24 +211,9 @@ std::string emit_decl(emitter &ctx, const hb::ir::type &t, std::string_view name
     return out;
 }
 
-// 'typedef struct packed { <field>; ... } name;', one per module record
-// type, emitted right after the module header (same place and reason as
-// emit_enum_typedef: record-typed ports are rejected during lowering,
-// see lower.cpp's run(), so only a signal's own declaration ever needs
-// it).
-// Fields are emitted in *reverse* declaration order. SV's packed-struct
-// rule places the first declared member at the most significant bits;
-// VHDL itself defines no bit layout for a record at all (it's a pure
-// name-indexed aggregate), but GHDL's own synthesis, when it has to pick
-// one, places the first declared field at the *least* significant bits
-// -- confirmed directly by inspecting its synthesized RTLIL. Matching
-// that specific, real convention (not a universal VHDL guarantee, since
-// there isn't one) is what makes a record signal's bits line up with
-// GHDL's own, which is exactly what this project's own verification
-// pipeline (and anyone else cross-checking against GHDL) needs; field
-// access is always by name on both sides regardless, so this is purely
-// about the two tools agreeing on one internal signal's raw bit order,
-// not about any behavior a VHDL program could itself observe.
+// 'typedef struct packed { <field>; ... } name;', one per module record type, after the header.
+// Fields are in *reverse* declaration order, matching GHDL's synthesis (first VHDL field at the
+// LSBs, confirmed from its RTLIL). VHDL fixes no record bit layout; fields are accessed by name.
 std::string emit_record_typedef(emitter &ctx, const hb::ir::record_type &r)
 {
     std::string out = ctx.indent(1) + "typedef struct packed {\n";
@@ -323,10 +290,9 @@ std::string_view binary_op_text(hb::ir::binary_op op)
 
 std::string emit_expr(emitter &ctx, const hb::ir::expr &e);
 
-// The operator form with no enclosing parens, e.g. "a == b" or "{a, b}".
-// emit_expr() wraps this in an extra "(...)" pair when a binary
-// expression is nested inside another expression; emit_condition() uses
-// the bare form directly, since 'if (...)' already supplies that pair.
+// The operator form with no enclosing parens, e.g. "a == b" or "{a, b}". emit_expr() adds a "(...)"
+// pair when nested in another expression; emit_condition() uses the bare form, since 'if (...)'
+// already supplies the parens.
 std::string emit_binary_bare(emitter &ctx, const hb::ir::expr &e)
 {
     if (e.bop == hb::ir::binary_op::concat) {
@@ -517,21 +483,9 @@ void emit_stmts(emitter &ctx, std::string &out, std::span<hb::ir::stmt *> stmts,
     }
 }
 
-// A direct entity instantiation: 'module_name #( .G(v), ... ) label (
-// .port(actual), ... );' (docs/CHECKLIST.md M4's "instances, port
-// maps"). The '#( ... )' generic part is left out entirely when the
-// instance gave no generic map at all, so a plain instantiation that
-// specializes nothing emits exactly the header it would without one --
-// an omitted generic there already falls back to the submodule's own
-// declared parameter default (ir::instance's own doc comment), matching
-// VHDL's generic-default semantics exactly. Every port connection is
-// emitted by name (`.port(actual)`), regardless of whether the VHDL
-// source used named or positional association: named is unambiguous
-// and self-documenting regardless of which the source used, and
-// lowering already resolved a positional item to its real declared
-// name (see lowerer::lower_association_list). An 'open' port
-// (`connection::actual == nullptr`) becomes an explicitly empty
-// `.port()`, SV's own "left unconnected" syntax.
+// A direct entity instantiation: 'module_name #( .G(v), ... ) label ( .port(actual), ... );'
+// (docs/CHECKLIST.md M4). '#( ... )' is omitted without a generic map (defaults apply, as in VHDL).
+// Ports are always named (lowering resolved positional ones); 'open' becomes an empty `.port()`.
 std::string emit_instance(emitter &ctx, const hb::ir::instance &inst)
 {
     std::string out = ctx.indent(1) + ctx.resolve(inst.module_name);
@@ -555,13 +509,9 @@ std::string emit_instance(emitter &ctx, const hb::ir::instance &inst)
     return out;
 }
 
-// A 'function <name> (<params>) return <type> ... end;' declaration
-// (docs/CHECKLIST.md M4's "subprograms"), rendered as a genuinely
-// separate 'function automatic' -- its own locals stay declared inside
-// it (never hoisted to the module the way a process-local variable's
-// own are; see ir::function's own doc comment), and its body reuses
-// emit_stmts verbatim, down to 'return' itself mapping straight to SV's
-// own 'return' statement.
+// A 'function <name> (<params>) return <type> ... end;' (docs/CHECKLIST.md M4's "subprograms"),
+// emitted as a separate 'function automatic' with its locals inside it (never hoisted, see
+// ir::function). Its body reuses emit_stmts; 'return' maps directly to SV's 'return'.
 std::string emit_function(emitter &ctx, const hb::ir::function &f)
 {
     std::string out = ctx.indent(1) + "function automatic " + emit_decl(ctx, f.return_type, "") +
@@ -637,14 +587,9 @@ std::string emit_systemverilog(const hb::ir::module &m, std::string_view source_
             }
             out += "}";
         }
-        // No string_pre_size_initializer() here, unlike a function's own
-        // local (emit_function): a module-level 'string' signal is
-        // always either driven by a continuous assignment or a process
-        // (SV's own CONTASSINIT rejects an initializer alongside the
-        // former, and the latter already runs before anything could read
-        // it uninitialized either way), never indexed-written directly
-        // the way a function-local can be build up character by
-        // character -- nothing in supported code needs one here.
+        // No pre-size initializer here, unlike a function local: a module-level 'string' signal
+        // is always driven by a continuous assign or process, so supported code never needs one
+        // (CONTASSINIT rejects an initializer alongside a continuous assignment).
         out += ";\n";
     }
     if (!m.signals.empty()) {
@@ -684,10 +629,8 @@ std::string emit_systemverilog(const hb::ir::module &m, std::string_view source_
 
     out += "endmodule\n";
     if (ctx.style.crlf) {
-        // '--style line-ending=crlf': every '\n' this function ever
-        // wrote becomes '\r\n', applied once here instead of at each of
-        // the many call sites above -- the one point every line ending
-        // in the output passes through regardless of how it got built.
+        // '--style line-ending=crlf': every '\n' becomes '\r\n'. Applied once here, not at each
+        // call site, since every line ending in the output passes through this point.
         std::string crlf_out;
         crlf_out.reserve(out.size());
         for (char c : out) {

@@ -11,12 +11,9 @@
 namespace hb::vhdl
 {
 
-// Scans one file's text into tokens. Handles case folding (keywords are
-// matched case-insensitively; identifier spelling is kept as written),
-// extended identifiers (\..\), line (--) and block (/* */) comments, and
-// the VHDL-93 plus common VHDL-2008 RTL literal forms (see
-// docs/PLAN.md section 1). `text` must outlive the lexer and every token
-// it returns, since token spellings are views into it.
+// Scans one file's text into tokens: case-insensitive keywords, identifier spelling kept as
+// written, extended identifiers (\..\), line and block comments, and VHDL-93 plus common
+// VHDL-2008 RTL literals (docs/PLAN.md section 1). `text` must outlive the lexer and its tokens.
 class lexer
 {
   public:

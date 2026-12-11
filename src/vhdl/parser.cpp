@@ -95,13 +95,9 @@ token parser::expect(token_kind kind, std::string_view what)
     return err;
 }
 
-// Recovers from a malformed declaration or statement by scanning to the
-// next ';' (consumed) or a structural keyword (left for the caller).
-// Always advances at least once when not already at end of file, even
-// if current_ is already one of those structural keywords: a caller
-// whose own loop guard doesn't exclude that keyword would otherwise spin
-// forever re-reporting the same diagnostic without making progress (this
-// happened once already; see the architecture-declarative-part test).
+// Recovers from a malformed declaration or statement by scanning to the next ';' (consumed) or a
+// structural keyword (left for the caller). Always advances at least once before EOF, even on such
+// a keyword: a caller whose loop guard doesn't exclude it would spin forever re-reporting.
 void parser::recover_to_semicolon()
 {
     if (check(token_kind::end_of_file)) {
@@ -145,11 +141,9 @@ std::vector<token> parser::parse_identifier_list()
     return names;
 }
 
-// A range bound: either a plain decimal literal, or a package-constant
-// name with an optional "+ N"/"- N" offset (e.g. "WIDTH - 1"). Returns
-// false (consuming nothing further) if the next tokens don't match
-// either shape, so the caller can fall back to raw-text skipping for
-// anything more general (a full expression bound needs generics, M4).
+// A range bound: a plain decimal literal, or a package-constant name with an optional "+ N"/"- N"
+// offset (e.g. "WIDTH - 1"). Returns false, consuming nothing further, if the tokens match neither,
+// so the caller can skip raw text for general expressions (generics, M4).
 bool parser::parse_range_bound(int &value, std::string_view &name, int &name_line, int &name_column,
                                token &last)
 {
@@ -185,14 +179,9 @@ bool parser::parse_range_bound(int &value, std::string_view &name, int &name_lin
     return false;
 }
 
-// Like parse_range_bound, but also recognizing '<name>'length [+N|-N]'
-// (VHDL's own width-of-an-unconstrained-parameter idiom, e.g. 'd'length
-// -1'): `attribute_base` is non-empty exactly then, with `name` left
-// empty (resolved only once lowering knows '<name>''s own real width,
-// see lower.cpp's lower_function_specialization). parse_range_bound's
-// own identifier branch already stops exactly before the apostrophe
-// here (it only ever looks for a '+'/'-' offset next), so there is
-// nothing to rewind either way.
+// Like parse_range_bound, also recognizing '<name>'length [+N|-N]' (e.g. 'd'length-1): sets
+// `attribute_base` with `name` empty, resolved once lowering knows the real width
+// (lower_function_specialization). Stops before the apostrophe, so nothing to rewind.
 bool parser::parse_range_bound_with_length(int &value, std::string_view &name,
                                            std::string_view &attribute_base, int &name_line,
                                            int &name_column, token &last)
@@ -229,11 +218,9 @@ bool parser::parse_range_bound_with_length(int &value, std::string_view &name,
     return true;
 }
 
-// Consumes a parenthesized constraint. When it is exactly the common
-// "(<bound> downto|to <bound>)" shape (see parse_range_bound), also
-// fills in `out`'s constant-range fields; anything else (a generic or
-// general expression bound) only yields the raw text, and needs
-// constant evaluation that arrives with generics later in M4.
+// Consumes a parenthesized constraint. For the common "(<bound> downto|to <bound>)" shape (see
+// parse_range_bound), it also fills `out`'s constant-range fields. Anything else (a generic or
+// general expression bound) yields only the raw text, pending M4 generics.
 std::string_view parser::parse_optional_constraint_text(subtype_indication &out)
 {
     if (!check(token_kind::left_paren)) {
@@ -243,12 +230,9 @@ std::string_view parser::parse_optional_constraint_text(subtype_indication &out)
     token last = open;
 
     if (check(token_kind::decimal_literal) || check(token_kind::identifier)) {
-        // No rewind on a mismatch below: whatever this probe already
-        // consumed is still exactly one open paren deep (identifiers,
-        // literals and a sign have no parens of their own), so falling
-        // through to the depth-counting skip loop from here still finds
-        // the real matching ')' -- it only needs to track parens, not
-        // replay tokens.
+        // No rewind on a mismatch: what this probe consumed is still exactly one open paren deep
+        // (identifiers, literals and signs have no parens), so the depth-counting skip loop below
+        // still finds the real matching ')'. It only needs to track parens, not replay tokens.
         int high_value = 0;
         std::string_view high_name;
         int high_name_line = 0;
@@ -282,17 +266,9 @@ std::string_view parser::parse_optional_constraint_text(subtype_indication &out)
                 out.second_bound_column = low_name_column;
                 return combine_span(open, last).spelling;
             }
-            // 'string(1 to <name>'length [+|-|*|/ N])': parse_range_bound
-            // just above already consumed a bare identifier (`got_low`,
-            // with `low_name` set) before finding it wasn't immediately
-            // followed by ')' -- safe to keep consuming forward from
-            // exactly here (never a rewind), since an identifier has no
-            // parens of its own to have swallowed. Not folded into
-            // parse_range_bound_with_length itself: that function's own
-            // '+N|-N' convention means a plain signed offset added after
-            // resolving the attribute, which doesn't generalize to '*'/'/'
-            // the same way, and no bound other than this one ever needs
-            // either operator.
+            // 'string(1 to <name>'length [+|-|*|/ N])': the bare identifier is already consumed,
+            // so consuming forward is safe (no parens to swallow). Not folded into
+            // parse_range_bound_with_length ('+N|-N' does not generalize to '*' and '/').
             if (got_low && !low_name.empty() && check(token_kind::apostrophe)) {
                 advance();
                 token attr = expect(token_kind::identifier, "an attribute name");
@@ -350,12 +326,9 @@ std::string_view parser::parse_optional_constraint_text(subtype_indication &out)
     return combine_span(open, last).spelling;
 }
 
-// A scalar type's own unparenthesized 'range <low> to|downto <high>'
-// constraint (e.g. 'natural range 0 to 2'), never enforced -- just
-// skipped, the same "no range check attempted" stance integer/natural/
-// positive already take with no constraint at all. EOF is checked
-// unconditionally every iteration, not gated behind `depth == 0`: the
-// exact bug class `skip_default_expression` was once found to have.
+// A scalar type's unparenthesized 'range <low> to|downto <high>' constraint (e.g. 'natural range 0
+// to 2') is skipped, never enforced, as integer/natural/positive are with no constraint. EOF is
+// checked on every iteration, not only at depth 0: the bug class skip_default_expression once had.
 void parser::parse_optional_scalar_range(subtype_indication &out)
 {
     if (!check(token_kind::kw_range)) {
@@ -415,10 +388,9 @@ port_mode parser::parse_optional_mode()
 
 void parser::skip_default_expression()
 {
-    // Malformed input can close more parens than it opened, driving
-    // `depth` negative; end_of_file must stop the loop regardless of
-    // `depth`, or an unbalanced ')' before EOF loops forever (a real
-    // libFuzzer-found hang, since EOF keeps re-matching every iteration).
+    // Malformed input can close more parens than it opened, driving `depth` negative. end_of_file
+    // must stop the loop regardless of `depth`, or an unbalanced ')' before EOF loops forever (a
+    // libFuzzer-found hang).
     int depth = 0;
     while (!check(token_kind::end_of_file)) {
         if (depth == 0 && (check(token_kind::semicolon) || check(token_kind::right_paren))) {
@@ -433,16 +405,9 @@ void parser::skip_default_expression()
     }
 }
 
-// A signal's own ':=' default, already past the ':='. Either a plain
-// expression (a scalar/vector literal, the common non-array case, still
-// not carried into the output -- see signal_decl's own doc comment), an
-// '(others => <value>)' fill (parse_expression already special-cases
-// this shape, so it's delegated there), or -- the one shape
-// parse_expression doesn't have, needed for a memory's own element-by-
-// element initial value (docs/CHECKLIST.md M4's "memory init") -- a
-// parenthesized positional list, '(v0, v1, ..., vn)'. A single
-// parenthesized value, '(v0)', is just that value (ordinary grouping,
-// same as everywhere else in this grammar), not a one-element list.
+// A signal's ':=' default: a plain expression (not carried into the output), an '(others => v)'
+// fill (parse_expression), or a positional list '(v0, ..., vn)' for a memory's initial value
+// (docs/CHECKLIST.md M4). A single '(v0)' is just grouping, not a list.
 expr *parser::parse_initial_value()
 {
     if (!check(token_kind::left_paren)) {
@@ -460,11 +425,9 @@ expr *parser::parse_initial_value()
         node->a = fill;
         return node;
     }
-    // A record aggregate ('field => value, ...') looks exactly like a
-    // positional list until '=>' does or doesn't follow one element
-    // (parse_association_item uses this same trick for port/generic
-    // maps): parse_expression() always stops right before '=>', since
-    // it isn't a valid expression operator.
+    // A record aggregate ('field => value, ...') looks like a positional list until '=>' does or
+    // does not follow one element (parse_association_item uses the same trick). parse_expression()
+    // always stops right before '=>', which is not an operator.
     std::vector<expr *> elements;
     std::vector<std::string_view> field_names;
     bool is_named = false;
@@ -509,12 +472,9 @@ expr *parser::parse_initial_value()
     return node;
 }
 
-// 'name [, name...] : type [:= default] ; ...', the inside of an
-// entity's 'generic ( ... );' clause. `type` goes through the same
-// parse_subtype_indication() a constant's type does (see
-// parse_constant_declaration), so a plain 'integer'/'natural'/'positive'
-// parses with no extra code; lowering is what actually restricts the
-// type to those three (docs/CHECKLIST.md M4 "generics").
+// 'name [, name...] : type [:= default] ; ...', the inside of an entity's 'generic ( ... );'.
+// `type` goes through parse_subtype_indication like a constant's, so 'integer'/'natural'/
+// 'positive' parse with no extra code; lowering restricts the type to those three (M4 generics).
 void parser::parse_generic_clause(std::vector<generic_decl> &out)
 {
     while (!check(token_kind::right_paren) && !check(token_kind::end_of_file)) {
@@ -557,12 +517,9 @@ std::vector<port_decl> parser::parse_port_clause()
     return ports;
 }
 
-// 'component' already confirmed (not yet consumed) by the caller's
-// dispatch in parse_architecture: 'component <name> [is] [generic (
-// ... );] [port ( ... );] end component [<name>];' -- reuses
-// parse_generic_clause/parse_port_clause verbatim, since a component's
-// own declarative shape is identical to an entity's (see
-// component_decl).
+// 'component' already seen (not consumed) by parse_architecture's dispatch: 'component <name>
+// [is] [generic (...);] [port (...);] end component [<name>];'. Reuses parse_generic_clause and
+// parse_port_clause, since a component's shape matches an entity's (component_decl).
 component_decl parser::parse_component_declaration()
 {
     expect(token_kind::kw_component, "'component'");
@@ -615,12 +572,9 @@ void parser::parse_signal_declaration(std::vector<signal_decl> &out)
     }
 }
 
-// Only the enumeration-type form is supported: 'type <name> is
-// (<literal>, <literal>, ...);'. Records, arrays and every other type
-// declaration are separate, later M4 work (docs/CHECKLIST.md).
-// 'type <name> is array (<bound> to|downto <bound>) of <element>;'
-// already consumed through 'is'; parses the rest. See parse_range_bound
-// for what a <bound> can be.
+// Enumeration ('type <name> is (<literal>, ...);') and array ('... is array (<bound> to|downto
+// <bound>) of <element>;') types are supported. The array form is consumed through 'is', then
+// its rest is parsed (see parse_range_bound). Records and other types are later M4 work.
 void parser::parse_array_type_declaration(token name, std::vector<type_decl> &out)
 {
     advance(); // 'array'
@@ -686,15 +640,9 @@ void parser::parse_record_type_declaration(token name, std::vector<type_decl> &o
         expect(token_kind::colon, "':'");
         subtype_indication type = parse_subtype_indication();
         if (!accept(token_kind::semicolon)) {
-            // Malformed field: recover_to_semicolon() is guaranteed to
-            // consume at least one token (its own doc comment), unlike
-            // expect(), which reports an error but leaves current_
-            // untouched on a mismatch -- requiring it unconditionally
-            // here, as every other call in this function does, risked
-            // zero-progress looping forever on malformed input (found by
-            // `make fuzz`: an out-of-memory hang from an ever-growing,
-            // never-bounded diagnostics list, the same bug class M1's
-            // "missing begin" fuzz finding was).
+            // Malformed field: recover_to_semicolon() always consumes a token; expect() may not.
+            // Requiring expect() here risked a zero-progress loop (a `make fuzz` OOM hang from an
+            // unbounded diagnostics list, the M1 "missing begin" bug class).
             diagnostics_.report(hb::common::severity::error,
                                 {file_name_, current_.line, current_.column},
                                 "expected ';' after a record field");
@@ -772,13 +720,9 @@ void parser::parse_variable_declaration(std::vector<variable_decl> &out)
     }
 }
 
-// 'shared' already confirmed (not yet consumed): 'shared variable <name>
-// [, <name>...] : <type> [:= <default>];' (docs/CHECKLIST.md M4), in an
-// architecture's declarative part. Same shape (and the same
-// parse_initial_value handling, for a memory-shaped shared variable's
-// own element-by-element initial value) as a plain signal's own
-// declaration; see shared_variable_decl's own doc comment for why its
-// *assignment* semantics need no extra parsing here at all.
+// 'shared' already seen (not consumed): 'shared variable <name> [, <name>...] : <type>
+// [:= <default>];' (docs/CHECKLIST.md M4), in an architecture's declarative part. Parsed like a
+// signal's declaration; its assignment needs no extra parsing (see shared_variable_decl).
 void parser::parse_shared_variable_declaration(std::vector<shared_variable_decl> &out)
 {
     expect(token_kind::kw_shared, "'shared'");
@@ -796,14 +740,9 @@ void parser::parse_shared_variable_declaration(std::vector<shared_variable_decl>
     }
 }
 
-// 'function' already confirmed (not yet consumed): 'function <name>
-// (<params>) return <type> [is] <declarative part> begin <sequential
-// statements> end [function] [<name>];' (docs/CHECKLIST.md M4's
-// "subprograms"), in an architecture's declarative part -- see
-// function_decl's own doc comment for what this deliberately doesn't
-// cover (procedures, package-declared functions). Reuses
-// parse_sequential_statements verbatim for the body, since a function's
-// is the exact same grammar a process's own already is.
+// 'function' already seen (not consumed): 'function <name> (<params>) return <type> [is]
+// <declarative part> begin <statements> end [function] [<name>];' in an architecture
+// (docs/CHECKLIST.md M4's "subprograms"). Body reuses parse_sequential_statements.
 function_decl parser::parse_function_declaration()
 {
     token fn_tok = expect(token_kind::kw_function, "'function'");
@@ -899,22 +838,9 @@ function_decl parser::parse_function_prototype()
     return fn;
 }
 
-// ---- Expressions -----------------------------------------------------
-//
-// expression      := logical
-// logical         := relational ( ('and'|'or'|'xor'|'nand'|'nor'|'xnor') relational )*
-// relational      := additive [ ('='|'/='|'<'|'<='|'>'|'>=') additive ]
-// additive        := ['+'|'-'] multiplying ( ('+'|'-'|'&') multiplying )*
-// multiplying     := unary ( ('*'|'/'|'mod'|'rem') unary )*
-// unary           := 'not' unary | primary
-// primary         := character_literal | '(' ('others' '=>' expression | expression) ')'
-//                   | name ['(' args ')' | '\'' identifier]
-//
-// VHDL's shift/rotate operators ('sll', 'srl', 'sla', 'sra', 'rol',
-// 'ror') and the 'abs'/'**' operators are not supported; numeric_std's
-// shift_left/shift_right/rotate_left/rotate_right functions cover the
-// common RTL case and are handled in lowering instead (docs/CHECKLIST.md
-// M3).
+// Expression grammar: logical > relational > additive > multiplying > unary ('not') > primary.
+// Shift/rotate operators are unsupported here: numeric_std's shift/rotate functions are lowered
+// instead (docs/CHECKLIST.md M3).
 
 expr *parser::parse_expression() { return parse_logical_expression(); }
 
@@ -1068,9 +994,8 @@ expr *parser::parse_unary_expression()
     }
     if (check(token_kind::kw_abs)) {
         // 'abs' is a keyword, not an identifier, so it never reaches
-        // parse_name_or_call_or_attribute(); representing it as a call
-        // node lets lowering handle 'abs x' and 'abs(x)' (the parens are
-        // transparent, see parse_primary_expression) the same way.
+        // parse_name_or_call_or_attribute(). Representing it as a call node lets lowering handle
+        // 'abs x' and 'abs(x)' alike (parens are transparent; see parse_primary_expression).
         token abs_tok = advance();
         expr *operand = parse_unary_expression();
         expr *node = arena_.make<expr>();
@@ -1191,14 +1116,9 @@ expr *parser::parse_name_or_call_or_attribute()
     if (check(token_kind::left_paren)) {
         advance();
         if (!check(token_kind::right_paren)) {
-            // Probe the first parenthesized expression before deciding
-            // between a call/index ('name(a, b, ..)' or 'name(i)') and a
-            // constant-bounded slice read ('name(hi downto lo)',
-            // expr_kind::slice_read): told apart only by what follows it
-            // ('downto'/'to' here, ','/')' otherwise) -- 'downto'/'to' are
-            // dedicated keyword tokens, never part of an expression, so
-            // parse_expression() always stops cleanly right before
-            // either, nothing to rewind.
+            // Probe the first paren group: call/index ('name(i)') or slice ('name(hi downto lo)').
+            // Only what follows decides it (downto/to vs ',' or ')').
+            // downto/to are keywords, so parse_expression() stops before them: no rewind.
             expr *first = parse_expression();
             if (check(token_kind::kw_downto) || check(token_kind::kw_to)) {
                 bool ascending = check(token_kind::kw_to);
@@ -1362,11 +1282,9 @@ stmt *parser::parse_case_statement()
     return s;
 }
 
-// Only the "wait until <condition>;" form is supported: it is the one
-// idiom lowering recognizes as an alternative to a sensitivity list for
-// a clocked process (docs/PLAN.md section 3, `wait-process` option).
-// Unconditional, timed ('wait for') and signal-list ('wait on') waits
-// are errors until something needs them.
+// Only "wait until <condition>;" is supported: the one idiom lowering accepts as an alternative to
+// a sensitivity list for a clocked process (docs/PLAN.md section 3, `wait-process`). Unconditional,
+// 'wait for' and 'wait on' are errors until needed.
 stmt *parser::parse_wait_statement()
 {
     token wait_tok = expect(token_kind::kw_wait, "'wait'");
@@ -1389,11 +1307,9 @@ stmt *parser::parse_wait_statement()
     return s;
 }
 
-// `t` is a string_literal token; its spelling includes the surrounding
-// quotes, and VHDL escapes an embedded quote by doubling it ("" inside
-// the literal) -- the only escape this grammar's string literals have.
-// Copies the unescaped text into arena-owned storage (the arena, not the
-// source text, owns it from here on) so the returned view stays valid.
+// `t` is a string_literal token whose spelling includes the quotes; VHDL escapes an embedded quote
+// by doubling it (""), the only escape this grammar has. Copies the unescaped text into arena
+// storage, so the returned view stays valid (the arena owns it).
 std::string_view parser::unescape_string_literal(token t)
 {
     std::string_view spelling = t.spelling;
@@ -1462,15 +1378,9 @@ std::string_view parser::decode_based_bit_string(token t)
     return {data, quoted.size()};
 }
 
-// The optional '[report <string-literal>] [severity <level>];' tail an
-// 'assert' statement shares between its sequential and concurrent forms
-// (docs/CHECKLIST.md M4). Only a plain, literal report string is
-// supported (see stmt_kind::assert_stmt's own doc comment); a severity
-// level is a plain identifier matched against the four predefined names,
-// not a general expression, since that's how real code always writes
-// it. `message`/`has_message`/`severity` keep their caller's defaults
-// (empty, false, `error`) when the corresponding clause is absent,
-// matching VHDL's own defaults.
+// The optional '[report <string-literal>] [severity <level>];' tail shared by sequential and
+// concurrent 'assert' (docs/CHECKLIST.md M4). Only a literal report string is supported; the
+// severity is a plain identifier among the four predefined names. Absent clauses keep defaults.
 void parser::parse_report_and_severity(std::string_view &message, bool &has_message,
                                        severity_level &severity)
 {
@@ -1503,10 +1413,9 @@ void parser::parse_report_and_severity(std::string_view &message, bool &has_mess
     }
 }
 
-// 'assert' already confirmed (not yet consumed): 'assert <condition>
-// [report <string-literal>] [severity <level>];', a sequential statement
-// (docs/CHECKLIST.md M4); see parse_concurrent_assert_statement for the
-// concurrent form.
+// 'assert' already seen (not consumed): 'assert <condition> [report <string-literal>] [severity
+// <level>];', a sequential statement (docs/CHECKLIST.md M4). The concurrent form is
+// parse_concurrent_assert_statement.
 stmt *parser::parse_assert_statement()
 {
     token assert_tok = expect(token_kind::kw_assert, "'assert'");
@@ -1528,11 +1437,9 @@ stmt *parser::parse_assert_statement()
     return s;
 }
 
-// 'return' already confirmed (not yet consumed): 'return <expr>;', a
-// function body's only way to produce its result (docs/CHECKLIST.md
-// M4's "subprograms"). A bare 'return;' with no value is only
-// meaningful in a procedure, which isn't supported -- a clear,
-// recovering error instead of silently accepted.
+// 'return' already seen (not consumed): 'return <expr>;', a function body's only way to produce its
+// result (docs/CHECKLIST.md M4's "subprograms"). A bare 'return;' is only meaningful in a
+// procedure, which is unsupported: a clear, recovering error.
 stmt *parser::parse_return_statement()
 {
     token ret_tok = expect(token_kind::kw_return, "'return'");
@@ -1554,10 +1461,9 @@ stmt *parser::parse_return_statement()
     return s;
 }
 
-// 'assert' already confirmed (not yet consumed) by the caller's dispatch
-// in parse_concurrent_statements: same grammar as the sequential form
-// above, just as its own concurrent statement instead of inside a
-// process (docs/CHECKLIST.md M4).
+// 'assert' already seen (not consumed) by parse_concurrent_statements: the same grammar as the
+// sequential form above, as its own concurrent statement rather than inside a process
+// (docs/CHECKLIST.md M4).
 concurrent_assert parser::parse_concurrent_assert_statement()
 {
     token assert_tok = expect(token_kind::kw_assert, "'assert'");
@@ -1717,14 +1623,9 @@ process_stmt parser::parse_process_statement()
     return result;
 }
 
-// 'when' already seen (not yet consumed) right after `first_value`:
-// parses the rest of a conditional signal assignment's waveform chain,
-// 'when <condition> else <next waveform>', where <next waveform> is
-// either the chain's final (when-less) default value or another
-// 'when'/'else' link, recursively. Only meaningful for a *concurrent*
-// signal assignment (VHDL has no such form inside a process, which uses
-// 'if'/'case' instead), so this is called only from
-// parse_concurrent_statements, not from parse_expression() itself.
+// 'when' already seen (not consumed) after `first_value`: parses the rest of a conditional
+// signal assignment's waveform chain, 'when <cond> else <next>', recursively. Only valid in a
+// concurrent assignment (processes use 'if'/'case'); only parse_concurrent_statements calls it.
 expr *parser::parse_conditional_waveform_rest(expr *first_value)
 {
     expect(token_kind::kw_when, "'when'");
@@ -1746,15 +1647,9 @@ expr *parser::parse_conditional_waveform_rest(expr *first_value)
     return node;
 }
 
-// One item of a 'generic map ( ... )' or 'port map ( ... )' association
-// list: '<formal> => <actual>' (named) or a bare '<actual>'
-// (positional, `formal_name` left empty). A named item's formal is
-// always a bare name here (partial association, e.g. 'formal(3) =>
-// ..', isn't supported yet) -- indistinguishable from a positional
-// actual until '=>' either does or doesn't follow, so this always
-// parses one expression first (parse_expression() stops right before
-// '=>' either way: it isn't a valid expression operator) and only then
-// decides which one `first` actually was.
+// One item of a 'generic map ( ... )' or 'port map ( ... )' list: '<formal> => <actual>' or a
+// bare '<actual>' (positional). A named formal is always a bare name here (partial association
+// is unsupported). Both start by parsing one expression, since '=>' is not an operator.
 association_item parser::parse_association_item()
 {
     association_item item;
@@ -1795,33 +1690,24 @@ void parser::parse_association_list(std::vector<association_item> &out)
     }
 }
 
-// 'entity' already confirmed (not yet consumed) by the caller's dispatch
-// in parse_concurrent_statements: 'label : entity [<library>.]<name>
-// [generic map ( ... )] [port map ( ... )];' -- the modern, no-
-// 'component'-declaration-needed instantiation form (see instance_decl).
+// 'entity' already seen (not consumed) in parse_concurrent_statements: 'label : entity
+// [<library>.]<name> [generic map (...)] [port map (...)];', the modern instantiation form that
+// needs no component declaration (see instance_decl).
 instance_decl parser::parse_instance_statement(token label)
 {
     expect(token_kind::kw_entity, "'entity'");
     token name1 = expect(token_kind::identifier, "a library name");
     std::string_view entity_name = name1.spelling;
     if (accept(token_kind::dot)) {
-        // name1 was a library prefix (e.g. 'work'), not the entity name
-        // itself -- every input file is one flat entity namespace
-        // regardless of library, same as a package name already is
-        // (docs/CHECKLIST.md's "dependency search"), so the library
-        // name itself is accepted but otherwise ignored, whatever it
-        // is.
+        // name1 was a library prefix (e.g. 'work'), not the entity name. Every input is one flat
+        // entity namespace regardless of library (docs/CHECKLIST.md's "dependency search"), so the
+        // library name is accepted and ignored.
         token name2 = expect(token_kind::identifier, "an entity name after '.'");
         entity_name = name2.spelling;
     } else {
-        // Checked directly against GHDL: a direct entity instantiation's
-        // name is a library-qualified selected name, never a bare one --
-        // unlike a VHDL *component* instantiation's name, which can be
-        // bare because it refers to a local 'component' declaration
-        // instead of a library unit (not supported yet; see the caller's
-        // dispatch in parse_concurrent_statements). Recovers by treating
-        // the bare name as the entity name anyway, so the rest of the
-        // statement still parses and doesn't mask further errors.
+        // Checked against GHDL: a direct instantiation's name must be library-qualified.
+        // (A component instantiation's name may be bare; see parse_concurrent_statements.)
+        // Recovers by using the bare name as the entity name, so later errors are not masked.
         diagnostics_.report(hb::common::severity::error, {file_name_, name1.line, name1.column},
                             std::format("a direct entity instantiation needs a library-"
                                         "qualified name, e.g. 'entity work.{}', not a bare one",
@@ -1860,12 +1746,9 @@ instance_decl parser::parse_instance_statement(token label)
     return inst;
 }
 
-// 'component' keyword, if present, already consumed by the caller:
-// 'label : [component] <name> [generic map ( ... )] [port map (
-// ... )];' -- the historical component-instantiation form, checked
-// against a 'component_decl' in the same architecture, not an entity
-// directly (see instance_decl's own doc comment for the binding rule
-// lowering applies).
+// The 'component' keyword, if present, is already consumed by the caller: 'label : [component]
+// <name> [generic map (...)] [port map (...)];', the historical form, checked against a
+// component_decl in the same architecture rather than an entity (see instance_decl).
 instance_decl parser::parse_component_instance_statement(token label)
 {
     token name = expect(token_kind::identifier, "a component name");
@@ -1896,11 +1779,9 @@ instance_decl parser::parse_component_instance_statement(token label)
     return inst;
 }
 
-// Parses a generate statement's own concurrent part via the same
-// parse_concurrent_statements every other concurrent region uses
-// (declared below), then reports (but still returns what it got)
-// anything beyond this first slice's narrow scope for one: a process, a
-// nested block, or a further nested generate statement.
+// Parses a generate statement's concurrent part with the same parse_concurrent_statements as every
+// concurrent region, then reports (but still returns) anything beyond this slice's scope: a
+// process, a nested block, or a further generate.
 generate_body parser::parse_generate_body(std::string_view what)
 {
     std::vector<concurrent_assign> assigns;
@@ -1927,10 +1808,9 @@ generate_body parser::parse_generate_body(std::string_view what)
     return body;
 }
 
-// 'for' already confirmed (not yet consumed) by the caller's dispatch:
-// 'label : for <var> in <bound> to|downto <bound> generate ... end
-// generate [<label>];'. See parse_range_bound for what a <bound> can be
-// (the same shape every other range in this parser already resolves).
+// 'for' already seen (not consumed): 'label : for <var> in <bound> to|downto <bound> generate ...
+// end generate [<label>];'. <bound> uses parse_range_bound's shape, as every other range in this
+// parser does.
 for_generate_decl parser::parse_for_generate_statement(token label)
 {
     expect(token_kind::kw_for, "'for'");
@@ -1987,14 +1867,9 @@ for_generate_decl parser::parse_for_generate_statement(token label)
     return decl;
 }
 
-// 'for' already confirmed (not yet consumed) by the caller's dispatch:
-// 'for <var> in <bound> to|downto <bound> loop <sequential statements>
-// end loop;' -- the *sequential* form (inside a process or function
-// body), unlike parse_for_generate_statement's concurrent one above;
-// see stmt_kind::for_loop's own doc comment. No label is supported
-// (only the common, unlabeled form NEORV32 and real code overwhelmingly
-// use), so unlike that one, there's no optional 'end loop <label>;' to
-// check either.
+// 'for' already seen (not consumed): 'for <var> in <bound> to|downto <bound> loop <statements>
+// end loop;', the sequential form (inside a process or function; see stmt_kind::for_loop),
+// unlike the concurrent one above. Unlabeled only, as NEORV32 and most real code write it.
 stmt *parser::parse_for_loop_statement()
 {
     token for_tok = expect(token_kind::kw_for, "'for'");
@@ -2010,19 +1885,16 @@ stmt *parser::parse_for_loop_statement()
     token last = current_;
     bool got_first = parse_range_bound(first_bound, first_name, first_line, first_column, last);
     if (!got_first) {
-        // Neither a literal nor a bare name (with an optional offset):
-        // a general expression, e.g. '(d'length/4)-1' -- parse_range_bound
-        // peeked and consumed nothing on this path, so starting fresh
-        // here is always safe.
+        // Neither a literal nor a bare name (with optional offset), e.g. '(d'length/4)-1': a
+        // general expression. parse_range_bound consumed nothing on this path, so starting fresh
+        // here is safe.
         first_bound_expr = parse_expression();
         got_first = true;
     }
 
-    // '<name>'range' (the whole loop range) or '<name>'length [+N|-N]'
-    // (one ordinary bound, checked below) -- checked right here, since
-    // parse_range_bound's own identifier branch already stops exactly
-    // before a following apostrophe (it only ever looks for a '+'/'-'
-    // offset next), leaving it for this check with nothing to rewind.
+    // '<name>'range' (the whole loop range) or '<name>'length [+N|-N]' (one bound, checked below).
+    // Checked here because parse_range_bound stops right before an apostrophe, leaving it for this
+    // check with nothing to rewind.
     if (got_first && !first_name.empty() && check(token_kind::apostrophe)) {
         advance();
         // 'range' is a reserved keyword, not a plain identifier, unlike
@@ -2248,10 +2120,9 @@ void parser::parse_concurrent_statements(std::vector<concurrent_assign> &assigns
                                          std::vector<if_generate_decl> &if_generates,
                                          std::vector<concurrent_assert> &asserts)
 {
-    // 'elsif'/'else' also end this region when it's one arm of an
-    // if-generate statement (parse_if_generate_statement): neither ever
-    // starts a legitimate concurrent statement on its own, so stopping
-    // here for them too is never a loss for any other caller.
+    // 'elsif'/'else' also end this region when they close an if-generate arm
+    // (parse_if_generate_statement). Neither ever starts a concurrent statement, so stopping on
+    // them is never a loss for other callers.
     while (!check(token_kind::kw_end) && !check(token_kind::kw_elsif) &&
            !check(token_kind::kw_else) && !check(token_kind::end_of_file)) {
         if (check(token_kind::kw_process)) {
@@ -2259,11 +2130,9 @@ void parser::parse_concurrent_statements(std::vector<concurrent_assign> &assigns
             continue;
         }
         if (check(token_kind::kw_assert)) {
-            // Never labeled (same deliberate scope as a plain concurrent
-            // signal assignment, which also isn't supported with a
-            // label yet): real code essentially never labels an
-            // assertion, and this keeps the grammar unambiguous with no
-            // extra lookahead.
+            // Never labeled (as with plain concurrent signal assignments, which are not labeled yet
+            // either): real code rarely labels an assertion, and this keeps the grammar unambiguous
+            // without extra lookahead.
             asserts.push_back(parse_concurrent_assert_statement());
             continue;
         }
@@ -2287,12 +2156,9 @@ void parser::parse_concurrent_statements(std::vector<concurrent_assign> &assigns
                     advance(); // the optional 'component' keyword
                     instances.push_back(parse_component_instance_statement(first));
                 } else if (check(token_kind::identifier)) {
-                    // No distinguishing keyword at all: VHDL allows a
-                    // component instantiation's own 'component' keyword
-                    // to be omitted entirely, and nothing else concurrent
-                    // this parser supports can start with a bare name
-                    // here (a procedure call is not supported), so this
-                    // is unambiguous.
+                    // No distinguishing keyword: the 'component' keyword may be omitted entirely,
+                    // and no other concurrent form here can start with a bare name (procedure calls
+                    // are unsupported), so this is unambiguous.
                     instances.push_back(parse_component_instance_statement(first));
                 } else {
                     diagnostics_.report(
@@ -2342,14 +2208,9 @@ void parser::parse_concurrent_statements(std::vector<concurrent_assign> &assigns
     }
 }
 
-// A context clause: zero or more 'library <name>[, <name>]*;' (recorded
-// nowhere -- there is no real library management yet, only `work` and
-// the always-available `ieee`/`std`) and 'use <name>.<rest...>;' items,
-// applying to the one primary or secondary unit that immediately follows
-// (VHDL's actual scoping rule, not "for the rest of the file"). A `use`
-// naming the `ieee` or `std` library is std_logic_1164/numeric_std,
-// already built in, and is not recorded; anything else names a user
-// package, recorded by its second dotted component (the package name).
+// A context clause: 'library <name>[, <name>]*;' (recorded nowhere) and 'use <name>.<rest...>;'
+// items, applying to the one unit that immediately follows (VHDL's scoping rule). ieee/std uses
+// are built in and not recorded; any other name is a user package, by its second dotted part.
 std::vector<use_ref> parser::parse_context_clause()
 {
     std::vector<use_ref> used;

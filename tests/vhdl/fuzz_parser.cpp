@@ -1,14 +1,6 @@
-// fuzz_parser.cpp - libFuzzer harness for the VHDL lexer, parser,
-// lowering and SystemVerilog emission.
+// fuzz_parser.cpp - libFuzzer harness for the whole pipeline: success means no crash or hang.
+// `make fuzz` (Clang only) uses a scratch copy of tests/vhdl/corpus, which libFuzzer writes to.
 // SPDX-License-Identifier: Apache-2.0
-//
-// Feeds arbitrary bytes through the whole pipeline; success means no
-// crash, no sanitizer report and no hang, not a correct conversion.
-// Build and run with `make fuzz` (Clang only: libFuzzer ships in
-// compiler-rt, not in GCC). That copies tests/vhdl/corpus's hand-written
-// seeds into a build-directory scratch corpus first: libFuzzer writes
-// every interesting input it finds back into whatever corpus directory
-// it's given, so the seed directory itself is never passed directly.
 #include <cctype>
 #include <cstddef>
 #include <cstdint>

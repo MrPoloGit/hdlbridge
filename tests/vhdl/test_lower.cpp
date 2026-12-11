@@ -118,11 +118,9 @@ hb::ir::module *parse_and_lower_with_options(std::string_view text,
                            {}, {}, options);
 }
 
-// Builds the entity_registry a design's own instance statements are
-// checked against (docs/CHECKLIST.md M4's "instances, port maps"), from
-// `text`'s own entity (and, if `text` declares any, architecture)
-// declarations -- an explicit architecture selection's own validity
-// depends on the latter, see entity_signature's own doc comment.
+// Builds the entity_registry the design's instance statements are checked against
+// (docs/CHECKLIST.md M4) from `text`'s entity and architecture declarations: an explicit
+// architecture selection's validity depends on the latter (see entity_signature).
 hb::vhdl::entity_registry build_registry(std::string_view text, arena &a,
                                          diagnostic_engine &diagnostics)
 {
@@ -154,10 +152,9 @@ hb::ir::module *parse_and_lower_with_entities(std::string_view text,
 // own 'sub' key by build_registry's own lowercase-name convention.
 const std::string kSubEntity = read_vhdl_snippet("lower/shared/sub_entity.vhd");
 
-// Same entity as kSubEntity, but with its own single architecture named
-// 'rtl' -- for the explicit-architecture-selection tests below, which
-// need an architecture_registry entry to check the selection against
-// (see entity_signature's own doc comment in lower.hpp).
+// Same entity as kSubEntity, with one architecture named 'rtl', for the
+// explicit-architecture-selection tests: they need an architecture_registry entry to check the
+// selection against (see entity_signature in lower.hpp).
 const std::string kSubEntityWithArch = read_vhdl_snippet("lower/shared/sub_entity_with_arch.vhd");
 
 // Same entity again, but with two architectures: 'behavioral', declared
@@ -526,11 +523,9 @@ HB_TEST(lower_mod_builds_a_sign_aware_conditional_correction)
         read_vhdl_snippet("lower/lower_mod_builds_a_sign_aware_conditional_correction.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    // Must be a conditional, not an unconditional "((a rem b) + b) rem b"
-    // formula: that identity only holds under infinite precision, and
-    // silently overflows in fixed-width hardware when a and b already
-    // have the same sign (see lower.cpp's lower_mod for the full story,
-    // and tests/equiv/cases/arith for the formal proof that this holds).
+    // Must be a conditional, not the unconditional "((a rem b) + b) rem b": that identity holds
+    // only under infinite precision and overflows in fixed-width hardware when a and b share a sign
+    // (see lower.cpp's lower_mod; tests/equiv/cases/arith has the formal proof).
     const hb::ir::expr &result = *m->assigns[0].value;
     HB_EXPECT(result.kind == expr_kind::cond);
     HB_EXPECT(result.b->bop == binary_op::add); // the "needs correction" branch: r + b
@@ -1182,12 +1177,9 @@ HB_TEST(lower_a_shared_variable_s_write_uses_blocking_assignment_in_a_clocked_pr
 
 HB_TEST(lower_a_shared_variable_s_read_after_write_is_never_shadowed)
 {
-    // Unlike a signal (which VHDL still has read a same-process write's
-    // *pre*-process value, needing the read-after-write shadow
-    // mechanism), a variable's read always sees its own latest write
-    // immediately -- so a shared variable read right after its own
-    // write, in the very same combinational process, must resolve
-    // straight to its own name, never a generated shadow one.
+    // Unlike a signal, a variable's read always sees its own latest write immediately (no
+    // read-after-write shadow). So a shared variable read right after its own write, in the same
+    // combinational process, must resolve to its own name, never a shadow.
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
@@ -2125,14 +2117,9 @@ HB_TEST(lower_builds_a_function_with_params_a_local_and_a_return)
 
 HB_TEST(lower_a_function_s_params_and_locals_do_not_leak_into_module_scope)
 {
-    // A function parameter or local must never collide with a name
-    // declared *later* in the same architecture, since it never reaches
-    // module scope in the emitted SV at all (see ir::function's own doc
-    // comment) -- this is a regression test for a real bug (the
-    // function's own scope-exit cleanup originally missed
-    // declared_names_, the module-wide *permanent* uniqueness set ports/
-    // signals/process-locals really do need, wrongly applying the same
-    // permanence to a function's own, genuinely function-scoped names).
+    // A function's params and locals never reach module scope, so they may share a later name.
+    // Regression test: scope-exit cleanup once missed declared_names_, wrongly applying the
+    // module-wide uniqueness set (ports, signals, process locals) to function-scoped names.
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src = read_vhdl_snippet(
@@ -2179,10 +2166,9 @@ HB_TEST(lower_resolves_std_ulogic_and_std_ulogic_vector_as_std_logic_aliases)
     HB_EXPECT(m->ports[0].kind.width == 4);
 }
 
-// A package-level 'type ... is record' and a record-typed constant
-// (named-field aggregate) are both visible to, and lowered by, an
-// architecture that uses the package -- the core shape NEORV32's own
-// bus interfaces need throughout.
+// A package-level 'type ... is record' and a record-typed constant (named-field aggregate) are
+// visible to, and lowered by, an architecture that uses the package: the core shape NEORV32's bus
+// interfaces need.
 HB_TEST(lower_builds_a_package_record_type_and_constant)
 {
     arena a;
@@ -2213,10 +2199,9 @@ HB_TEST(lower_calls_a_package_level_function)
     HB_EXPECT(m->functions[0].name == "is_zero_f");
 }
 
-// `integer`/`natural`/`positive` as a real type (docs/CHECKLIST.md M4's
-// "NEORV32 whole core"): a 32-bit signed vector, matching GHDL's own
-// (and VHDL's minimum-required) `integer` width, used for a function's
-// own parameter/local/return and for a plain signal.
+// `integer`/`natural`/`positive` as a real type (docs/CHECKLIST.md M4's "NEORV32 whole core"): a
+// 32-bit signed vector, matching GHDL's (and VHDL's minimum) `integer` width, used for a function's
+// parameter, local and return, and for a plain signal.
 HB_TEST(lower_builds_a_function_with_integer_params_and_return)
 {
     arena a;
@@ -2278,10 +2263,9 @@ HB_TEST(lower_accepts_a_boolean_generic_with_a_true_default)
     HB_EXPECT(m->generics[0].is_boolean);
 }
 
-// A sequential 'for ... loop' (docs/CHECKLIST.md M4's "NEORV32 whole
-// core"): fully unrolled, same as for-generate; '**' only ever lowers
-// when both sides fold to a constant, true here since `i` is the
-// now-literal, unrolled loop variable (NEORV32's own 'index_size_f').
+// A sequential 'for ... loop' (docs/CHECKLIST.md M4's "NEORV32 whole core"): fully unrolled, as
+// for-generate is. '**' lowers here since both sides fold: `i` is the now-literal unrolled loop
+// variable (NEORV32's 'index_size_f').
 HB_TEST(lower_fully_unrolls_a_sequential_for_loop)
 {
     arena a;
@@ -2313,10 +2297,9 @@ HB_TEST(lower_rejects_a_non_constant_exponentiation)
     HB_EXPECT(m == nullptr);
 }
 
-// An unconstrained vector parameter (docs/CHECKLIST.md M4's "NEORV32
-// whole core"): real VHDL's own polymorphic-width subprogram, resolved
-// per call site by specializing one concrete-width copy per distinct
-// width actually used (NEORV32's own 'or_reduce_f').
+// An unconstrained vector parameter (docs/CHECKLIST.md M4's "NEORV32 whole core"): real VHDL's
+// polymorphic-width subprogram, specialized to one concrete-width copy per distinct width used
+// (NEORV32's 'or_reduce_f').
 HB_TEST(lower_specializes_an_unconstrained_function_per_call_site_width)
 {
     arena a;
@@ -2402,10 +2385,8 @@ HB_TEST(lower_rejects_mismatched_widths_across_unconstrained_parameters)
     HB_EXPECT(m == nullptr);
 }
 
-// A constant-bounded slice read as a general value expression
-// ('a(7 downto 4)'), not an assignment target: NEORV32's own
-// 'to_hexstring_f' needs exactly this shape as a nested call argument
-// (see the composition test below).
+// A constant-bounded slice read as a value expression ('a(7 downto 4)'), not an assignment target.
+// NEORV32's 'to_hexstring_f' needs this as a nested call argument (see the composition test below).
 HB_TEST(lower_reads_a_constant_bounded_slice_as_a_value)
 {
     arena a;
@@ -2422,12 +2403,9 @@ HB_TEST(lower_reads_a_constant_bounded_slice_as_a_value)
     HB_EXPECT(value->slice_lo == 4);
 }
 
-// NEORV32's own 'to_hexchar_f': a 'character'-returning function with a
-// constrained vector parameter (never deferred/specialized), a 'string'
-// local sized by a literal constraint, a whole-value string literal
-// assignment, a character literal returned ('?', outside std_ulogic's
-// own nine values, read as its own plain ASCII code since the return
-// type is 'character'), and an indexed string read.
+// NEORV32's 'to_hexchar_f': a 'character'-returning function with a constrained parameter,
+// a 'string' local sized by a literal, a whole-value string literal assignment, a returned '?'
+// (as its ASCII code, the return type being 'character'), and an indexed string read.
 HB_TEST(lower_declares_a_character_and_string_typed_function)
 {
     arena a;
@@ -2458,12 +2436,9 @@ HB_TEST(lower_declares_a_character_and_string_typed_function)
     HB_EXPECT(else_return->kind == hb::ir::expr_kind::index);
 }
 
-// NEORV32's own 'sel_string_f': both parameters and the return type are
-// genuinely unconstrained 'string's -- unlike an unconstrained *vector*
-// parameter, this never needs per-call-site specialization at all (SV's
-// own 'string' is already dynamically sized), so it lowers once, like
-// any other function, regardless of how many different call sites (or
-// literal argument lengths) ever call it.
+// NEORV32's 'sel_string_f': both parameters and the return type are unconstrained 'string's. Unlike
+// an unconstrained vector, this never needs per-call-site specialization (SV's 'string' is
+// dynamically sized), so it lowers once however many call sites use it.
 HB_TEST(lower_accepts_unconstrained_string_parameters_and_returns)
 {
     arena a;
@@ -2492,15 +2467,9 @@ HB_TEST(lower_accepts_unconstrained_string_parameters_and_returns)
     HB_EXPECT(call->args[2]->text == "cd");
 }
 
-// The real wall this whole bullet was built to fix: NEORV32's own
-// 'to_hexstring_f' (an unconstrained vector parameter, specialized like
-// any other -- see "do a"'s own unconstrained-function work -- but whose
-// body needed two further things this bullet adds: a for loop bound
-// that's a general, parenthesized expression over the specialized
-// parameter's own width ('(d'length/4)-1'), and a constant-bounded slice
-// read as a nested call argument) composed with 'to_hexchar_f' (the
-// previous test): together, the exact real pattern that converting the
-// real neorv32_package.vhd surfaced.
+// The real wall this bullet was built to fix: NEORV32's 'to_hexstring_f' (an unconstrained
+// vector parameter) needs a general for-loop bound and a slice as a nested call argument.
+// With 'to_hexchar_f' (previous test), it is what converting neorv32_package.vhd surfaced.
 HB_TEST(lower_specializes_a_function_using_a_parenthesized_length_bound_and_a_slice_argument)
 {
     arena a;
@@ -2545,11 +2514,9 @@ HB_TEST(lower_rejects_a_string_typed_port)
     HB_EXPECT(m == nullptr);
 }
 
-// A for loop's own bound as a general, parenthesized expression over
-// plain literals ('(8/2)-1'), with no unconstrained parameter involved
-// at all: the same general folding mechanism the specialization test
-// above exercises against an unconstrained parameter's own width, here
-// against nothing but compile-time arithmetic.
+// A for loop bound as a general parenthesized expression over plain literals ('(8/2)-1'), with no
+// unconstrained parameter: the same folding the specialization test above uses against a
+// parameter's width, here against compile-time arithmetic alone.
 HB_TEST(lower_folds_a_parenthesized_constant_expression_as_a_for_loop_bound)
 {
     arena a;
@@ -2566,12 +2533,9 @@ HB_TEST(lower_folds_a_parenthesized_constant_expression_as_a_for_loop_bound)
     HB_EXPECT(fn.body.size() == 6);
 }
 
-// A 'string' local whose own declared length can't be resolved (its
-// '<name>'length' base isn't the unconstrained parameter currently being
-// specialized -- here, not even a vector parameter under specialization
-// at all) is a clear error, not silently un-pre-sized: an indexed write
-// to it would otherwise just silently vanish in the generated SV (SV's
-// own 'string', unlike VHDL's, never auto-extends on one).
+// A 'string' local whose declared length can't be resolved (its '<name>'length base is not the
+// unconstrained parameter being specialized) is a clear error, not silently left un-pre-sized: an
+// indexed write would vanish from the generated SV, since SV's 'string' never auto-extends.
 HB_TEST(lower_rejects_an_unresolvable_string_length)
 {
     arena a;

@@ -1,12 +1,6 @@
-// ir.hpp - typed intermediate representation for the subset M2 lowers
-// and emits: modules with ports, signals, concurrent assignments and
-// clocked/combinational processes built from assignment, 'if' and 'case'.
-// Front-end agnostic (docs/PLAN.md section 2): any front end lowers into
-// this same tree, and any emitter reads from it. A width is usually a
-// constant integer; `type::width_expr` holds a generic-dependent one
-// symbolically instead (M4's "generics" bullet), for the one shape that
-// supports.
-// SPDX-License-Identifier: Apache-2.0
+// ir.hpp - typed IR for the subset M2 lowers and emits. Front-end agnostic (docs/PLAN.md section
+// 2): any front end lowers into it and any emitter reads from it. `type::width_expr` holds a
+// generic-dependent width symbolically. SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <cstdint>
@@ -19,33 +13,20 @@ namespace hb::ir
 struct type {
     int width = 1; // 1 = scalar logic; >1 = logic [width-1:0]
     bool is_signed = false;
-    // Non-empty exactly when this is a named enumeration type (its
-    // `enum_type` is in the owning module's `enum_types`): then this is
-    // that type's own name, declared with a 'typedef enum', not a plain
-    // 'logic'/'logic [width-1:0]' -- `width` and `is_signed` still hold
-    // its encoding's width (always unsigned) for anything that needs it.
+    // Non-empty exactly for a named enumeration type (`enum_type` is in the module's `enum_types`):
+    // this is that type's name, declared with 'typedef enum'. `width` and `is_signed` still hold
+    // its encoding width (always unsigned).
     std::string_view enum_type_name;
-    // 0: a plain scalar/vector. >0: an unpacked array of this many
-    // elements, each of this same `width`/`is_signed`/`enum_type_name`
-    // (e.g. 'logic [width-1:0] name [0:array_depth-1]') -- the common
-    // "memory" shape (docs/PLAN.md: "memories stay unpacked").
+    // 0: a plain scalar/vector. >0: an unpacked array of this many elements, each with the same
+    // width/sign/enum type (the "memory" shape; docs/PLAN.md: "memories stay unpacked").
     int array_depth = 0;
-    // Non-empty exactly when this is a named record type (its
-    // `record_type` is in the owning module's `record_types`): then
-    // every other field here is meaningless for the aggregate itself --
-    // its shape comes entirely from record_type's own field list.
+    // Non-empty exactly for a named record type (`record_type` is in the module's `record_types`).
+    // Then the other fields are meaningless: the shape comes entirely from record_type's field
+    // list.
     std::string_view record_type_name;
-    // Non-empty exactly when this width is generic-dependent
-    // (docs/PLAN.md's 'generic-width: keep' default): the exact SV text
-    // for the high bit index to emit instead of a folded 'width - 1'
-    // literal, e.g. "WIDTH-1" for a module `generic (WIDTH : integer :=
-    // 8)` sizing a vector as "std_logic_vector(WIDTH-1 downto 0)" --
-    // `width` above still holds a real number (resolved from the
-    // generic's default) for hdlbridge's own internal use, but a value
-    // with this set must never reach emitted text as a plain number; see
-    // lower.cpp's lowerer::resolve_operand_info, which refuses it as an
-    // operand to the few arithmetic helpers (resize, rotate, the signed
-    // abs() cast) that would otherwise have to bake one in.
+    // Non-empty when this width depends on a generic: the exact SV text for the high bit
+    // index, e.g. "WIDTH-1", emitted instead of a folded literal. resolve_operand_info
+    // refuses such operands for helpers that would bake a literal one in instead.
     std::string_view width_expr;
     // VHDL 'string': SV's own dynamic 'string', not 'logic [..]' -- every
     // other field above is then meaningless. Mutually exclusive with
@@ -57,23 +38,18 @@ struct type {
     bool is_char = false;
 };
 
-// One 'type <name> is (<literal>, ...);' declaration, carried into the
-// IR so the emitter can render its SV 'typedef enum'. `literals` is in
-// declaration order, which is also VHDL's (and SV's, given no explicit
-// values) encoding order: the first literal is 0.
+// One 'type <name> is (<literal>, ...);' declaration, carried so the emitter can render its SV
+// 'typedef enum'. `literals` are in declaration order, which is also the encoding order: the first
+// literal is 0.
 struct enum_type {
     std::string_view name;
     int width = 1;
     std::span<std::string_view> literals;
 };
 
-// One entity 'generic' (docs/CHECKLIST.md M4): a real SV 'parameter',
-// not folded away into a literal like a package constant is -- see
-// `type::width_expr` -- so a design that sizes a port or signal from one
-// stays genuinely parameterizable in the generated SV.
-// `default_value` is its default's folded decimal text (always present:
-// a generic with no default is rejected during lowering, since no
-// module instancing exists yet to supply one otherwise).
+// One entity 'generic' (docs/CHECKLIST.md M4): a real SV 'parameter', not folded to a literal (see
+// `type::width_expr`), so a design sized by one stays parameterizable. `default_value` is its
+// folded decimal text; a generic with no default is rejected during lowering.
 struct generic {
     std::string_view name;
     std::string_view default_value;
@@ -114,13 +90,9 @@ struct expr; // signal's own init_values holds pointers to it; see expr's full d
 struct signal {
     std::string_view name;
     type kind;
-    // Non-empty exactly when `kind.array_depth > 0` and the source gave
-    // this memory an initial value (docs/CHECKLIST.md M4 "memory init"):
-    // one already-lowered literal per element, in declaration order,
-    // rendered as SV's own unpacked-array literal initializer. A
-    // scalar/vector signal's own initial value, if the source gave one,
-    // is a separate, pre-existing scope boundary (not carried into the
-    // output at all) that this field has no part in.
+    // Non-empty when the source gave an array-typed memory an initial value: one lowered
+    // literal per element, emitted as an SV unpacked-array initializer. A scalar's own
+    // initial value is a separate, pre-existing gap, not carried here.
     std::span<expr *> init_values;
 };
 
@@ -278,27 +250,17 @@ struct process {
     std::span<stmt *> body;
 };
 
-// One item of an instance's generic or port map: the submodule's own
-// generic/port name, and the lowered actual expression connected to it
-// (null exactly for an 'open' port -- see sv_emitter.cpp's emit_instance
-// for how that's rendered; meaningless for a generic connection, which
-// lowering rejects).
+// One item of an instance's generic or port map: the submodule's own name and the lowered actual
+// connected to it. `actual` is null exactly for an 'open' port (see sv_emitter.cpp's
+// emit_instance); lowering rejects null generics.
 struct connection {
     std::string_view name;
     expr *actual = nullptr;
 };
 
-// A direct entity instantiation ('label : entity work.sub port map (
-// ... );', docs/CHECKLIST.md M4): `module_name` is the instantiated
-// entity's name, which is also the name of the SV module this project's
-// own emitter gives it elsewhere, so the two always match for a design
-// converted whole. Only the generics actually given in the source's
-// 'generic map' are listed in `generics` (an omitted one falls back to
-// the submodule's own declared parameter default, exactly matching
-// VHDL's own generic-default semantics, so leaving it out here is
-// correct, not incomplete); `ports` always covers every one of the
-// submodule's ports (lowering requires this), each either connected or
-// explicitly left unconnected ('open', `connection::actual == nullptr`).
+// A direct entity instantiation; `module_name` is also the emitted SV module name. `generics`
+// lists only the source's 'generic map' entries (an omitted one uses the parameter default).
+// `ports` covers every submodule port, each connected or 'open' (`actual == nullptr`).
 struct instance {
     std::string_view label;
     std::string_view module_name;
@@ -314,17 +276,9 @@ struct param {
     type kind;
 };
 
-// A 'function <name> (<params>) return <type> ... end;' declaration,
-// rendered as a genuinely separate SV 'function' (docs/CHECKLIST.md M4's
-// "subprograms"): `params` become its own input arguments, `return_type`
-// its own return type, `locals` its own local variable declarations
-// (unlike a process-local variable, which this project hoists to module
-// scope -- see lower.cpp's lower_process -- a function's own locals stay
-// genuinely local to it, declared inside its own body, matching SV's
-// `automatic` function semantics and real VHDL's own per-call scoping
-// alike), and `body` its own statements, reusing the exact same `stmt`
-// shape (down to a function-only `return_stmt`) a process's own body
-// already uses.
+// A 'function <name> (<params>) return <type> ... end;' declaration, rendered as a separate
+// SV 'function'. Its locals stay inside its own body, unlike a process's own (hoisted to
+// module scope), matching SV 'automatic' and VHDL per-call scoping.
 struct function {
     std::string_view name;
     std::span<param> params;

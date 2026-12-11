@@ -69,10 +69,9 @@ struct parse_result {
     bool ok() const { return errors.empty(); }
 };
 
-// Parses argv (excluding argv[0]), expanding -f and -F argument files as
-// it goes. Both read whitespace-separated arguments from a file; -f
-// resolves relative paths against the current directory, -F against the
-// argument file's own directory (Verilator semantics).
+// Parses argv (excluding argv[0]), expanding -f and -F argument files.
+// -f resolves relative paths against the current directory, -F against the argument file's own
+// directory (Verilator semantics).
 [[nodiscard]] parse_result parse_arguments(const std::vector<std::string> &args);
 
 } // namespace hb::driver

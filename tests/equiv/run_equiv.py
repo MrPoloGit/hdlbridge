@@ -28,52 +28,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-#The gold side 's own explicit ' flatten ' (plus a second ' prep' pass to
-#clean up and canonicalize what it exposes) matters only for a case
-#that instantiates a submodule(docs / CHECKLIST.md M4's "instances, port
-#maps ") -- a no-op otherwise. Without it, GHDL's own synthesis keeps
-#each instantiated submodule as a real, separate hierarchical cell,
-#while yosys - slang 's ' read_slang' always fully elaborates the whole
-#design flat, with no submodule cells at all, even before 'prep' runs
-#at all(confirmed directly : dumping the gate side's RTLIL right after
-#'read_slang', with no other command run yet, already shows no
-#hierarchy).That mismatch is harmless for every real, externally
-#meaningful signal-- confirmed directly : without this, every data
-#signal(e.g.'mid', 'dout') still proved equivalent-- but defeats
-#EQY's own partitioning step specifically for a purely-internal,
-#pass - through wire at a submodule boundary(its instance 's own ' clk'
-#port), which it still tries to match by name across both sides.
-#Flattening the gold side first removes the hierarchy that partition
-#would otherwise come from, on both sides alike.
-#
-#'memory_collect; memory_map' on both sides matters only for a case
-#with a never - written, constant - initialized array(docs / CHECKLIST.md
-#M4 's "memory init") -- a no-op otherwise. Without it, EQY' s own
-#partitioning step fails outright("Can't find cell \\rom in gold
-#circuit "): confirmed directly by dumping each side's own RTLIL that
-#GHDL 's synthesis turns such a signal into a ' $mem_v2' cell with an
-#internal, auto - generated name('\\:13', not '\\rom'; the original
-#'rom' wire survives only as a vestigial constant), while yosys - slang's
-#'read_slang' keeps the cell named '\\rom' directly -- a real naming
-#mismatch between the two tools' own synthesis, not a hdlbridge bug.
-#'memory_map' sidesteps the naming mismatch entirely by lowering the
-#memory cell to plain muxes and a register on both sides before
-#partitioning ever runs, so there 's no ' $mem' cell left for either side
-#to name differently in the first place; confirmed this resolves the
-#"memory_init" case and is harmless for every case without one.
-#
-#'-frelaxed' on the gold side's own ghdl invocation matters only for a
-#case with a 'shared variable' of an ordinary(non - protected) type
-#(docs / CHECKLIST.md M4's "shared variables") -- a no-op otherwise.
-#Without it, GHDL's own `--std=08` strict-VHDL-2008 analysis rejects
-#that declaration outright("type of a shared variable must be a
-#protected type "): confirmed directly. This is GHDL correctly enforcing
-#a real LRM - 2008 deprecation, not a hdlbridge bug-- the pre - 2000
-#"shared variable of an ordinary type" idiom this bullet actually
-#targets(the only form any synthesis tool, this one included, can map
-#to hardware at all; a protected type has no such mapping) is still
-#valid VHDL, just one `- frelaxed` (GHDL's own documented escape hatch
-#for exactly this sort of relaxed - vs - strict rule) is needed to analyze.
+#Each step below is a no-op unless its case needs it: gold 'flatten' (+ 'prep') for submodule instances (GHDL keeps the cells, read_slang flattens),
+#'memory_collect; memory_map' on both sides for constant-initialized arrays (GHDL names the ROM '$mem_v2', read_slang keeps '\\rom'),
+#and '-frelaxed' on gold's ghdl for shared variables of a non-protected type, which --std=08 rejects (a GHDL strictness, not a bug here).
 EQY_TEMPLATE = """\
 [gold]
 plugin -i ghdl
@@ -137,10 +94,8 @@ def convert(binary: Path, vhds: list[Path], outdir: Path) -> list[Path]:
         raise RuntimeError(f"expected at least one .sv output for {vhds}, got none")
     return outputs
 
-# : The default planted - bug mutation : invert the first reset comparison.
-# : Works for every clocked - reset case so far; a case without one(e.g.a
-# : purely combinational design) provides its own in bug.txt instead --
-# : two lines, the text to find and its replacement.
+# : The default planted-bug mutation: invert the first reset comparison. Works for every clocked-reset case so far; a case
+# : without one (e.g. purely combinational) provides its own bug.txt instead: two lines, the text to find and its replacement.
 DEFAULT_BUG_FIND = "1'b1) begin"
 DEFAULT_BUG_REPLACE = "1'b0) begin"
 
@@ -158,17 +113,9 @@ def load_bug_mutation(case_dir: Path) -> tuple[str, str]:
 def run_case(binary: Path, case_dir: Path) -> list[str]:
     top = case_dir.name
     errors: list[str] = []
-#Usually just design.vhd; a case needing a separate package file(a
-#multi - file "dependency search" case, docs / CHECKLIST.md M4) adds
-#design_ *.vhd files of its own, given to hdlbridge alongside it.Each
-#entity with a body converts to its own.sv output-- usually just
-#one(named `{top}.sv`, since `top` is always the case's own, single
-#top - level entity), but an "instances, port maps" case (M4)that
-#instantiates another entity gets one.sv per entity in the whole
-#hierarchy, all of which have to reach yosys - slang for it to resolve
-#the instantiation(s); each keeps its own name(never renamed to a
-#fixed "gate.sv" the way a single - output case used to be internally,
-#since there's no longer one single file to rename this way).
+#Usually just design.vhd; a case needing a separate package file (multi-file "dependency search", docs/CHECKLIST.md M4) adds more .vhd files,
+#given to hdlbridge alongside it. Each entity with a body converts to its own {name}.sv (usually one, `{top}.sv`; an instantiating case
+#gets one per entity in the hierarchy, each keeping its own name, all passed to yosys-slang).
     design_files = sorted(case_dir.glob("design*.vhd"))
     with tempfile.TemporaryDirectory(prefix=f"hb_equiv_{top}_") as tmp_str:
         tmp = Path(tmp_str)
@@ -181,12 +128,8 @@ def run_case(binary: Path, case_dir: Path) -> list[str]:
             errors.append(f"{top}: equivalence check failed:\n{log}")
             return errors
 
-#Planted - bug check(docs / PLAN.md section 8) : a deliberately wrong
-#mutation of hdlbridge's own (already-proved-equivalent) output
-#must make the check fail.If EQY can't tell the difference, the
-#check above isn't trustworthy. Always applied to `{top}.sv`
-#specifically(the one file every case is guaranteed to have,
-#whatever else it instantiates).
+#Planted-bug check (docs/PLAN.md section 8): a deliberately wrong mutation of hdlbridge's own output must make the check fail,
+#or the check above is not trustworthy. Always applied to `{top}.sv`, the one file every case has.
         target = tmp / f"{top}.sv"
         find, replace = load_bug_mutation(case_dir)
         good_sv = target.read_text()

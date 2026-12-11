@@ -12,17 +12,9 @@ namespace hb::driver
 namespace
 {
 
-// One row of docs/PLAN.md section 5's conversion-option or style-key
-// table: every value the plan documents for `key`, in the plan's own
-// order (`values[0]` is the plan's own "first value is the default"),
-// and `accepted`, the one value this project's pipeline actually
-// behaves as right now. `accepted` is usually `values[0]`; where it
-// isn't, `deviation` says what this project actually does instead and
-// why (docs/CHECKLIST.md's write-up for this bullet explains each one
-// at more length) -- requesting any *other* listed value than
-// `accepted` is always a clear "not implemented yet" error, never a
-// silent no-op, even when that value is the plan's own documented
-// default.
+// One row of docs/PLAN.md section 5's option table: all documented values for `key`
+// (values[0] is the plan's default) and `accepted`, the one value implemented here.
+// `deviation` explains a mismatch. Other listed values error as "not implemented yet".
 struct catalog_entry {
     std::string_view key;
     std::vector<std::string_view> values;
@@ -30,11 +22,9 @@ struct catalog_entry {
     std::string_view why; // shown for any value other than `accepted`
 };
 
-// VHDL input and General sections of docs/PLAN.md section 5's
-// conversion-option table (the "V and SV input" section is a separate,
-// dedicated list below: those rows need their own, differently-worded
-// "why", since no V or SV front end exists at all yet, not just an
-// unimplemented value of an otherwise-real option).
+// VHDL input and General sections of docs/PLAN.md section 5's option table. The "V and SV input"
+// section is a separate list below: no V or SV front end exists yet, so those rows explain that
+// instead.
 const std::vector<catalog_entry> &conv_catalog()
 {
     static const std::vector<catalog_entry> table = {
@@ -143,12 +133,9 @@ const std::vector<catalog_entry> &conv_catalog()
     return table;
 }
 
-// 'V and SV input' rows: distinct wording, since the reason is always
-// the same one thing (no Verilog/SystemVerilog front end exists at all
-// yet -- docs/CHECKLIST.md M6/M7), not a per-option gap. `readmem` is
-// the one exception: its own plan.md note says it "also applies to VHDL
-// memory init", so it is a real, already-exercised option, not one of
-// these -- see conv_catalog's sibling list below.
+// 'V and SV input' rows: the reason is always the same (no Verilog/SystemVerilog front end yet,
+// docs/CHECKLIST.md M6/M7). `readmem` is the exception: plan.md says it also applies to VHDL memory
+// init, so it is a real option.
 const std::vector<catalog_entry> &vsv_input_catalog()
 {
     static const std::string_view no_front_end =
@@ -171,11 +158,9 @@ const std::vector<catalog_entry> &vsv_input_catalog()
     return table;
 }
 
-// `readmem`'s plan.md default is "function" (wrap a memory read behind
-// a function); this project's already-built memory-init lowering
-// (docs/CHECKLIST.md M4) always emits the literal values directly as an
-// SV unpacked-array initializer instead, which is "inline", not
-// "function" -- a real, documented deviation, not a gap.
+// `readmem`'s plan.md default is "function"; the memory-init lowering (docs/CHECKLIST.md M4) always
+// emits literal values as an inline SV unpacked-array initializer instead. A real, documented
+// deviation, not a gap.
 const catalog_entry &readmem_entry()
 {
     static const catalog_entry entry = {
@@ -188,15 +173,9 @@ const catalog_entry &readmem_entry()
     return entry;
 }
 
-// Style keys with a small, fixed set of values (docs/PLAN.md section 5)
-// that this project doesn't (yet) vary -- 'indent', 'indent-char' and
-// 'line-ending' are special-cased in resolve_options instead, since
-// they really do change the emitted text. Every "actual behavior"
-// deviation below is a real, known gap (not a vacuous match), recorded
-// here instead of silently claimed: this project rewrites output fresh
-// from the IR, so it was never going to literally "keep" the source's
-// own blank lines or comments, and it emits one file per entity, not
-// one per source file.
+// Style keys with a small fixed value set (docs/PLAN.md section 5) this project doesn't vary.
+// 'indent', 'indent-char', 'line-ending' are resolved in resolve_options (they change output).
+// Known gaps: rebuilt from the IR (no source blank lines or comments); one file per entity.
 const std::vector<catalog_entry> &style_catalog()
 {
     static const std::vector<catalog_entry> table = {
@@ -244,16 +223,9 @@ bool value_is_listed(const catalog_entry &entry, std::string_view value)
     return std::find(entry.values.begin(), entry.values.end(), value) != entry.values.end();
 }
 
-// Validates one --opt/--style key=value pair against every table it
-// could belong to (conv_catalog alone also checks vsv_input_catalog and
-// readmem_entry; style_catalog is on its own, since no key name is
-// shared between the two sides). Appends an error and returns false if
-// `key` isn't in any of them, or `value` isn't one of that key's own
-// listed values; otherwise returns true with `out_accepted` set to
-// whether `value` is the one this project's pipeline actually
-// implements (false means "valid and documented, but not implemented
-// yet" -- the caller still owes the user a clear error for that case,
-// using the matched entry's own `why`).
+// Validates one --opt/--style key=value pair against every table it could belong to.
+// Returns false, with an error, if the key or value is unknown. Otherwise sets `out_accepted`
+// to whether the pipeline implements the value (false: valid, not implemented yet).
 bool validate(const std::vector<const catalog_entry *> &candidates, std::string_view flag,
               std::string_view key, std::string_view value, std::vector<std::string> &errors,
               const catalog_entry **out_entry)
@@ -302,10 +274,8 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
             continue;
         }
         if (kv.key == "multi-arch") {
-            // Both 'last' (this project's existing default everywhere)
-            // and 'error' are real, implemented values; 'all' isn't
-            // (converting every architecture of one entity to separate
-            // outputs is real work this bullet doesn't do).
+            // 'last' (this project's default) and 'error' are implemented; 'all' is not (it needs
+            // separate outputs per architecture).
             if (kv.value == "all") {
                 errors.push_back(
                     "--opt multi-arch=all: not implemented yet (only 'last' and 'error' are)");
@@ -344,12 +314,9 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         style_candidates.push_back(&e);
     }
 
-    // 'indent', 'indent-char' and 'line-width' have their own value
-    // shapes (a number, or a number with "0 means off") rather than a
-    // short fixed list, so they are resolved here directly instead of
-    // through the generic catalog; 'line-ending' is a small fixed list
-    // but still special-cased, since (unlike every style_catalog() row)
-    // it really does change the output.
+    // 'indent', 'indent-char' and 'line-width' have number-shaped values, so they are resolved here
+    // rather than through the generic catalog. 'line-ending' is a fixed list but still
+    // special-cased, since it really changes the output.
     bool compact_preset = opts.style_preset == "compact";
     if (!opts.style_preset.empty() && opts.style_preset != "default" && !compact_preset) {
         errors.push_back(

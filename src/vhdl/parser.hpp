@@ -13,14 +13,9 @@
 namespace hb::vhdl
 {
 
-// Parses entity declarations, architecture bodies, port clauses, signal
-// declarations, concurrent signal assignments, process statements (with
-// process-local variables), and the sequential statements ('if', 'case',
-// 'wait until', signal and variable assignment) and expressions they need
-// (docs/CHECKLIST.md M1 and M2). Every other declaration or statement
-// kind is diagnosed as unsupported and skipped, with recovery, so later
-// milestones' constructs produce a clear error today instead of being
-// silently misread.
+// Parses entity/architecture bodies, port and signal declarations, concurrent assignments,
+// processes, sequential statements and expressions (docs/CHECKLIST.md M1 and M2). Other kinds
+// are diagnosed as unsupported and skipped with recovery, not silently misread.
 class parser
 {
   public:

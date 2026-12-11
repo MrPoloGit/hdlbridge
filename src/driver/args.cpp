@@ -15,10 +15,9 @@ namespace hb::driver
 namespace
 {
 
-// A single argument plus the directory relative paths inside it should be
-// rebased against, if any. nullopt (the common case: a plain argument, or
-// one that came from inside a -f file) means "leave it exactly as typed";
-// only -F rebases relative paths, onto its own argument file's directory.
+// Directory that relative paths in this argument rebase against, or nullopt to leave them as typed.
+// nullopt is the common case (plain argument, or one from inside a -f file); only -F rebases,
+// onto its own argument file's directory.
 struct raw_token {
     std::string text;
     std::optional<std::filesystem::path> base_dir;
