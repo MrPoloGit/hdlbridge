@@ -1,0 +1,1 @@
+kw.vhd:0:0: error: 'logic' is renamed to '\logic ' in the generated SV (see --name-map) [RENAME]

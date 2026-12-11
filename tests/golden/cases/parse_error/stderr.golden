@@ -1,0 +1,1 @@
+bad.vhd:5:12: error: end label 'wrong_name' does not match declaration name 'bad'

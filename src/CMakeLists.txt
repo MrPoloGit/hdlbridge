@@ -1,0 +1,5 @@
+add_subdirectory(common)
+add_subdirectory(ir)
+add_subdirectory(vhdl)
+add_subdirectory(emit)
+add_subdirectory(driver)

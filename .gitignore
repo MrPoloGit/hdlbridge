@@ -1,1 +1,11 @@
 docs/
+
+build/
+build-*/
+compile_commands.json
+
+# libFuzzer crash/leak/timeout artifacts (see `make fuzz`)
+crash-*
+leak-*
+oom-*
+timeout-*

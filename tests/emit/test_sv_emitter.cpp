@@ -1,0 +1,750 @@
+// test_sv_emitter.cpp - behavior: rendering IR modules as SystemVerilog,
+// end to end from VHDL source through lexing, parsing and lowering.
+// SPDX-License-Identifier: Apache-2.0
+#include "common/arena.hpp"
+#include "common/diagnostics.hpp"
+#include "emit/sv_emitter.hpp"
+#include "testing.hpp"
+#include "vhdl/lexer.hpp"
+#include "vhdl/lower.hpp"
+#include "vhdl/parser.hpp"
+
+using hb::common::arena;
+using hb::common::diagnostic_engine;
+using hb::vhdl::lexer;
+using hb::vhdl::parser;
+
+namespace
+{
+
+std::string compile_to_sv(std::string_view text, arena &a, diagnostic_engine &diagnostics)
+{
+    lexer lex(text, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    if (diagnostics.has_errors() || file.entities.empty() || file.architectures.empty()) {
+        return {};
+    }
+    hb::ir::module *m =
+        hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0]);
+    if (!m) {
+        return {};
+    }
+    return hb::emit::emit_systemverilog(*m, "test.vhd");
+}
+
+// Same as compile_to_sv, but with `text`'s own package (one decl, one
+// optional body) merged in first, mirroring driver/main.cpp's own
+// build_package_registry/merge_used_packages sequence (docs/CHECKLIST.md
+// M4's "NEORV32 whole core").
+std::string compile_to_sv_with_package(std::string_view text, arena &a,
+                                       diagnostic_engine &diagnostics)
+{
+    lexer lex(text, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    if (diagnostics.has_errors() || file.entities.empty() || file.architectures.empty() ||
+        file.packages.empty()) {
+        return {};
+    }
+    hb::vhdl::constant_table constants;
+    hb::vhdl::record_constant_table record_constants;
+    const hb::vhdl::package_body *body =
+        file.package_bodies.empty() ? nullptr : file.package_bodies[0];
+    hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0], body, constants,
+                                     record_constants);
+    hb::ir::module *m = hb::vhdl::lower(
+        a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0], constants, {}, {},
+        file.packages[0]->types, {}, record_constants, file.packages[0]->components);
+    if (!m) {
+        return {};
+    }
+    return hb::emit::emit_systemverilog(*m, "test.vhd");
+}
+
+// Same as compile_to_sv, but checking `text`'s own instance statements
+// (docs/CHECKLIST.md M4's "instances, port maps") against `entities`
+// instead of an empty registry.
+std::string compile_to_sv_with_entities(std::string_view text,
+                                        const hb::vhdl::entity_registry &entities, arena &a,
+                                        diagnostic_engine &diagnostics)
+{
+    lexer lex(text, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    if (diagnostics.has_errors() || file.entities.empty() || file.architectures.empty()) {
+        return {};
+    }
+    hb::ir::module *m = hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0],
+                                        *file.architectures[0], {}, entities);
+    if (!m) {
+        return {};
+    }
+    return hb::emit::emit_systemverilog(*m, "test.vhd");
+}
+
+// Same as compile_to_sv, but with a '--style'-shaped style_options
+// (docs/PLAN.md section 5) applied to the emitted text.
+std::string compile_to_sv_with_style(std::string_view text, const hb::emit::style_options &style,
+                                     arena &a, diagnostic_engine &diagnostics)
+{
+    lexer lex(text, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    if (diagnostics.has_errors() || file.entities.empty() || file.architectures.empty()) {
+        return {};
+    }
+    hb::ir::module *m =
+        hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0]);
+    if (!m) {
+        return {};
+    }
+    return hb::emit::emit_systemverilog(*m, "test.vhd", nullptr, style);
+}
+
+hb::vhdl::entity_registry build_registry(std::string_view text, arena &a,
+                                         diagnostic_engine &diagnostics)
+{
+    lexer lex(text, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    std::vector<const hb::vhdl::entity_decl *> entities(file.entities.begin(), file.entities.end());
+    std::vector<const hb::vhdl::architecture_decl *> architectures(file.architectures.begin(),
+                                                                   file.architectures.end());
+    return hb::vhdl::build_entity_registry(entities, architectures);
+}
+
+const std::string kSubEntity = read_vhdl_snippet("emitter/shared/sub_entity.vhd");
+
+// Same entity, with its own single architecture named 'rtl', for the
+// explicit-architecture-selection test below (needed so the selection
+// has a real last-declared architecture to match; see lower.hpp's
+// entity_signature).
+const std::string kSubEntityWithArch = read_vhdl_snippet("emitter/shared/sub_entity_with_arch.vhd");
+
+} // namespace
+
+// Name test: every other test uses all-lowercase names, which would
+// look the same whether or not case were preserved. This one would
+// actually catch a silent lower-casing regression.
+HB_TEST(emitter_keeps_the_declaration_s_own_mixed_case_spelling)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_keeps_the_declaration_s_own_mixed_case_spelling.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("module MyCounter (") != std::string::npos);
+    HB_EXPECT(sv.find("input  logic ClkIn") != std::string::npos);
+    HB_EXPECT(sv.find("output logic [3:0] CountOut") != std::string::npos);
+    HB_EXPECT(sv.find("logic [3:0] CountReg;") != std::string::npos);
+    HB_EXPECT(sv.find("always_ff @(posedge ClkIn) begin") != std::string::npos);
+    HB_EXPECT(sv.find("CountReg <= (CountReg + 1);") != std::string::npos);
+    HB_EXPECT(sv.find("assign CountOut = CountReg;") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_ports_and_a_clocked_process_with_reset)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_ports_and_a_clocked_process_with_reset.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("module counter (") != std::string::npos);
+    HB_EXPECT(sv.find("input  logic clk") != std::string::npos);
+    HB_EXPECT(sv.find("output logic [3:0] count") != std::string::npos);
+    HB_EXPECT(sv.find("logic [3:0] count_i;") != std::string::npos);
+    HB_EXPECT(sv.find("always_ff @(posedge clk) begin") != std::string::npos);
+    HB_EXPECT(sv.find("if (rst == 1'b1) begin") != std::string::npos);
+    HB_EXPECT(sv.find("count_i <= '0;") != std::string::npos);
+    HB_EXPECT(sv.find("end else begin") != std::string::npos);
+    HB_EXPECT(sv.find("count_i <= (count_i + 1);") != std::string::npos);
+    // no leftover rising_edge/elsif structure: the clock check is implicit
+    // in the always_ff trigger, as plain 'if (rst)'..'else' (see
+    // lower_classifies_clocked_process_as_ff_and_drops_the_edge_check).
+    HB_EXPECT(sv.find("rising_edge") == std::string::npos);
+    HB_EXPECT(sv.find("assign count = count_i;") != std::string::npos);
+    HB_EXPECT(sv.find("endmodule") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_combinational_process_as_always_comb)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_combinational_process_as_always_comb.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("always_comb begin") != std::string::npos);
+    HB_EXPECT(sv.find("y = (a & b);") != std::string::npos); // blocking '=', not '<='
+}
+
+HB_TEST(emitter_renders_concatenation_and_logical_operators)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_concatenation_and_logical_operators.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assign y = {a, b};") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_module_with_no_ports)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("emitter/emitter_renders_module_with_no_ports.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("module e;\n") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_case_statement_with_default)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_case_statement_with_default.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("case (sel)") != std::string::npos);
+    HB_EXPECT(sv.find("2'b00, 2'b01: begin") != std::string::npos);
+    HB_EXPECT(sv.find("default: begin") != std::string::npos);
+    HB_EXPECT(sv.find("endcase") != std::string::npos);
+}
+
+HB_TEST(emitter_uses_blocking_assignment_for_a_variable_in_a_clocked_process)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_uses_blocking_assignment_for_a_variable_in_a_clocked_process.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("always_ff @(posedge clk) begin") != std::string::npos);
+    HB_EXPECT(sv.find("count = (count + 1);") != std::string::npos); // variable: blocking
+    HB_EXPECT(sv.find("q <= count;") != std::string::npos);          // signal: non-blocking
+}
+
+HB_TEST(emitter_escapes_a_port_name_that_collides_with_a_sv_keyword)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_escapes_a_port_name_that_collides_with_a_sv_keyword.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    // Escaped consistently at the declaration and at every use.
+    HB_EXPECT(sv.find("input  logic \\logic ") != std::string::npos);
+    HB_EXPECT(sv.find("assign y = \\logic ;") != std::string::npos);
+}
+
+HB_TEST(emitter_records_escaped_names_in_the_name_map)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    lexer lex("entity e is\n"
+              "  port (logic : in std_logic; y : out std_logic);\n"
+              "end e;\n"
+              "architecture rtl of e is\n"
+              "begin\n"
+              "  y <= logic;\n"
+              "end rtl;\n",
+              "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    hb::ir::module *m =
+        hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0]);
+    std::vector<hb::emit::name_mapping> name_map;
+    hb::emit::emit_systemverilog(*m, "test.vhd", &name_map);
+    HB_EXPECT(name_map.size() == 1);
+    HB_EXPECT(name_map[0].original == "logic");
+    HB_EXPECT(name_map[0].renamed == "\\logic ");
+}
+
+HB_TEST(emitter_shadows_a_signal_read_after_it_is_written_in_a_comb_process)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_shadows_a_signal_read_after_it_is_written_in_a_comb_process.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("s__rw0 = s;") != std::string::npos);
+    HB_EXPECT(sv.find("s = a;") != std::string::npos);
+    HB_EXPECT(sv.find("y = s__rw0;") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_signed_cast_and_multiplying_operators)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_signed_cast_and_multiplying_operators.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assign y = ($signed(a) * $signed(b));") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_resize_as_sign_extension)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_resize_as_sign_extension.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assign y = {{4{$signed(a)[3]}}, $signed(a)};") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_mod_as_a_conditional_correction)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_mod_as_a_conditional_correction.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find(" ? ") != std::string::npos); // a ternary, not an unconditional formula
+    HB_EXPECT(sv.find("$signed(a) % $signed(b)") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_an_array_signal_as_an_unpacked_dimension)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_an_array_signal_as_an_unpacked_dimension.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("logic [7:0] mem [0:15];") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_memory_s_positional_initial_value)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_a_memory_s_positional_initial_value.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("logic [3:0] mem [0:2] = '{4'b0001, 4'b0010, 4'b0100};") !=
+              std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_memory_s_others_initial_value)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_a_memory_s_others_initial_value.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("logic [3:0] mem [0:2] = '{4'b0000, 4'b0000, 4'b0000};") !=
+              std::string::npos);
+}
+
+HB_TEST(emitter_renders_array_read_and_indexed_write)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_array_read_and_indexed_write.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assign mem[addr] = din;") != std::string::npos);
+    HB_EXPECT(sv.find("assign dout = mem[addr];") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_record_as_a_packed_struct_in_reverse_field_order)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_record_as_a_packed_struct_in_reverse_field_order.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    // Reverse declaration order (see emit_record_typedef): 'data' first,
+    // 'valid' last, matching GHDL's own VHDL-record bit layout, not SV's
+    // own packed-struct default (first member highest).
+    std::size_t data_pos = sv.find("logic [7:0] data;");
+    std::size_t valid_pos = sv.find("logic valid;");
+    HB_EXPECT(data_pos != std::string::npos);
+    HB_EXPECT(valid_pos != std::string::npos);
+    HB_EXPECT(data_pos < valid_pos);
+    HB_EXPECT(sv.find("bus_t ctrl;") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_record_field_read_and_write)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_record_field_read_and_write.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assign ctrl.data = din;") != std::string::npos);
+    HB_EXPECT(sv.find("assign dout = ctrl.data;") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_generic_as_a_module_parameter_and_a_symbolic_width)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_generic_as_a_module_parameter_and_a_symbolic_width.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("module e #(\n") != std::string::npos);
+    HB_EXPECT(sv.find("parameter int WIDTH = 8") != std::string::npos);
+    HB_EXPECT(sv.find("logic [WIDTH-1:0] x") != std::string::npos);
+    HB_EXPECT(sv.find("logic [WIDTH-1:0] y") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_module_with_no_generics_exactly_as_before)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_module_with_no_generics_exactly_as_before.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("module e (\n") != std::string::npos);
+    HB_EXPECT(sv.find("#(") == std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_named_instantiation_with_a_generic_override)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    hb::vhdl::entity_registry entities = build_registry(kSubEntity, a, diagnostics);
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_named_instantiation_with_a_generic_override.vhd");
+    std::string sv = compile_to_sv_with_entities(vhdl_src, entities, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("sub #(\n        .WIDTH(16)\n    ) u1 (\n") != std::string::npos);
+    HB_EXPECT(sv.find(".clk(clk)") != std::string::npos);
+    HB_EXPECT(sv.find(".d(din)") != std::string::npos);
+    HB_EXPECT(sv.find(".q(dout)") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_an_explicit_architecture_selection_exactly_like_a_plain_one)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    hb::vhdl::entity_registry entities = build_registry(kSubEntityWithArch, a, diagnostics);
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_an_explicit_architecture_selection_exactly_like_a_plain_one.vhd");
+    std::string sv = compile_to_sv_with_entities(vhdl_src, entities, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("sub u1 (\n") != std::string::npos);
+    HB_EXPECT(sv.find(".clk(clk)") != std::string::npos);
+    HB_EXPECT(sv.find(".d(din)") != std::string::npos);
+    HB_EXPECT(sv.find(".q(dout)") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_an_instantiation_with_no_generic_map_with_no_hash_paren)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    hb::vhdl::entity_registry entities = build_registry(kSubEntity, a, diagnostics);
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_an_instantiation_with_no_generic_map_with_no_hash_paren.vhd");
+    std::string sv = compile_to_sv_with_entities(vhdl_src, entities, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("sub u1 (\n") != std::string::npos); // no '#(' at all
+    HB_EXPECT(sv.find("#(") == std::string::npos);
+}
+
+HB_TEST(emitter_renders_an_open_port_as_an_empty_connection)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    hb::vhdl::entity_registry entities = build_registry(kSubEntity, a, diagnostics);
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_an_open_port_as_an_empty_connection.vhd");
+    std::string sv = compile_to_sv_with_entities(vhdl_src, entities, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find(".q()") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_default_bound_component_instance_by_its_entity_s_name)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    hb::vhdl::entity_registry entities = build_registry(kSubEntity, a, diagnostics);
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_default_bound_component_instance_by_its_entity_s_name.vhd");
+    std::string sv = compile_to_sv_with_entities(vhdl_src, entities, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("sub u1 (\n") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_fully_unrolled_for_generate_as_distinct_instances)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    hb::vhdl::entity_registry entities = build_registry(kSubEntity, a, diagnostics);
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_fully_unrolled_for_generate_as_distinct_instances.vhd");
+    std::string sv = compile_to_sv_with_entities(vhdl_src, entities, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("sub #(\n        .WIDTH(1)\n    ) gen1_0_u (\n") != std::string::npos);
+    HB_EXPECT(sv.find("sub #(\n        .WIDTH(1)\n    ) gen1_1_u (\n") != std::string::npos);
+    HB_EXPECT(sv.find(".d(din[0])") != std::string::npos);
+    HB_EXPECT(sv.find(".d(din[1])") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_only_the_selected_if_generate_branch)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_only_the_selected_if_generate_branch.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assign y = 1'b0;") != std::string::npos);
+    HB_EXPECT(sv.find("1'b1") == std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_block_s_contents_as_plain_flat_declarations)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_block_s_contents_as_plain_flat_declarations.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("logic s;") != std::string::npos);
+    HB_EXPECT(sv.find("assign s = x;") != std::string::npos);
+    HB_EXPECT(sv.find("assign y = s;") != std::string::npos);
+    HB_EXPECT(sv.find("block") == std::string::npos); // no SV 'block'/scope keyword leaks through
+}
+
+HB_TEST(emitter_renders_a_sequential_assert_with_its_default_message)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_sequential_assert_with_its_default_message.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assert (a == 1'b1) else $error(\"Assertion violation.\");") !=
+              std::string::npos);
+}
+
+HB_TEST(emitter_renders_each_severity_as_its_own_sv_system_function)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_each_severity_as_its_own_sv_system_function.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("$info(\"n\");") != std::string::npos);
+    HB_EXPECT(sv.find("$warning(\"w\");") != std::string::npos);
+    HB_EXPECT(sv.find("$error(\"e\");") != std::string::npos);
+    HB_EXPECT(sv.find("$fatal(1, \"f\");") != std::string::npos);
+}
+
+HB_TEST(emitter_escapes_a_quote_in_a_report_message)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_escapes_a_quote_in_a_report_message.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find(R"($error("say \"hi\"");)") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_shared_variable_as_declared_storage_with_blocking_writes)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_shared_variable_as_declared_storage_with_blocking_writes.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("logic [7:0] ram [0:3] = '{8'b00000000, 8'b00000000, 8'b00000000, "
+                      "8'b00000000};") != std::string::npos);
+    HB_EXPECT(sv.find("ram[waddr] = wdata;") != std::string::npos); // blocking: never '<='
+    HB_EXPECT(sv.find("q <= ram[raddr];") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_function_as_a_genuinely_separate_sv_function)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_function_as_a_genuinely_separate_sv_function.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("function automatic logic [3:0] my_max(input logic [3:0] x, input logic "
+                      "[3:0] z);") != std::string::npos);
+    HB_EXPECT(sv.find("logic [3:0] r;") != std::string::npos);
+    HB_EXPECT(sv.find("return r;") != std::string::npos);
+    HB_EXPECT(sv.find("endfunction") != std::string::npos);
+    HB_EXPECT(sv.find("assign y = my_max(p, q);") != std::string::npos);
+}
+
+HB_TEST(emitter_honors_a_custom_indent_width_and_char)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    hb::emit::style_options style;
+    style.indent_width = 2;
+    style.indent_char = '\t';
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_honors_a_custom_indent_width_and_char.vhd");
+    std::string sv = compile_to_sv_with_style(vhdl_src, style, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    // Level 1 is two tab characters now, not four spaces.
+    HB_EXPECT(sv.find("\t\tinput  logic a") != std::string::npos);
+    HB_EXPECT(sv.find("    input") == std::string::npos);
+}
+
+HB_TEST(emitter_defaults_to_a_four_space_indent)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("emitter/emitter_defaults_to_a_four_space_indent.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(sv.find("    input") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_crlf_line_endings_when_asked_to)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    hb::emit::style_options style;
+    style.crlf = true;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_crlf_line_endings_when_asked_to.vhd");
+    std::string sv = compile_to_sv_with_style(vhdl_src, style, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("\r\n") != std::string::npos);
+    HB_EXPECT(sv.find("endmodule\r\n") != std::string::npos);
+}
+
+// NEORV32 whole core (docs/CHECKLIST.md M4): a record-typed package
+// constant renders as SV's own struct-literal syntax.
+HB_TEST(emitter_renders_a_record_construct_as_an_sv_struct_literal)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_a_record_construct_as_an_sv_struct_literal.vhd");
+    std::string sv = compile_to_sv_with_package(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("typedef struct packed {") != std::string::npos);
+    HB_EXPECT(sv.find("req = '{addr: '0, stb: 1'b0};") != std::string::npos);
+}
+
+// `integer` as a real type (docs/CHECKLIST.md M4's "NEORV32 whole
+// core"): a 32-bit signed vector, matching GHDL's own `integer` width.
+HB_TEST(emitter_renders_an_integer_function_as_a_32_bit_signed_sv_function)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_an_integer_function_as_a_32_bit_signed_sv_function.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("function automatic logic signed [31:0] add_one(input logic signed "
+                      "[31:0] n);") != std::string::npos);
+    HB_EXPECT(sv.find("logic signed [31:0] cnt;") != std::string::npos);
+}
+
+// A `boolean` entity generic (docs/CHECKLIST.md M4's "NEORV32 whole
+// core"): a real SV 'bit' parameter, not the usual 'int'.
+HB_TEST(emitter_renders_a_boolean_generic_as_an_sv_bit_parameter)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_a_boolean_generic_as_an_sv_bit_parameter.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("parameter bit ENABLE_FOO = 1") != std::string::npos);
+}
+
+// A sequential 'for ... loop' fully unrolls, with '**' folded to a
+// plain literal at each iteration (docs/CHECKLIST.md M4's "NEORV32
+// whole core").
+HB_TEST(emitter_renders_an_unrolled_sequential_for_loop)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_an_unrolled_sequential_for_loop.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("if (1 >= n) begin") != std::string::npos);
+    HB_EXPECT(sv.find("if (8 >= n) begin") != std::string::npos);
+    HB_EXPECT(sv.find("return 4;") != std::string::npos);
+}
+
+// An unconstrained vector parameter's real VHDL polymorphism becomes a
+// distinct, concretely-sized SV function per width actually called
+// (docs/CHECKLIST.md M4's "NEORV32 whole core").
+HB_TEST(emitter_renders_each_width_specialization_as_its_own_sv_function)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_each_width_specialization_as_its_own_sv_function.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("function automatic logic or_reduce_f_8(input logic [7:0] d);") !=
+              std::string::npos);
+    HB_EXPECT(sv.find("function automatic logic or_reduce_f_4(input logic [3:0] d);") !=
+              std::string::npos);
+    HB_EXPECT(sv.find("assign y8 = or_reduce_f_8(a);") != std::string::npos);
+    HB_EXPECT(sv.find("assign y4 = or_reduce_f_4(b);") != std::string::npos);
+}
+
+// A constant-bounded slice read as a general value expression
+// (docs/CHECKLIST.md M4's "NEORV32 whole core"), not an assignment
+// target: renders as plain SV bit-select syntax, same as any other
+// slice.
+HB_TEST(emitter_renders_a_constant_bounded_slice_read)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_a_constant_bounded_slice_read.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assign y = a[7:4];") != std::string::npos);
+}
+
+// 'character'/'string' (docs/CHECKLIST.md M4's "NEORV32 whole core")
+// render as SV's own 'byte'/'string', a string literal as a plain SV
+// string literal, and an unconstrained vector parameter's own for-loop
+// bound ('(d'length/4)-1') and a slice-read call argument both fold
+// correctly once specialized -- NEORV32's own 'to_hexchar_f' composed
+// with 'to_hexstring_f', the exact real pattern that converting the
+// real neorv32_package.vhd surfaced.
+HB_TEST(emitter_renders_a_character_and_string_function_composition)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_character_and_string_function_composition.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("function automatic byte to_hexchar_f(input logic [3:0] d);") !=
+              std::string::npos);
+    HB_EXPECT(sv.find("string hex_v = {16{\" \"}};") != std::string::npos);
+    HB_EXPECT(sv.find("hex_v = \"0123456789abcdef\";") != std::string::npos);
+    HB_EXPECT(sv.find("return 63;") != std::string::npos); // '?' is ASCII 63
+    HB_EXPECT(sv.find("function automatic string to_hexstring_f_8(input logic [7:0] d);") !=
+              std::string::npos);
+    HB_EXPECT(sv.find("string v = {2{\" \"}};") != std::string::npos);
+    HB_EXPECT(sv.find("to_hexchar_f(d[7:4])") != std::string::npos);
+    HB_EXPECT(sv.find("to_hexchar_f(d[3:0])") != std::string::npos);
+}

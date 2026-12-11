@@ -1,0 +1,1 @@
+--to sv --opt multi-arch=error two_arch.vhd

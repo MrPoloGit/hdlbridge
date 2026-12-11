@@ -1,0 +1,1 @@
+two_arch.vhd:1:8: error: entity 'two_arch' has 2 architectures and '--opt multi-arch=error' was given; pick one explicitly with '--arch two_arch=<name>'

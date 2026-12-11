@@ -1,0 +1,1 @@
+--opt bogus-key=x --lint-only tiny.vhd

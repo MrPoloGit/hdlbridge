@@ -1,0 +1,1 @@
+null_range.vhd:2:17: error: '3 downto 4' is a null range (zero elements, most likely the bounds are swapped); this project has no zero-width signal or port

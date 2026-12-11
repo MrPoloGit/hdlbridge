@@ -1,0 +1,2 @@
+bump(a, ADD_ONE) > 128
+bump(a, ADD_ONE) < 128

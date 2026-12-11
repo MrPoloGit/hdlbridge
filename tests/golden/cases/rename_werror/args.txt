@@ -1,0 +1,1 @@
+--to sv -Werror-RENAME kw.vhd

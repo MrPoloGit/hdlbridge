@@ -1,0 +1,1 @@
+two_drivers.vhd:16:7: error: 'q' has 2 drivers (a concurrent assignment or a process each count as one, however many statements inside write to it); real hardware allows exactly one, with no resolution function supported here -- the first driver is at line 10

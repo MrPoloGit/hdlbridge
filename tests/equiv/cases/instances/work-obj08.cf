@@ -1,0 +1,6 @@
+v 4
+file . "gold.vhd" "d8e75ce754a23b0596ec4dacb91cbf345d2e123e" "20261209195659.351":
+  entity sub at 7( 384) + 0 on 11;
+  architecture rtl of sub at 21( 667) + 0 on 12;
+  entity instances at 31( 840) + 0 on 13;
+  architecture rtl of instances at 42( 1074) + 0 on 14;

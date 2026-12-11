@@ -1,0 +1,2 @@
+assign ctrl.data = data_in;
+assign ctrl.data = ~data_in;

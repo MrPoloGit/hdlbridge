@@ -1,0 +1,2 @@
+q <= addr;
+q <= ~addr;
