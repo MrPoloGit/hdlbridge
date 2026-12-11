@@ -704,6 +704,21 @@ HB_TEST(emitter_renders_each_width_specialization_as_its_own_sv_function)
     HB_EXPECT(sv.find("assign y4 = or_reduce_f_4(b);") != std::string::npos);
 }
 
+// A function with no unconstrained vector parameter, sized instead by a plain 'natural'
+// parameter's own value (NEORV32's own 'replicate_f'): a non-constant '(others => ..)' fill
+// renders as SV's sized replication operator, not the constant-only unsized literal form.
+HB_TEST(emitter_renders_a_function_sized_by_a_plain_parameter_value)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "emitter/emitter_renders_a_function_sized_by_a_plain_parameter_value.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("function automatic logic [7:0] replicate_f_8(") != std::string::npos);
+    HB_EXPECT(sv.find("v = {8{d}};") != std::string::npos);
+}
+
 // A constant-bounded slice read as a value expression (docs/CHECKLIST.md M4's "NEORV32 whole
 // core"), not an assignment target: renders as plain SV bit-select syntax, like any slice.
 HB_TEST(emitter_renders_a_constant_bounded_slice_read)

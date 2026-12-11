@@ -397,6 +397,7 @@ class lowerer
     ir::expr *lower_unconstrained_call(const expr &e, const function_decl &f);
     void lower_function_specialization(const function_decl &f,
                                        const std::vector<std::size_t> &param_indices, int width,
+                                       std::optional<std::size_t> scalar_param_idx,
                                        const std::string &mangled_name);
     static std::optional<std::pair<std::string_view, ir::clock_edge>>
     recognize_clock_edge(const expr &cond);
@@ -466,6 +467,10 @@ class lowerer
     hb::common::diagnostic_engine &diagnostics_;
     std::string file_name_;
     const constant_table &constants_; // package constants visible here, lowercase key
+    // The one integer-family parameter's resolved value, while specializing a function whose
+    // return type is sized by it rather than by any unconstrained vector parameter (see
+    // lower_function_specialization's own `scalar_param_idx`); empty outside such a call.
+    constant_table scalar_param_values_;
     const entity_registry &entities_; // every entity in the design, lowercase key
     lower_options options_;
     std::span<const type_decl> visible_types_;           // from a used package, see run()
@@ -629,7 +634,12 @@ std::optional<int> lowerer::resolve_bound(std::string_view name, int offset, int
     if (name.empty()) {
         return offset;
     }
-    auto it = constants_.find(to_lower(name));
+    std::string lname = to_lower(name);
+    if (auto scalar_it = scalar_param_values_.find(lname);
+        scalar_it != scalar_param_values_.end()) {
+        return static_cast<int>(scalar_it->second) + offset;
+    }
+    auto it = constants_.find(lname);
     if (it == constants_.end()) {
         report(line, column,
                std::format("undeclared constant '{}' (only an already-visible package "
@@ -1941,6 +1951,24 @@ ir::expr *lowerer::lower_expr_as(const expr &e, const ir::type &expected)
     if (expected.is_char && e.kind == expr_kind::bit_literal) {
         return lower_char_literal(e);
     }
+    // '(others => d)' with a non-constant 'd' has no fixed-width form the ordinary 'fill'
+    // node's SV unsized-literal emission can use (constant-only). `expected`'s own width,
+    // known here unlike in plain lower_expr, is enough to emit sized replication instead.
+    if (e.kind == expr_kind::others_fill && expected.width > 0 && !expected.is_string &&
+        !expected.is_char && expected.enum_type_name.empty() && expected.record_type_name.empty() &&
+        expected.array_depth == 0) {
+        ir::expr *fill_value = lower_expr(*e.a);
+        auto *node = arena_.make<ir::expr>();
+        if (fill_value->kind == ir::expr_kind::bit_const) {
+            node->kind = ir::expr_kind::fill; // unchanged: SV's unsized '0/'1 already adapts
+            node->a = fill_value;
+        } else {
+            node->kind = ir::expr_kind::replicate;
+            node->replicate_count = expected.width;
+            node->a = fill_value;
+        }
+        return node;
+    }
     return lower_expr(e);
 }
 
@@ -2208,6 +2236,41 @@ ir::expr *lowerer::lower_unconstrained_call(const expr &e, const function_decl &
             return placeholder();
         }
     }
+    // No unconstrained vector parameter, but the return type still is one (NEORV32's
+    // 'replicate_f'): this project's narrow, real-case-driven rule is the one plain
+    // integer-family parameter, its value folded from this call's own argument.
+    bool return_is_unconstrained_vector =
+        is_vector_family_type_name(to_lower(f.return_type.name)) &&
+        !f.return_type.has_constant_range;
+    std::optional<std::size_t> scalar_param_idx;
+    if (param_indices.empty() && return_is_unconstrained_vector) {
+        for (std::size_t i = 0; i < f.params.size(); ++i) {
+            std::string pt = to_lower(f.params[i].type.name);
+            if (pt == "natural" || pt == "integer" || pt == "positive") {
+                if (scalar_param_idx) {
+                    report(e.line, e.column,
+                           std::format("'{}' has more than one integer-family parameter that "
+                                       "could size its own unconstrained return type; not "
+                                       "supported yet",
+                                       f.name));
+                    return placeholder();
+                }
+                scalar_param_idx = i;
+            }
+        }
+        if (!scalar_param_idx) {
+            report(e.line, e.column,
+                   std::format("'{}' returns an unconstrained '{}' with no integer-family "
+                               "parameter to size it from",
+                               f.name, f.return_type.name));
+            return placeholder();
+        }
+        std::optional<int> folded = fold_bound_expr(*e.args[*scalar_param_idx]);
+        if (!folded) {
+            return placeholder(); // fold_bound_expr already reported why
+        }
+        width = *folded;
+    }
     std::string mangled = std::format("{}_{}", f.name, width);
     std::string lmangled = to_lower(mangled);
     if (!specialized_names_.contains(lmangled)) {
@@ -2217,7 +2280,7 @@ ir::expr *lowerer::lower_unconstrained_call(const expr &e, const function_decl &
             return placeholder();
         }
         specializing_names_.insert(lmangled);
-        lower_function_specialization(f, param_indices, width, mangled);
+        lower_function_specialization(f, param_indices, width, scalar_param_idx, mangled);
         specializing_names_.erase(lmangled);
         specialized_names_.insert(lmangled);
     }
@@ -2233,12 +2296,13 @@ ir::expr *lowerer::lower_unconstrained_call(const expr &e, const function_decl &
     return node;
 }
 
-// Lowers one concrete-width specialization of an unconstrained function (see
-// lower_unconstrained_call), mirroring lower_function_decl except: the parameter's type comes from
-// `width`, and unconstrained_param_width_ is set so the body's attributes resolve against it.
+// Lowers one concrete-width specialization (see lower_unconstrained_call); the parameter's type
+// comes from `width`. `scalar_param_idx`, when set (the 'replicate_f' shape), names the one
+// integer-family parameter whose value *is* `width`, injected into `scalar_param_values_`.
 void lowerer::lower_function_specialization(const function_decl &f,
                                             const std::vector<std::size_t> &param_indices,
-                                            int width, const std::string &mangled_name)
+                                            int width, std::optional<std::size_t> scalar_param_idx,
+                                            const std::string &mangled_name)
 {
     struct scope_guard {
         lowerer *self;
@@ -2290,6 +2354,16 @@ void lowerer::lower_function_specialization(const function_decl &f,
     }
     unconstrained_param_width_ = std::make_pair(unconstrained_lnames, width);
 
+    std::string scalar_lname;
+    std::optional<long long> previous_scalar_constant;
+    if (scalar_param_idx) {
+        scalar_lname = to_lower(f.params[*scalar_param_idx].name);
+        if (auto it = scalar_param_values_.find(scalar_lname); it != scalar_param_values_.end()) {
+            previous_scalar_constant = it->second;
+        }
+        scalar_param_values_[scalar_lname] = width;
+    }
+
     std::optional<ir::type> return_type;
     if (is_vector_family_type_name(to_lower(f.return_type.name)) &&
         !f.return_type.has_constant_range) {
@@ -2323,6 +2397,13 @@ void lowerer::lower_function_specialization(const function_decl &f,
     std::vector<ir::stmt *> body = lower_stmts(f.body);
     current_return_type_ = previous_return_type;
     unconstrained_param_width_ = previous_width;
+    if (scalar_param_idx) {
+        if (previous_scalar_constant) {
+            scalar_param_values_[scalar_lname] = *previous_scalar_constant;
+        } else {
+            scalar_param_values_.erase(scalar_lname);
+        }
+    }
     if (!ok) {
         return;
     }
@@ -2824,9 +2905,9 @@ std::optional<ir::function> lowerer::lower_function_decl(const function_decl &f)
         return std::nullopt;
     }
 
-    // An unconstrained vector parameter (NEORV32's 'or_reduce_f(d : std_ulogic_vector)') has no
-    // single SV signature (its width varies per call), so it is deferred to
-    // lower_function_specialization, called lazily from each call site with that argument's width.
+    // An unconstrained vector parameter, or an unconstrained vector return type with no such
+    // parameter (NEORV32's 'replicate_f', sized by a plain parameter's value instead), has no
+    // single SV signature -- deferred, called lazily per call site (lower_unconstrained_call).
     bool has_unconstrained_param = false;
     for (const param_decl &p : f.params) {
         if (is_vector_family_type_name(to_lower(p.type.name)) && !p.type.has_constant_range) {
@@ -2834,7 +2915,9 @@ std::optional<ir::function> lowerer::lower_function_decl(const function_decl &f)
             break;
         }
     }
-    if (has_unconstrained_param) {
+    bool has_unconstrained_return = is_vector_family_type_name(to_lower(f.return_type.name)) &&
+                                    !f.return_type.has_constant_range;
+    if (has_unconstrained_param || has_unconstrained_return) {
         unconstrained_functions_[lname] = &f;
         return std::nullopt;
     }

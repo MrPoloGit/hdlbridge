@@ -2546,3 +2546,46 @@ HB_TEST(lower_rejects_an_unresolvable_string_length)
     HB_EXPECT(diagnostics.has_errors());
     HB_EXPECT(m == nullptr);
 }
+
+// No unconstrained vector parameter, but a return type sized by a plain 'natural' parameter's
+// value (NEORV32's 'replicate_f'): used for the return width, a local's own bound ('n-1 downto
+// 0'), and a non-constant '(others => ..)' fill, which becomes SV's sized replication.
+HB_TEST(lower_specializes_a_function_sized_by_a_plain_parameter_value)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "lower/lower_specializes_a_function_sized_by_a_plain_parameter_value.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->functions.size() == 1);
+    const hb::ir::function &fn = m->functions[0];
+    HB_EXPECT(fn.name == "replicate_f_8");
+    HB_EXPECT(fn.return_type.width == 8);
+    HB_EXPECT(fn.locals[0].kind.width == 8);
+    HB_EXPECT(fn.body[0]->value->kind == hb::ir::expr_kind::replicate);
+    HB_EXPECT(fn.body[0]->value->replicate_count == 8);
+}
+
+HB_TEST(lower_rejects_an_unconstrained_return_with_no_sizing_parameter)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "lower/lower_rejects_an_unconstrained_return_with_no_sizing_parameter.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(diagnostics.has_errors());
+    HB_EXPECT(m == nullptr);
+}
+
+HB_TEST(lower_rejects_an_unconstrained_return_sized_by_two_candidate_parameters)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "lower/lower_rejects_an_unconstrained_return_sized_by_two_candidate_parameters.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(diagnostics.has_errors());
+    HB_EXPECT(m == nullptr);
+}
