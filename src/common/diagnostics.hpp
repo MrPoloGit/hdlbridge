@@ -43,6 +43,7 @@ class diagnostic_engine
                 std::string_view code = {});
 
     bool has_errors() const { return error_count_ > 0; }
+    std::size_t error_count() const { return error_count_; }
     const std::vector<diagnostic> &diagnostics() const { return diagnostics_; }
 
   private:

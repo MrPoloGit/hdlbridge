@@ -51,6 +51,25 @@ def check_exit_code(case_dir: Path, actual_code: int, update: bool) -> list[str]
     return [f"{case_dir.name}: exit code {actual_code}, expected {expected_code}"]
 
 
+def check_generated_outputs(case_dir: Path, update: bool) -> list[str]:
+    """For every '<name>.sv.golden' in the case, diffs the '<name>.sv' the run just wrote and
+    removes it -- a generated file is never checked in. In --update mode every '.sv' the run
+    wrote gets a golden instead, so a new case's first run captures its own baseline."""
+    errors: list[str] = []
+    goldens = {p.name.removesuffix(".sv.golden") for p in case_dir.glob("*.sv.golden")}
+    written = {p.stem for p in case_dir.glob("*.sv")}
+    for sv_path in list(case_dir.glob("*.sv")):
+        if not update and sv_path.stem not in goldens:
+            errors.append(f"{case_dir.name}: unexpected generated file {sv_path.name}")
+            continue
+        errors += check_stream(case_dir, sv_path.name, sv_path.read_text(), update)
+        sv_path.unlink()
+    if not update:
+        for name in goldens - written:
+            errors.append(f"{case_dir.name}: expected generated file {name}.sv was not written")
+    return errors
+
+
 def run_case(binary: Path, case_dir: Path, update: bool) -> list[str]:
     result = subprocess.run(
         [str(binary), *load_args(case_dir)],
@@ -62,6 +81,7 @@ def run_case(binary: Path, case_dir: Path, update: bool) -> list[str]:
     errors = check_stream(case_dir, "stdout", result.stdout, update)
     errors += check_stream(case_dir, "stderr", result.stderr, update)
     errors += check_exit_code(case_dir, result.returncode, update)
+    errors += check_generated_outputs(case_dir, update)
     return errors
 
 

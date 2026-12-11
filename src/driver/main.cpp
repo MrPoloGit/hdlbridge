@@ -217,9 +217,9 @@ void merge_used_packages(std::span<const hb::vhdl::use_ref> uses,
     }
 }
 
-// Lowers and emits every entity (with a matching architecture) in `file`, appending {path, text} to
-// `outputs`. Nothing touches disk here: the caller writes only after all inputs succeed, so an
-// error never leaves half-converted output behind.
+// Lowers and emits every entity (with a matching architecture) in `file`, appending {path, text}
+// to `outputs`. Nothing touches disk here: each entity that fails is skipped individually (see
+// each `continue` below), so a half-lowered entity never reaches `outputs` at all.
 void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_path,
                    const std::unordered_map<std::string, package_contents> &packages,
                    const hb::vhdl::entity_registry &entities,
@@ -231,7 +231,18 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
                    std::vector<std::pair<std::filesystem::path, std::string>> &outputs,
                    std::vector<hb::emit::name_mapping> &name_map)
 {
+    // A parser-recovered error already in `diagnostics` for this exact file (e.g. an
+    // unsupported declaration skipped over) taints every entity in it: lowering never sees
+    // what was dropped, so a "successful" conversion here would risk silently wrong hardware.
+    bool file_has_errors = false;
+    for (const hb::common::diagnostic &d : diagnostics.diagnostics()) {
+        if (d.level == hb::common::severity::error && d.loc.file == source_path) {
+            file_has_errors = true;
+            break;
+        }
+    }
     for (const hb::vhdl::entity_decl *entity : file.entities) {
+        std::size_t errors_before = diagnostics.error_count();
         const hb::vhdl::architecture_decl *arch = resolve_architecture(
             file, *entity, arch_overrides, multi_arch_error, source_path, diagnostics);
         if (!arch) {
@@ -258,6 +269,12 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
                 std::format("'{}' is renamed to '{}' in the generated SV (see --name-map)",
                             name_map[i].original, name_map[i].renamed),
                 "RENAME");
+        }
+        // Not written if this entity's own file had a parse error, or its own processing
+        // raised one above (an undeclared used package, '-Werror-RENAME' promoting the RENAME
+        // warning): still one atomic unit, matching M2's "none on incomplete conversion".
+        if (file_has_errors || diagnostics.error_count() != errors_before) {
+            continue;
         }
         std::filesystem::path out_path = output_dir / (std::string(entity->name) + ".sv");
         outputs.emplace_back(std::move(out_path), std::move(sv));
@@ -413,7 +430,10 @@ int main(int argc, char **argv)
         }
         files.emplace_back(input, std::move(*file));
     }
-    if (all_loaded && !result.opts.lint_only && !diagnostics.has_errors()) {
+    // Deliberately not gated on '!diagnostics.has_errors()': an unrelated error (e.g. a
+    // package constant no entity here uses) must not block a different entity that itself
+    // converts cleanly -- each entity is its own atomic unit (see convert_to_sv), not the run.
+    if (all_loaded && !result.opts.lint_only) {
         std::unordered_map<std::string, package_contents> packages =
             build_package_registry(files, diagnostics);
         // Every entity in the design, from any input and in any order: an instance (M4's
@@ -430,12 +450,10 @@ int main(int argc, char **argv)
         }
         hb::vhdl::entity_registry entities =
             hb::vhdl::build_entity_registry(all_entities, all_architectures);
-        if (!diagnostics.has_errors()) {
-            for (const auto &[path, file] : files) {
-                convert_to_sv(file, path, packages, entities, arch_overrides, lower_opts,
-                              style_opts, settings.multi_arch_error, output_dir, arena, diagnostics,
-                              outputs, name_map);
-            }
+        for (const auto &[path, file] : files) {
+            convert_to_sv(file, path, packages, entities, arch_overrides, lower_opts, style_opts,
+                          settings.multi_arch_error, output_dir, arena, diagnostics, outputs,
+                          name_map);
         }
     }
     for (const hb::common::diagnostic &d : diagnostics.diagnostics()) {
@@ -452,13 +470,13 @@ int main(int argc, char **argv)
         }
     }
 
-    if (!all_loaded || diagnostics.has_errors()) {
-        return exit_diagnostic_error;
-    }
     if (result.opts.lint_only) {
-        return exit_ok;
+        return (!all_loaded || diagnostics.has_errors()) ? exit_diagnostic_error : exit_ok;
     }
 
+    // Written even when other errors exist elsewhere: every entry in `outputs` already
+    // converted cleanly on its own (see convert_to_sv). The exit code below still reflects
+    // every error reported anywhere in the run.
     for (const auto &[path, text] : outputs) {
         if (!hb::common::platform::write_atomic(path, text)) {
             std::cerr << "hdlbridge: error: " << path.string() << ": cannot write output file\n";
@@ -473,5 +491,5 @@ int main(int argc, char **argv)
             return exit_diagnostic_error;
         }
     }
-    return exit_ok;
+    return (!all_loaded || diagnostics.has_errors()) ? exit_diagnostic_error : exit_ok;
 }
