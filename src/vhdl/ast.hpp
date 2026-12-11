@@ -279,10 +279,10 @@ enum class expr_kind : std::uint8_t {
     record_aggregate, // '(f1 => v1, f2 => v2, ...)', a record-typed constant's own value
                       // (docs/CHECKLIST.md M4's "NEORV32 whole core"). 'field_names[i]' names
                       // 'args[i]''s own field, in source order; see parse_initial_value.
-    slice_read,       // '<base>(<hi> downto|to <lo>)' read as a value, distinct from the same
-                // shape as an assignment target (stmt::index) or a single dynamic index/call
-                // (also 'call'-shaped) -- told apart by what follows the first parenthesized
-                // expression. 'a' is the base name, 'b'/'c' the two bounds (see `slice_ascending`).
+    slice_read,       // '<base>(<hi> downto|to <lo>)' read as a value, distinct from the
+                      // same shape as an assignment target (stmt::index) or a single dynamic
+                      // index/call (also 'call'-shaped). 'a' is the base name, 'b'/'c' the
+                      // two bounds (see `slice_ascending`).
 };
 
 enum class unary_op : std::uint8_t {
