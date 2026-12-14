@@ -1,1 +1,1 @@
-bad.vhd:12:3: error: unsupported declaration constant (only signals, enumeration/array types, component declarations, shared variables and functions are supported until later milestones)
+bad.vhd:12:3: error: unsupported declaration alias (only constants, signals, enumeration/array types, component declarations, shared variables and functions are supported until later milestones)

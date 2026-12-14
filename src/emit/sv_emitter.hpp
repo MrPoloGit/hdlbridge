@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "common/comments.hpp"
 #include "ir/ir.hpp"
 
 namespace hb::emit
@@ -33,6 +34,12 @@ struct style_options {
 // is given, each renamed identifier is appended once, original name first.
 std::string emit_systemverilog(const hb::ir::module &module, std::string_view source_file,
                                std::vector<name_mapping> *name_map = nullptr,
-                               const style_options &style = {});
+                               const style_options &style = {},
+                               const hb::common::comment_table *comments = nullptr);
+
+// Renders a type package, which must be compiled ahead of the modules importing it.
+std::string emit_type_package(const hb::ir::type_package &package, std::string_view source_file,
+                              std::vector<name_mapping> *name_map = nullptr,
+                              const style_options &style = {});
 
 } // namespace hb::emit

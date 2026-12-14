@@ -44,7 +44,6 @@ class parser
                                        std::string_view &attribute_base, int &name_line,
                                        int &name_column, token &last);
     port_mode parse_optional_mode();
-    void skip_default_expression();
     expr *parse_initial_value();
 
     std::vector<use_ref> parse_context_clause();
@@ -69,13 +68,7 @@ class parser
     component_decl parse_component_declaration();
 
     expr *parse_conditional_waveform_rest(expr *first_value);
-    void parse_concurrent_statements(std::vector<concurrent_assign> &assigns,
-                                     std::vector<process_stmt> &processes,
-                                     std::vector<instance_decl> &instances,
-                                     std::vector<block_decl> &blocks,
-                                     std::vector<for_generate_decl> &for_generates,
-                                     std::vector<if_generate_decl> &if_generates,
-                                     std::vector<concurrent_assert> &asserts);
+    void parse_concurrent_statements(concurrent_region &region);
     instance_decl parse_instance_statement(token label);
     instance_decl parse_component_instance_statement(token label);
     association_item parse_association_item();
@@ -83,7 +76,9 @@ class parser
     block_decl parse_block_statement(token label);
     for_generate_decl parse_for_generate_statement(token label);
     if_generate_decl parse_if_generate_statement(token label);
-    generate_body parse_generate_body(std::string_view what);
+    bool at_region_declaration() const;
+    void parse_region(concurrent_region &region, bool needs_begin);
+    void parse_selected_assignment(std::vector<concurrent_assign> &assigns);
     process_stmt parse_process_statement();
     std::vector<std::string_view> parse_sensitivity_list();
     std::vector<stmt *> parse_sequential_statements();
@@ -96,7 +91,7 @@ class parser
     stmt *parse_return_statement();
     stmt *parse_for_loop_statement();
     concurrent_assert parse_concurrent_assert_statement();
-    void parse_report_and_severity(std::string_view &message, bool &has_message,
+    void parse_report_and_severity(std::string_view &message, bool &has_message, expr *&report,
                                    severity_level &severity);
     std::string_view unescape_string_literal(token t);
     // Expands a based bit-string literal (e.g. 'X"FF"') into a plain
@@ -112,7 +107,13 @@ class parser
     expr *parse_unary_expression();
     expr *parse_power_expression();
     expr *parse_primary_expression();
+    expr *parse_parenthesized();
     expr *parse_name_or_call_or_attribute();
+    expr *parse_name_head();
+    expr *parse_name_suffixes(expr *prefix);
+    // The suffixes after an assignment target's name, split into a simple form or a whole.
+    void parse_target_suffixes(const token &name, expr *&index, std::string_view &field,
+                               expr *&target_expr);
 
     lexer &lexer_;
     hb::common::arena &arena_;

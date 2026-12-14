@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
+#include "common/comments.hpp"
 #include "common/diagnostics.hpp"
 #include "vhdl/token.hpp"
 
@@ -17,7 +19,8 @@ namespace hb::vhdl
 class lexer
 {
   public:
-    lexer(std::string_view text, std::string file_name, hb::common::diagnostic_engine &diagnostics);
+    lexer(std::string_view text, std::string file_name, hb::common::diagnostic_engine &diagnostics,
+          hb::common::comment_table *comments = nullptr);
 
     // Returns the next token. Keeps returning end_of_file once the text
     // is exhausted.
@@ -27,7 +30,10 @@ class lexer
     char peek(std::size_t ahead = 0) const;
     char advance();
     void skip_trivia();
-    void skip_line_comment();
+    void record_comment(int line, std::string_view text);
+    enum class synthesis_pragma : std::uint8_t { none, off, on };
+    synthesis_pragma skip_line_comment();
+    void skip_untranslated_region(int start_line, int start_column);
     void skip_block_comment(int start_line, int start_column);
     void scan_digit_run(bool extended);
     bool exponent_follows() const;
@@ -48,6 +54,7 @@ class lexer
     int line_ = 1;
     int column_ = 1;
     hb::common::diagnostic_engine &diagnostics_;
+    hb::common::comment_table *comments_;
 };
 
 } // namespace hb::vhdl

@@ -18,6 +18,8 @@ struct resolved_settings {
     bool multi_arch_error = false; // '--opt multi-arch=error'
     bool drop_asserts = false;     // '--opt assert=drop'
     bool drop_init_values = false; // '--opt init-value=drop'
+    bool split_clocked = false;    // '--opt clocked-process=split'
+    bool strip_comments = false;   // '--style comments=strip'
 
     int indent_width = 4;   // '--style indent=N' (1 to 8)
     char indent_char = ' '; // '--style indent-char=space|tab'

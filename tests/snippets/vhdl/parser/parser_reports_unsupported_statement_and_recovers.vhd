@@ -3,7 +3,7 @@ architecture rtl of e is
 begin
   y <= a;
   process is begin
-    null;
+    with a select b <= c when others;
   end process;
   z <= b;
 end rtl;

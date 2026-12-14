@@ -1,0 +1,2 @@
+.EN(cfg_c.flag[2])
+.EN(cfg_c.flag[1])

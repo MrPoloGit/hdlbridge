@@ -46,10 +46,11 @@ hb::ir::module *parse_and_lower_with_package(std::string_view text, arena &a,
     }
     hb::vhdl::constant_table constants;
     hb::vhdl::record_constant_table record_constants;
+    hb::vhdl::vector_constant_table vector_constants;
     const hb::vhdl::package_body *body =
         file.package_bodies.empty() ? nullptr : file.package_bodies[0];
     hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0], body, constants,
-                                     record_constants);
+                                     record_constants, vector_constants);
     std::vector<hb::vhdl::function_decl> functions(file.packages[0]->functions.begin(),
                                                    file.packages[0]->functions.end());
     if (body) {
@@ -65,7 +66,7 @@ hb::ir::module *parse_and_lower_with_package(std::string_view text, arena &a,
     }
     return hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0],
                            constants, {}, {}, file.packages[0]->types, functions, record_constants,
-                           file.packages[0]->components);
+                           file.packages[0]->components, vector_constants);
 }
 
 // Same as parse_and_lower_with_package, but also checked against
@@ -83,11 +84,12 @@ hb::ir::module *parse_and_lower_with_package_and_entities(std::string_view text,
     }
     hb::vhdl::constant_table constants;
     hb::vhdl::record_constant_table record_constants;
+    hb::vhdl::vector_constant_table vector_constants;
     hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0], nullptr, constants,
-                                     record_constants);
+                                     record_constants, vector_constants);
     return hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0],
                            constants, entities, {}, file.packages[0]->types, {}, record_constants,
-                           file.packages[0]->components);
+                           file.packages[0]->components, vector_constants);
 }
 
 hb::ir::module *parse_and_lower_with_constants(std::string_view text,
@@ -442,15 +444,17 @@ HB_TEST(lower_variable_always_uses_blocking_assignment_even_in_ff_process)
     HB_EXPECT(found);
 }
 
-HB_TEST(lower_rejects_a_variable_colliding_with_an_existing_signal)
+HB_TEST(lower_declares_a_shadowing_variable_inside_its_process)
 {
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
-        read_vhdl_snippet("lower/lower_rejects_a_variable_colliding_with_an_existing_signal.vhd");
+        read_vhdl_snippet("lower/lower_declares_a_shadowing_variable_inside_its_process.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(m == nullptr);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->signals.size() == 1);
+    HB_EXPECT(m->processes[0].locals.size() == 1);
 }
 
 HB_TEST(lower_inserts_read_after_write_shadow_for_a_comb_process)
@@ -676,14 +680,15 @@ HB_TEST(lower_rotate_by_zero_is_a_no_op)
     HB_EXPECT(m->assigns[0].value->text == "a");
 }
 
-HB_TEST(lower_rotate_requires_a_constant_count)
+HB_TEST(lower_builds_a_rotate_by_a_run_time_count)
 {
     arena a;
     diagnostic_engine diagnostics;
-    std::string vhdl_src = read_vhdl_snippet("lower/lower_rotate_requires_a_constant_count.vhd");
+    std::string vhdl_src = read_vhdl_snippet("lower/lower_builds_a_rotate_by_a_run_time_count.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(m == nullptr);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::size_cast);
 }
 
 HB_TEST(lower_abs_builds_a_sign_bit_conditional)
@@ -769,8 +774,9 @@ HB_TEST(fold_package_constants_folds_literals_and_arithmetic_over_earlier_consta
     HB_EXPECT(!diagnostics.has_errors());
     hb::vhdl::constant_table table;
     hb::vhdl::record_constant_table records;
+    hb::vhdl::vector_constant_table vector_constants;
     bool ok = hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0], nullptr,
-                                               table, records);
+                                               table, records, vector_constants);
     HB_EXPECT(ok);
     HB_EXPECT(table.at("width") == 8);
     HB_EXPECT(table.at("half") == 4);
@@ -790,8 +796,9 @@ HB_TEST(fold_package_constants_folds_a_math_real_address_width_idiom)
     HB_EXPECT(!diagnostics.has_errors());
     hb::vhdl::constant_table table;
     hb::vhdl::record_constant_table records;
+    hb::vhdl::vector_constant_table vector_constants;
     bool ok = hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0], nullptr,
-                                               table, records);
+                                               table, records, vector_constants);
     HB_EXPECT(ok);
     HB_EXPECT(table.at("depth") == 100);
     HB_EXPECT(table.at("addr_width") == 7); // ceil(log2(100)) = ceil(6.6439..) = 7
@@ -811,8 +818,9 @@ HB_TEST(fold_package_constants_folds_a_math_real_idiom_at_an_exact_power_of_two)
     HB_EXPECT(!diagnostics.has_errors());
     hb::vhdl::constant_table table;
     hb::vhdl::record_constant_table records;
+    hb::vhdl::vector_constant_table vector_constants;
     bool ok = hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0], nullptr,
-                                               table, records);
+                                               table, records, vector_constants);
     HB_EXPECT(ok);
     HB_EXPECT(table.at("addr_width") == 3); // log2(8) == 3.0 exactly, ceil is a no-op
 }
@@ -831,8 +839,9 @@ HB_TEST(fold_package_constants_rejects_a_math_real_value_with_no_integer_wrapper
     HB_EXPECT(!diagnostics.has_errors());
     hb::vhdl::constant_table table;
     hb::vhdl::record_constant_table records;
+    hb::vhdl::vector_constant_table vector_constants;
     bool ok = hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0], nullptr,
-                                               table, records);
+                                               table, records, vector_constants);
     HB_EXPECT(!ok); // a real value with no final 'integer(..)' cast doesn't fold
 }
 
@@ -864,8 +873,10 @@ HB_TEST(fold_package_constants_resolves_a_deferred_constant_from_the_body)
     HB_EXPECT(!diagnostics.has_errors());
     hb::vhdl::constant_table table;
     hb::vhdl::record_constant_table records;
-    bool ok = hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0],
-                                               file.package_bodies[0], table, records);
+    hb::vhdl::vector_constant_table vector_constants;
+    bool ok =
+        hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0],
+                                         file.package_bodies[0], table, records, vector_constants);
     HB_EXPECT(ok);
     HB_EXPECT(table.at("width") == 16);
 }
@@ -883,8 +894,9 @@ HB_TEST(fold_package_constants_reports_a_deferred_constant_with_no_body)
     diagnostics = diagnostic_engine{}; // the decl itself is fine; reset before folding
     hb::vhdl::constant_table table;
     hb::vhdl::record_constant_table records;
+    hb::vhdl::vector_constant_table vector_constants;
     bool ok = hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0], nullptr,
-                                               table, records);
+                                               table, records, vector_constants);
     HB_EXPECT(!ok);
     HB_EXPECT(diagnostics.has_errors());
 }
@@ -902,8 +914,9 @@ HB_TEST(fold_package_constants_reports_a_value_that_does_not_fold)
     diagnostics = diagnostic_engine{};
     hb::vhdl::constant_table table;
     hb::vhdl::record_constant_table records;
+    hb::vhdl::vector_constant_table vector_constants;
     bool ok = hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0], nullptr,
-                                               table, records);
+                                               table, records, vector_constants);
     HB_EXPECT(!ok);
     HB_EXPECT(diagnostics.has_errors());
 }
@@ -1087,16 +1100,100 @@ HB_TEST(lower_rejects_a_non_literal_memory_initial_value_element)
     HB_EXPECT(m == nullptr);
 }
 
-HB_TEST(lower_ignores_a_scalar_signal_s_initial_value)
+HB_TEST(lower_rejects_a_non_array_signal_s_initial_value)
 {
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
-        read_vhdl_snippet("lower/lower_ignores_a_scalar_signal_s_initial_value.vhd");
+        read_vhdl_snippet("lower/lower_rejects_a_non_array_signal_s_initial_value.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(diagnostics.has_errors());
+    HB_EXPECT(m == nullptr);
+}
+
+HB_TEST(lower_drops_a_signal_s_initial_value_when_asked_to)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    hb::vhdl::lower_options options;
+    options.drop_init_values = true;
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_rejects_a_non_array_signal_s_initial_value.vhd");
+    lexer lex(vhdl_src, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    hb::ir::module *m = hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0],
+                                        *file.architectures[0], {}, {}, options);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     HB_EXPECT(m->signals[0].init_values.empty());
+}
+
+HB_TEST(lower_rejects_an_output_port_s_initial_value)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_rejects_an_output_port_s_initial_value.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(diagnostics.has_errors());
+    HB_EXPECT(m == nullptr);
+}
+
+HB_TEST(lower_warns_about_an_input_port_s_default)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("lower/lower_warns_about_an_input_port_s_default.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(diagnostics.diagnostics().size() == 1);
+    HB_EXPECT(diagnostics.diagnostics()[0].code == "PORTDEFAULT");
+}
+
+HB_TEST(lower_rejects_a_default_that_is_not_a_literal)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_rejects_a_default_that_is_not_a_literal.vhd");
+    lexer lex(vhdl_src, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    std::vector<const hb::vhdl::entity_decl *> decls(file.entities.begin(), file.entities.end());
+    hb::vhdl::entity_registry entities = hb::vhdl::build_entity_registry(decls);
+    hb::ir::module *m = hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[1],
+                                        *file.architectures[1], {}, entities);
+    HB_EXPECT(diagnostics.has_errors());
+    HB_EXPECT(m == nullptr);
+}
+
+HB_TEST(lower_declares_a_used_package_vector_constant_as_a_localparam)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(
+        "lower/lower_declares_a_used_package_vector_constant_as_a_localparam.vhd");
+    hb::ir::module *m = parse_and_lower_with_package(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    // Only the constants referred to, each once, dependencies first.
+    HB_EXPECT(m->localparams.size() == 3);
+    HB_EXPECT(m->localparams[0].name == "low_c");
+    HB_EXPECT(m->localparams[1].name == "pair_c");
+    HB_EXPECT(m->localparams[2].name == "mask_c");
+}
+
+HB_TEST(lower_rejects_assigning_to_a_package_constant)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_rejects_assigning_to_a_package_constant.vhd");
+    hb::ir::module *m = parse_and_lower_with_package(vhdl_src, a, diagnostics);
+    HB_EXPECT(diagnostics.has_errors());
+    HB_EXPECT(m == nullptr);
 }
 
 HB_TEST(lower_warns_about_a_memory_s_initial_value_on_an_asic_target)
@@ -1261,12 +1358,23 @@ HB_TEST(lower_builds_an_indexed_target_for_a_vector_bit_select)
     HB_EXPECT(m->assigns[0].target == "vec");
 }
 
-HB_TEST(lower_rejects_an_array_signal_used_without_an_index)
+HB_TEST(lower_copies_a_whole_array)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("lower/lower_copies_a_whole_array.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->assigns.size() == 1);
+}
+
+HB_TEST(lower_rejects_a_single_element_assigned_to_a_whole_array)
 {
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
-        read_vhdl_snippet("lower/lower_rejects_an_array_signal_used_without_an_index.vhd");
+        read_vhdl_snippet("lower/lower_rejects_a_single_element_assigned_to_a_whole_array.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(diagnostics.has_errors());
     HB_EXPECT(m == nullptr);
@@ -1377,14 +1485,15 @@ HB_TEST(lower_rejects_a_duplicate_field_name_in_one_record)
     HB_EXPECT(m == nullptr);
 }
 
-HB_TEST(lower_rejects_an_array_field_in_a_record)
+HB_TEST(lower_keeps_an_array_field_in_a_record)
 {
     arena a;
     diagnostic_engine diagnostics;
-    std::string vhdl_src = read_vhdl_snippet("lower/lower_rejects_an_array_field_in_a_record.vhd");
+    std::string vhdl_src = read_vhdl_snippet("lower/lower_keeps_an_array_field_in_a_record.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(m == nullptr);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->record_types[0].fields[0].kind.array_depth == 4);
 }
 
 HB_TEST(lower_rejects_a_record_typed_port)
@@ -1466,24 +1575,31 @@ HB_TEST(lower_resolves_a_plain_generic_reference_in_an_expression)
     HB_EXPECT(cond.b->text == "WIDTH");
 }
 
-HB_TEST(lower_rejects_a_generic_with_no_default)
+// Widths stay symbolic, so a generic needs no value until it has to decide what gets built.
+HB_TEST(lower_keeps_a_generic_with_no_default_symbolic)
 {
     arena a;
     diagnostic_engine diagnostics;
-    std::string vhdl_src = read_vhdl_snippet("lower/lower_rejects_a_generic_with_no_default.vhd");
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_keeps_a_generic_with_no_default_symbolic.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(m == nullptr);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->generics[0].default_value.empty());
+    HB_EXPECT(m->ports[0].kind.width_expr == "WIDTH-1");
+    HB_EXPECT(m->localparams[0].name == "half_c");
 }
 
-HB_TEST(lower_rejects_a_non_integer_generic_type)
+HB_TEST(lower_keeps_a_bit_generic_as_a_typed_parameter)
 {
     arena a;
     diagnostic_engine diagnostics;
-    std::string vhdl_src = read_vhdl_snippet("lower/lower_rejects_a_non_integer_generic_type.vhd");
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_keeps_a_bit_generic_as_a_typed_parameter.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(m == nullptr);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->generics[0].is_typed);
 }
 
 HB_TEST(lower_rejects_a_generic_name_colliding_with_a_signal)
@@ -1520,15 +1636,17 @@ HB_TEST(lower_rejects_resize_of_a_generic_width_operand)
     HB_EXPECT(m == nullptr);
 }
 
-HB_TEST(lower_rejects_a_generic_in_an_array_type_s_own_bound)
+HB_TEST(lower_keeps_a_generic_array_bound_symbolic)
 {
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
-        read_vhdl_snippet("lower/lower_rejects_a_generic_in_an_array_type_s_own_bound.vhd");
+        read_vhdl_snippet("lower/lower_keeps_a_generic_array_bound_symbolic.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(m == nullptr);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->signals[0].kind.array_depth == 4);
+    HB_EXPECT(m->signals[0].kind.array_right_expr != nullptr);
 }
 
 HB_TEST(lower_builds_an_instance_with_a_named_port_and_generic_map)
@@ -1873,16 +1991,17 @@ HB_TEST(lower_fully_unrolls_an_ascending_for_generate)
     HB_EXPECT(m->instances[2].ports[1].actual->b->text == "2"); // din[2]
 }
 
-HB_TEST(lower_fully_unrolls_a_descending_for_generate_with_a_generic_bound)
+HB_TEST(lower_keeps_a_descending_for_generate_over_a_generic_bound)
 {
     arena a;
     diagnostic_engine diagnostics;
-    std::string vhdl_src = read_vhdl_snippet(
-        "lower/lower_fully_unrolls_a_descending_for_generate_with_a_generic_bound.vhd");
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_keeps_a_descending_for_generate_over_a_generic_bound.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    HB_EXPECT(m->assigns.size() == 3); // WIDTH's own default is 3
+    HB_EXPECT(m->generates.size() == 1);
+    HB_EXPECT(!m->generates[0]->ascending);
 }
 
 HB_TEST(lower_if_generate_selects_the_first_matching_branch)
@@ -1894,8 +2013,11 @@ HB_TEST(lower_if_generate_selects_the_first_matching_branch)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    HB_EXPECT(m->assigns.size() == 1); // only the matching 'elsif' branch
-    HB_EXPECT(m->assigns[0].value->text == "0");
+    // The condition uses a generic, so every branch stays, as an SV 'generate if'.
+    HB_EXPECT(m->assigns.empty());
+    HB_EXPECT(m->generates.size() == 1);
+    HB_EXPECT(m->generates[0]->arms.size() == 3);
+    HB_EXPECT(m->generates[0]->arms.back().condition == nullptr);
 }
 
 HB_TEST(lower_if_generate_selects_the_else_branch_when_nothing_else_matches)
@@ -1907,8 +2029,11 @@ HB_TEST(lower_if_generate_selects_the_else_branch_when_nothing_else_matches)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    HB_EXPECT(m->assigns.size() == 1);
-    HB_EXPECT(m->assigns[0].value->text == "0");
+    // The condition uses a generic, so every branch stays, as an SV 'generate if'.
+    HB_EXPECT(m->assigns.empty());
+    HB_EXPECT(m->generates.size() == 1);
+    HB_EXPECT(m->generates[0]->arms.size() == 2);
+    HB_EXPECT(m->generates[0]->arms.back().condition == nullptr);
 }
 
 HB_TEST(lower_if_generate_produces_nothing_when_no_branch_matches_and_there_is_no_else)
@@ -2178,8 +2303,7 @@ HB_TEST(lower_builds_a_package_record_type_and_constant)
     hb::ir::module *m = parse_and_lower_with_package(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    HB_EXPECT(m->record_types.size() == 1);
-    HB_EXPECT(m->record_types[0].name == "bus_req_t");
+    HB_EXPECT(m->record_types.empty()); // it belongs to the package's own SV package
     HB_EXPECT(m->assigns[0].value->kind == expr_kind::record_construct);
     HB_EXPECT(m->assigns[0].value->field_names.size() == 2);
 }
@@ -2344,15 +2468,16 @@ HB_TEST(lower_specializes_bit_rev_f_using_length_based_locals)
     HB_EXPECT(fn.body.size() == 9);
 }
 
-HB_TEST(lower_rejects_an_unconstrained_call_whose_argument_width_is_unknown)
+HB_TEST(lower_sizes_a_specialization_from_a_compound_argument)
 {
     arena a;
     diagnostic_engine diagnostics;
-    std::string vhdl_src = read_vhdl_snippet(
-        "lower/lower_rejects_an_unconstrained_call_whose_argument_width_is_unknown.vhd");
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_sizes_a_specialization_from_a_compound_argument.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(m == nullptr);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->functions[0].name == "or_reduce_f_4");
 }
 
 // More than one unconstrained parameter, agreeing on the same actual
@@ -2579,13 +2704,183 @@ HB_TEST(lower_rejects_an_unconstrained_return_with_no_sizing_parameter)
     HB_EXPECT(m == nullptr);
 }
 
-HB_TEST(lower_rejects_an_unconstrained_return_sized_by_two_candidate_parameters)
+HB_TEST(lower_sizes_a_return_from_the_returned_variable)
 {
     arena a;
     diagnostic_engine diagnostics;
-    std::string vhdl_src = read_vhdl_snippet(
-        "lower/lower_rejects_an_unconstrained_return_sized_by_two_candidate_parameters.vhd");
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_sizes_a_return_from_the_returned_variable.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(m == nullptr);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->functions[0].return_type.width == 8);
+}
+
+// An architecture's own constants become localparams. One derived from a generic keeps both
+// the widths and the slice bounds that use it symbolic; an independent one is just a number.
+HB_TEST(lower_emits_local_constants_as_localparams)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_emits_local_constants_as_localparams.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->localparams.size() == 2);
+    HB_EXPECT(m->localparams[0].name == "aw_c");
+    HB_EXPECT(m->localparams[0].value->kind == hb::ir::expr_kind::call);
+    HB_EXPECT(m->localparams[0].function_index == 1); // after clog_f
+    HB_EXPECT(m->signals[0].kind.width == 4);
+    HB_EXPECT(m->signals[0].kind.width_expr == "aw_c-1");
+    HB_EXPECT(m->signals[1].kind.width == 3);
+    HB_EXPECT(m->signals[1].kind.width_expr.empty());
+    HB_EXPECT(m->assigns[0].value->slice_hi_expr != nullptr);
+    HB_EXPECT(m->assigns[1].value->slice_hi_expr == nullptr);
+}
+
+namespace
+{
+
+bool fails_to_lower(const char *snippet)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet(snippet);
+    return parse_and_lower(vhdl_src, a, diagnostics) == nullptr && diagnostics.has_errors();
+}
+
+} // namespace
+
+HB_TEST(lower_rejects_unsupported_uses_of_local_constants)
+{
+    HB_EXPECT(fails_to_lower("lower/lower_rejects_an_assignment_to_a_constant.vhd"));
+    HB_EXPECT(fails_to_lower("lower/lower_rejects_a_constant_of_the_wrong_width.vhd"));
+    HB_EXPECT(fails_to_lower("lower/lower_rejects_an_array_typed_constant.vhd"));
+    HB_EXPECT(fails_to_lower("lower/lower_rejects_a_constant_that_cannot_be_evaluated.vhd"));
+}
+
+// A function local's ':= <value>' opens the body on every call. A process variable's would
+// apply only once, which has no translation here, so it is rejected rather than dropped.
+HB_TEST(lower_keeps_a_function_local_s_initial_value)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_keeps_a_function_local_s_initial_value.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->functions[0].body.size() == 3);
+    HB_EXPECT(m->functions[0].body[0]->target == "acc");
+    HB_EXPECT(m->functions[0].body[0]->value->text == "5");
+    HB_EXPECT(fails_to_lower("lower/lower_rejects_a_process_variable_s_initial_value.vhd"));
+}
+
+// Field, index and slice suffixes compose, in either order. A slice of a signed field stays
+// signed, and 'resize' takes its sign bit from the underlying vector, not from the slice.
+HB_TEST(lower_builds_chained_field_index_and_slice_reads)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_builds_chained_field_index_and_slice_reads.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::index);
+    HB_EXPECT(m->assigns[0].value->a->kind == hb::ir::expr_kind::field);
+    HB_EXPECT(m->assigns[1].value->kind == hb::ir::expr_kind::slice);
+    HB_EXPECT(m->assigns[1].value->a->kind == hb::ir::expr_kind::field);
+    // {sign replicated, value}: the sign bit is req.data's bit 5.
+    const hb::ir::expr *sign = m->assigns[2].value->a->a;
+    HB_EXPECT(sign->kind == hb::ir::expr_kind::slice);
+    HB_EXPECT(sign->a->kind == hb::ir::expr_kind::field);
+    HB_EXPECT(sign->slice_hi == 5);
+    HB_EXPECT(m->assigns[3].value->kind == hb::ir::expr_kind::index);
+    HB_EXPECT(m->assigns[3].value->a->kind == hb::ir::expr_kind::index);
+    HB_EXPECT(fails_to_lower("lower/lower_rejects_a_slice_of_a_slice.vhd"));
+}
+
+// A level test ahead of the clock edge is an asynchronous reset, as synthesis reads it.
+HB_TEST(lower_builds_an_asynchronous_reset)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("lower/lower_builds_an_asynchronous_reset.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->processes[0].kind == hb::ir::process_kind::ff);
+    HB_EXPECT(m->processes[0].resets.size() == 1);
+    HB_EXPECT(m->processes[0].resets[0].signal == "rst");
+    HB_EXPECT(m->processes[0].resets[0].edge == hb::ir::clock_edge::neg);
+    HB_EXPECT(fails_to_lower("lower/lower_rejects_a_compound_asynchronous_condition.vhd"));
+    HB_EXPECT(fails_to_lower("lower/lower_rejects_a_clock_missing_from_the_sensitivity_list.vhd"));
+}
+
+// A target deeper than 'name', 'name(i)' or 'name.f' is carried as an expression, and writes
+// to parts of one signal from separate assignments are not multiple drivers.
+HB_TEST(lower_builds_composed_assignment_targets)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("lower/lower_builds_composed_assignment_targets.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->assigns[0].target_expr != nullptr);
+    HB_EXPECT(m->assigns[0].target_expr->kind == hb::ir::expr_kind::slice);
+    HB_EXPECT(m->processes[0].body[0]->target_expr != nullptr);
+    HB_EXPECT(fails_to_lower("lower/lower_rejects_a_part_of_a_constant_as_a_target.vhd"));
+}
+
+HB_TEST(lower_fills_a_generic_width_with_a_run_time_bit)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_fills_a_generic_width_with_a_run_time_bit.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::pattern);
+}
+
+// With no value to unroll with, the loop stays one, over a genvar.
+HB_TEST(lower_keeps_a_for_generate_over_an_unvalued_generic)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_keeps_a_for_generate_over_an_unvalued_generic.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->generates.size() == 1);
+    HB_EXPECT(m->generates[0]->genvar == "i");
+}
+
+HB_TEST(lower_rejects_positions_of_an_argument_that_starts_above_zero)
+{
+    HB_EXPECT(
+        fails_to_lower("lower/lower_rejects_positions_of_an_argument_that_starts_above_zero.vhd"));
+}
+
+HB_TEST(lower_maps_conversions_and_vector_attributes)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("lower/lower_maps_conversions_and_vector_attributes.vhd");
+    hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(m != nullptr);
+    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::size_cast);
+    HB_EXPECT(m->assigns[0].value->text == "4");
+    HB_EXPECT(m->assigns[1].value->kind == hb::ir::expr_kind::index);
+    HB_EXPECT(m->assigns[2].value->slice_hi == 6);
+    HB_EXPECT(m->assigns[3].value->kind == hb::ir::expr_kind::signed_cast);
+    // A 'to' vector would come out with its bits reversed, so it is refused.
+    HB_EXPECT(fails_to_lower("lower/lower_rejects_an_ascending_vector.vhd"));
 }

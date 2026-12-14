@@ -1,2 +1,2 @@
-q <= addr;
-q <= ~addr;
+addr;
+~addr;

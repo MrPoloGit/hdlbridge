@@ -1,7 +1,7 @@
 entity top is
-  port (clk : in std_logic; din : in std_logic_vector(7 downto 0));
+  port (clk : in std_logic);
 end top;
 architecture rtl of top is
 begin
-  u1 : entity work.sub port map (clk => clk, d => din);
+  u1 : entity work.sub port map (clk => clk);
 end rtl;

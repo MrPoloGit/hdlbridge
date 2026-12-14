@@ -9,7 +9,7 @@ entity bad is
 end entity bad;
 
 architecture rtl of bad is
-  constant unsupported_c : std_logic := '0';
+  alias unsupported_a : std_logic is a;
 begin
   y <= a;
 end architecture rtl;

@@ -1,5 +1,6 @@
 // main.cpp - entry point: parses arguments and runs the pipeline.
 // SPDX-License-Identifier: Apache-2.0
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <format>
@@ -20,6 +21,7 @@
 #include "emit/sv_emitter.hpp"
 #include "vhdl/lexer.hpp"
 #include "vhdl/lower.hpp"
+#include "ir/split_clocked.hpp"
 #include "vhdl/parser.hpp"
 
 namespace
@@ -56,18 +58,17 @@ bool case_insensitive_equal(std::string_view a, std::string_view b)
 
 // Only the VHDL front end exists so far (see docs/CHECKLIST.md); every
 // input is parsed as VHDL regardless of its extension until the Verilog
-// front end (M7) gives the driver something to dispatch on.
-std::optional<hb::vhdl::design_file> parse_input(const std::string &path,
-                                                 hb::common::source_manager &sources,
-                                                 hb::common::arena &arena,
-                                                 hb::common::diagnostic_engine &diagnostics)
+// front end (M5) gives the driver something to dispatch on.
+std::optional<hb::vhdl::design_file>
+parse_input(const std::string &path, hb::common::source_manager &sources, hb::common::arena &arena,
+            hb::common::diagnostic_engine &diagnostics, hb::common::comment_table *comments)
 {
     auto file_id = sources.load(path);
     if (!file_id) {
         std::cerr << "hdlbridge: error: " << path << ": cannot open file\n";
         return std::nullopt;
     }
-    hb::vhdl::lexer lex(sources.text(*file_id), path, diagnostics);
+    hb::vhdl::lexer lex(sources.text(*file_id), path, diagnostics, comments);
     hb::vhdl::parser parser(lex, arena, diagnostics, path);
     return parser.parse_design_file();
 }
@@ -131,8 +132,11 @@ resolve_architecture(const hb::vhdl::design_file &file, const hb::vhdl::entity_d
 // in different files, in either order; command-line file order is irrelevant here
 // (docs/CHECKLIST.md M4's "dependency search").
 struct package_contents {
+    std::string_view name; // as declared; empty for a merge of several
+    std::string path;      // of the file declaring it
     hb::vhdl::constant_table constants;
     hb::vhdl::record_constant_table record_constants;
+    hb::vhdl::vector_constant_table vector_constants;
     std::vector<hb::vhdl::type_decl> types;
     std::vector<hb::vhdl::function_decl> functions;
     std::vector<hb::vhdl::component_decl> components;
@@ -166,8 +170,11 @@ build_package_registry(const std::vector<std::pair<std::string, hb::vhdl::design
         auto body_it = bodies.find(key);
         const hb::vhdl::package_body *body = body_it != bodies.end() ? body_it->second : nullptr;
         package_contents contents;
+        contents.name = decl->name;
+        contents.path = decl_paths[key];
         hb::vhdl::fold_package_constants(diagnostics, decl_paths[key], *decl, body,
-                                         contents.constants, contents.record_constants);
+                                         contents.constants, contents.record_constants,
+                                         contents.vector_constants);
         contents.types.assign(decl->types.begin(), decl->types.end());
         contents.functions.assign(decl->functions.begin(), decl->functions.end());
         contents.components.assign(decl->components.begin(), decl->components.end());
@@ -209,12 +216,62 @@ void merge_used_packages(std::span<const hb::vhdl::use_ref> uses,
         for (const auto &[name, value] : it->second.record_constants) {
             out.record_constants[name] = value;
         }
+        for (const auto &[name, value] : it->second.vector_constants) {
+            out.vector_constants.insert_or_assign(name, value);
+        }
         out.types.insert(out.types.end(), it->second.types.begin(), it->second.types.end());
         out.functions.insert(out.functions.end(), it->second.functions.begin(),
                              it->second.functions.end());
         out.components.insert(out.components.end(), it->second.components.begin(),
                               it->second.components.end());
     }
+}
+
+// Whether `package` declares a type that needs an SV package of its own. An array type does not:
+// it is written out inline wherever it is used.
+bool has_named_types(const package_contents &package)
+{
+    for (const hb::vhdl::type_decl &t : package.types) {
+        if (!t.is_array) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Makes `m` import the SV packages for the used packages' types, adding each package's file to
+// `outputs` the first time one is needed.
+void add_type_packages(hb::ir::module &m, std::span<const hb::vhdl::use_ref> uses,
+                       const std::unordered_map<std::string, package_contents> &packages,
+                       const hb::emit::style_options &style_opts,
+                       const std::filesystem::path &output_dir, hb::common::arena &arena,
+                       hb::common::diagnostic_engine &diagnostics,
+                       std::vector<std::pair<std::filesystem::path, std::string>> &outputs,
+                       std::vector<hb::emit::name_mapping> &name_map)
+{
+    std::vector<std::string_view> imports;
+    for (const hb::vhdl::use_ref &u : uses) {
+        auto it = packages.find(to_lower(u.package_name));
+        if (it == packages.end() || !has_named_types(it->second) ||
+            std::find(imports.begin(), imports.end(), it->second.name) != imports.end()) {
+            continue;
+        }
+        const package_contents &package = it->second;
+        imports.push_back(package.name);
+        std::filesystem::path out_path = output_dir / (std::string(package.name) + ".sv");
+        bool written = std::any_of(outputs.begin(), outputs.end(),
+                                   [&](const auto &o) { return o.first == out_path; });
+        if (written) {
+            continue;
+        }
+        if (hb::ir::type_package *types = hb::vhdl::lower_package_types(
+                arena, diagnostics, package.path, package.name, package.types, package.constants)) {
+            outputs.emplace_back(
+                std::move(out_path),
+                hb::emit::emit_type_package(*types, package.path, &name_map, style_opts));
+        }
+    }
+    m.imports = hb::common::make_array<std::string_view>(arena, imports);
 }
 
 // Lowers and emits every entity (with a matching architecture) in `file`, appending {path, text}
@@ -226,6 +283,7 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
                    const std::unordered_map<std::string, std::string> &arch_overrides,
                    const hb::vhdl::lower_options &lower_opts,
                    const hb::emit::style_options &style_opts, bool multi_arch_error,
+                   bool split_clocked, const hb::common::comment_table *comments,
                    const std::filesystem::path &output_dir, hb::common::arena &arena,
                    hb::common::diagnostic_engine &diagnostics,
                    std::vector<std::pair<std::filesystem::path, std::string>> &outputs,
@@ -254,12 +312,24 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
         hb::ir::module *m =
             hb::vhdl::lower(arena, diagnostics, source_path, *entity, *arch, visible.constants,
                             entities, lower_opts, visible.types, visible.functions,
-                            visible.record_constants, visible.components);
+                            visible.record_constants, visible.components, visible.vector_constants);
         if (!m) {
             continue; // lower() already reported why
         }
+        if (split_clocked) {
+            for (const std::string &why : hb::ir::split_clocked_processes(*m, arena)) {
+                diagnostics.report(hb::common::severity::warning, {source_path, 0, 0}, why,
+                                   "SPLIT");
+            }
+        }
         std::size_t name_map_before = name_map.size();
-        std::string sv = hb::emit::emit_systemverilog(*m, source_path, &name_map, style_opts);
+        std::vector<hb::vhdl::use_ref> uses(entity->used_packages.begin(),
+                                            entity->used_packages.end());
+        uses.insert(uses.end(), arch->used_packages.begin(), arch->used_packages.end());
+        add_type_packages(*m, uses, packages, style_opts, output_dir, arena, diagnostics, outputs,
+                          name_map);
+        std::string sv =
+            hb::emit::emit_systemverilog(*m, source_path, &name_map, style_opts, comments);
         // '-Werror-RENAME' needs a real RENAME diagnostic to promote;
         // the emitter has no diagnostic_engine, so it's reported here,
         // as 'warning' since promotion only looks at that level.
@@ -279,6 +349,48 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
         std::filesystem::path out_path = output_dir / (std::string(entity->name) + ".sv");
         outputs.emplace_back(std::move(out_path), std::move(sv));
     }
+}
+
+// What each instantiation passes to each generic. Found by lowering every entity and keeping
+// only that, repeated until stable: a value can pass down through several levels.
+hb::vhdl::generic_value_map
+collect_instance_generics(const std::vector<std::pair<std::string, hb::vhdl::design_file>> &files,
+                          const std::unordered_map<std::string, package_contents> &packages,
+                          const hb::vhdl::entity_registry &entities,
+                          const std::unordered_map<std::string, std::string> &arch_overrides,
+                          hb::vhdl::lower_options lower_opts, hb::common::arena &arena)
+{
+    constexpr int max_depth = 8;
+    hb::vhdl::generic_value_map known;
+    for (int pass = 0; pass < max_depth; ++pass) {
+        hb::vhdl::generic_value_map observed;
+        lower_opts.instance_generics = &known;
+        lower_opts.observed_generics = &observed;
+        for (const auto &[path, file] : files) {
+            for (const hb::vhdl::entity_decl *entity : file.entities) {
+                hb::common::diagnostic_engine scratch; // the real pass reports problems
+                const hb::vhdl::architecture_decl *arch =
+                    resolve_architecture(file, *entity, arch_overrides, false, path, scratch);
+                if (!arch || arch->instances.size() + arch->blocks.size() +
+                                     arch->for_generates.size() + arch->if_generates.size() ==
+                                 0) {
+                    continue;
+                }
+                package_contents visible;
+                merge_used_packages(entity->used_packages, packages, path, scratch, visible);
+                merge_used_packages(arch->used_packages, packages, path, scratch, visible);
+                hb::vhdl::lower(arena, scratch, path, *entity, *arch, visible.constants, entities,
+                                lower_opts, visible.types, visible.functions,
+                                visible.record_constants, visible.components,
+                                visible.vector_constants);
+            }
+        }
+        if (observed == known) {
+            break;
+        }
+        known = std::move(observed);
+    }
+    return known;
 }
 
 // Minimal, deterministic JSON for `--name-map`. The plan fixes no schema, so this says only what
@@ -422,8 +534,11 @@ int main(int argc, char **argv)
     // known before any 'use' is resolved.
     bool all_loaded = true;
     std::vector<std::pair<std::string, hb::vhdl::design_file>> files;
+    std::unordered_map<std::string, hb::common::comment_table> comments;
     for (const std::string &input : result.opts.inputs) {
-        std::optional<hb::vhdl::design_file> file = parse_input(input, sources, arena, diagnostics);
+        std::optional<hb::vhdl::design_file> file =
+            parse_input(input, sources, arena, diagnostics,
+                        settings.strip_comments ? nullptr : &comments[input]);
         if (!file) {
             all_loaded = false;
             continue;
@@ -450,10 +565,14 @@ int main(int argc, char **argv)
         }
         hb::vhdl::entity_registry entities =
             hb::vhdl::build_entity_registry(all_entities, all_architectures);
+        hb::vhdl::generic_value_map instance_generics =
+            collect_instance_generics(files, packages, entities, arch_overrides, lower_opts, arena);
+        lower_opts.instance_generics = &instance_generics;
         for (const auto &[path, file] : files) {
             convert_to_sv(file, path, packages, entities, arch_overrides, lower_opts, style_opts,
-                          settings.multi_arch_error, output_dir, arena, diagnostics, outputs,
-                          name_map);
+                          settings.multi_arch_error, settings.split_clocked,
+                          settings.strip_comments ? nullptr : &comments[path], output_dir, arena,
+                          diagnostics, outputs, name_map);
         }
     }
     for (const hb::common::diagnostic &d : diagnostics.diagnostics()) {

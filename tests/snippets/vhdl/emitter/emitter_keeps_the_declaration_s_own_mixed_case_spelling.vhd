@@ -3,7 +3,7 @@ entity MyCounter is
         CountOut : out std_logic_vector(3 downto 0));
 end MyCounter;
 architecture RTL of MyCounter is
-  signal CountReg : std_logic_vector(3 downto 0) := (others => '0');
+  signal CountReg : std_logic_vector(3 downto 0);
 begin
   CountOut <= CountReg;
   process (ClkIn)

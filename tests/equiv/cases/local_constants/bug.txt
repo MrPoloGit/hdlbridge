@@ -1,0 +1,2 @@
+localparam logic [2:0] tag_c = 3'b101;
+localparam logic [2:0] tag_c = 3'b100;

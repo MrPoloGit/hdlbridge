@@ -1,0 +1,2 @@
+assign msb = d[7];
+assign msb = d[6];

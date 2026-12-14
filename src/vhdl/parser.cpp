@@ -218,9 +218,46 @@ bool parser::parse_range_bound_with_length(int &value, std::string_view &name,
     return true;
 }
 
-// Consumes a parenthesized constraint. For the common "(<bound> downto|to <bound>)" shape (see
-// parse_range_bound), it also fills `out`'s constant-range fields. Anything else (a generic or
-// general expression bound) yields only the raw text, pending M4 generics.
+namespace
+{
+
+// The simple bound shapes lowering treats specially: 'N', 'name [+|- N]' and
+// '<name>'length [+|- N]'.
+struct simple_bound {
+    int offset = 0;
+    std::string_view name;
+    std::string_view attribute_base;
+    int line = 0;
+    int column = 0;
+};
+
+std::optional<simple_bound> as_simple_bound(const expr &e)
+{
+    if (e.kind == expr_kind::int_literal) {
+        return simple_bound{parse_decimal_literal_value(e.text), {}, {}, 0, 0};
+    }
+    if (e.kind == expr_kind::name) {
+        return simple_bound{0, e.text, {}, e.line, e.column};
+    }
+    if (e.kind == expr_kind::attribute && !e.a && case_insensitive_equal(e.callee, "length")) {
+        return simple_bound{0, {}, e.text, e.line, e.column};
+    }
+    if (e.kind == expr_kind::binary && (e.bop == binary_op::add || e.bop == binary_op::sub) &&
+        e.b->kind == expr_kind::int_literal && e.a->kind != expr_kind::binary) {
+        std::optional<simple_bound> base = as_simple_bound(*e.a);
+        if (base && (!base->name.empty() || !base->attribute_base.empty())) {
+            int offset = parse_decimal_literal_value(e.b->text);
+            base->offset = e.bop == binary_op::sub ? -offset : offset;
+            return base;
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+// Consumes a parenthesized constraint. A '<bound> downto|to <bound>' one fills `out`'s range
+// fields; anything else yields only the raw text.
 std::string_view parser::parse_optional_constraint_text(subtype_indication &out)
 {
     if (!check(token_kind::left_paren)) {
@@ -228,86 +265,54 @@ std::string_view parser::parse_optional_constraint_text(subtype_indication &out)
     }
     token open = advance();
     token last = open;
-
-    if (check(token_kind::decimal_literal) || check(token_kind::identifier)) {
-        // No rewind on a mismatch: what this probe consumed is still exactly one open paren deep
-        // (identifiers, literals and signs have no parens), so the depth-counting skip loop below
-        // still finds the real matching ')'. It only needs to track parens, not replay tokens.
-        int high_value = 0;
-        std::string_view high_name;
-        int high_name_line = 0;
-        int high_name_column = 0;
-        token high_last = open;
-        std::string_view high_attribute_base;
-        bool got_high = parse_range_bound_with_length(high_value, high_name, high_attribute_base,
-                                                      high_name_line, high_name_column, high_last);
-        if (got_high && (check(token_kind::kw_downto) || check(token_kind::kw_to))) {
-            bool ascending = check(token_kind::kw_to);
-            advance();
-            int low_value = 0;
-            std::string_view low_name;
-            int low_name_line = 0;
-            int low_name_column = 0;
-            token low_last = high_last;
-            bool got_low =
-                parse_range_bound(low_value, low_name, low_name_line, low_name_column, low_last);
-            if (got_low && check(token_kind::right_paren)) {
-                last = advance();
-                out.has_constant_range = true;
-                out.ascending = ascending;
-                out.first_bound = high_value;
-                out.first_bound_name = high_name;
-                out.first_bound_line = high_name_line;
-                out.first_bound_column = high_name_column;
-                out.first_bound_attribute_base = high_attribute_base;
-                out.second_bound = low_value;
-                out.second_bound_name = low_name;
-                out.second_bound_line = low_name_line;
-                out.second_bound_column = low_name_column;
+    expr *first = parse_expression();
+    if (check(token_kind::kw_downto) || check(token_kind::kw_to)) {
+        bool ascending = check(token_kind::kw_to);
+        advance();
+        expr *second = parse_expression();
+        if (check(token_kind::right_paren)) {
+            last = advance();
+            out.ascending = ascending;
+            if (std::optional<simple_bound> high = as_simple_bound(*first)) {
+                out.first_bound = high->offset;
+                out.first_bound_name = high->name;
+                out.first_bound_attribute_base = high->attribute_base;
+                out.first_bound_line = high->line;
+                out.first_bound_column = high->column;
+            }
+            // 'string(1 to <name>'length [+|-|*|/ N])' only pre-sizes a string.
+            const expr *length = second;
+            const expr *operand = nullptr;
+            char op = '\0';
+            if (second->kind == expr_kind::binary && second->b->kind == expr_kind::int_literal) {
+                length = second->a;
+                operand = second->b;
+                op = second->bop == binary_op::add   ? '+'
+                     : second->bop == binary_op::sub ? '-'
+                     : second->bop == binary_op::mul ? '*'
+                     : second->bop == binary_op::div ? '/'
+                                                     : '\0';
+            }
+            if (length->kind == expr_kind::attribute && !length->a &&
+                case_insensitive_equal(length->callee, "length") &&
+                first->kind == expr_kind::int_literal) {
+                out.string_length_base = length->text;
+                out.string_length_op = op;
+                out.string_length_operand =
+                    operand ? parse_decimal_literal_value(operand->text) : 0;
                 return combine_span(open, last).spelling;
             }
-            // 'string(1 to <name>'length [+|-|*|/ N])': the bare identifier is already consumed,
-            // so consuming forward is safe (no parens to swallow). Not folded into
-            // parse_range_bound_with_length ('+N|-N' does not generalize to '*' and '/').
-            if (got_low && !low_name.empty() && check(token_kind::apostrophe)) {
-                advance();
-                token attr = expect(token_kind::identifier, "an attribute name");
-                if (!case_insensitive_equal(attr.spelling, "length")) {
-                    diagnostics_.report(
-                        hb::common::severity::error, {file_name_, attr.line, attr.column},
-                        std::format("'{}' is not supported in a 'string' bound (only 'length' is)",
-                                    attr.spelling));
-                }
-                char op = '\0';
-                int operand = 0;
-                if (check(token_kind::plus) || check(token_kind::minus) ||
-                    check(token_kind::star) || check(token_kind::slash)) {
-                    op = current_.spelling.empty() ? '\0' : current_.spelling[0];
-                    advance();
-                    if (check(token_kind::decimal_literal)) {
-                        token lit = advance();
-                        operand = parse_decimal_literal_value(lit.spelling);
-                    }
-                }
-                if (check(token_kind::right_paren)) {
-                    last = advance();
-                    out.ascending = ascending;
-                    out.first_bound = high_value;
-                    out.first_bound_name = high_name;
-                    out.first_bound_line = high_name_line;
-                    out.first_bound_column = high_name_column;
-                    out.first_bound_attribute_base = high_attribute_base;
-                    out.string_length_base = low_name;
-                    out.string_length_op = op;
-                    out.string_length_operand = operand;
-                    return combine_span(open, last).spelling;
-                }
-                // Malformed tail: fall through to raw-text skipping below,
-                // continuing from wherever this attempt stopped.
+            if (std::optional<simple_bound> low = as_simple_bound(*second)) {
+                out.second_bound = low->offset;
+                out.second_bound_name = low->name;
+                out.second_bound_line = low->line;
+                out.second_bound_column = low->column;
             }
+            out.has_constant_range = true;
+            out.first_expr = first;
+            out.second_expr = second;
+            return combine_span(open, last).spelling;
         }
-        // Not the simple shape after all: fall through to raw-text
-        // skipping below, continuing from wherever the probe stopped.
     }
 
     int depth = 1;
@@ -328,7 +333,7 @@ std::string_view parser::parse_optional_constraint_text(subtype_indication &out)
 
 // A scalar type's unparenthesized 'range <low> to|downto <high>' constraint (e.g. 'natural range 0
 // to 2') is skipped, never enforced, as integer/natural/positive are with no constraint. EOF is
-// checked on every iteration, not only at depth 0: the bug class skip_default_expression once had.
+// checked on every iteration, not only at depth 0, or an unbalanced ')' before EOF loops forever.
 void parser::parse_optional_scalar_range(subtype_indication &out)
 {
     if (!check(token_kind::kw_range)) {
@@ -386,91 +391,8 @@ port_mode parser::parse_optional_mode()
     return port_mode::in_mode; // VHDL default when the mode is omitted
 }
 
-void parser::skip_default_expression()
-{
-    // Malformed input can close more parens than it opened, driving `depth` negative. end_of_file
-    // must stop the loop regardless of `depth`, or an unbalanced ')' before EOF loops forever (a
-    // libFuzzer-found hang).
-    int depth = 0;
-    while (!check(token_kind::end_of_file)) {
-        if (depth == 0 && (check(token_kind::semicolon) || check(token_kind::right_paren))) {
-            return;
-        }
-        if (check(token_kind::left_paren)) {
-            ++depth;
-        } else if (check(token_kind::right_paren)) {
-            --depth;
-        }
-        advance();
-    }
-}
-
-// A signal's ':=' default: a plain expression (not carried into the output), an '(others => v)'
-// fill (parse_expression), or a positional list '(v0, ..., vn)' for a memory's initial value
-// (docs/CHECKLIST.md M4). A single '(v0)' is just grouping, not a list.
-expr *parser::parse_initial_value()
-{
-    if (!check(token_kind::left_paren)) {
-        return parse_expression();
-    }
-    token open = advance(); // '('
-    if (accept(token_kind::kw_others)) {
-        expect(token_kind::arrow, "'=>'");
-        expr *fill = parse_expression();
-        expect(token_kind::right_paren, "')'");
-        expr *node = arena_.make<expr>();
-        node->kind = expr_kind::others_fill;
-        node->line = open.line;
-        node->column = open.column;
-        node->a = fill;
-        return node;
-    }
-    // A record aggregate ('field => value, ...') looks like a positional list until '=>' does or
-    // does not follow one element (parse_association_item uses the same trick). parse_expression()
-    // always stops right before '=>', which is not an operator.
-    std::vector<expr *> elements;
-    std::vector<std::string_view> field_names;
-    bool is_named = false;
-    while (true) {
-        expr *first = parse_expression();
-        if (accept(token_kind::arrow)) {
-            is_named = true;
-            if (first->kind != expr_kind::name) {
-                diagnostics_.report(hb::common::severity::error,
-                                    {file_name_, first->line, first->column},
-                                    "a record aggregate's field must be a plain name");
-            }
-            field_names.push_back(first->kind == expr_kind::name ? first->text
-                                                                 : std::string_view{});
-            elements.push_back(parse_expression());
-        } else {
-            if (is_named) {
-                diagnostics_.report(hb::common::severity::error,
-                                    {file_name_, first->line, first->column},
-                                    "can't mix named and positional elements in one aggregate");
-            }
-            elements.push_back(first);
-        }
-        if (!accept(token_kind::comma)) {
-            break;
-        }
-    }
-    expect(token_kind::right_paren, "')'");
-    if (!is_named && elements.size() == 1) {
-        return elements[0];
-    }
-    expr *node = arena_.make<expr>();
-    node->line = open.line;
-    node->column = open.column;
-    node->args = hb::common::make_array<expr *>(arena_, elements);
-    if (is_named) {
-        node->kind = expr_kind::record_aggregate;
-        node->field_names = hb::common::make_array<std::string_view>(arena_, field_names);
-    } else {
-        node->kind = expr_kind::array_aggregate;
-    }
-    return node;
-}
+// A declaration's ':=' value; aggregates are ordinary primary expressions.
+expr *parser::parse_initial_value() { return parse_expression(); }
 
 // 'name [, name...] : type [:= default] ; ...', the inside of an entity's 'generic ( ... );'.
 // `type` goes through parse_subtype_indication like a constant's, so 'integer'/'natural'/
@@ -504,11 +426,9 @@ std::vector<port_decl> parser::parse_port_clause()
         port_mode mode = parse_optional_mode();
         subtype_indication type = parse_subtype_indication();
         accept(token_kind::kw_bus);
-        if (accept(token_kind::colon_eq)) {
-            skip_default_expression();
-        }
+        expr *default_value = accept(token_kind::colon_eq) ? parse_initial_value() : nullptr;
         for (const token &name : names) {
-            ports.push_back(port_decl{name.spelling, mode, type});
+            ports.push_back(port_decl{name.spelling, mode, type, default_value});
         }
         if (!accept(token_kind::semicolon)) {
             break;
@@ -580,25 +500,24 @@ void parser::parse_array_type_declaration(token name, std::vector<type_decl> &ou
     advance(); // 'array'
     expect(token_kind::left_paren, "'('");
 
-    int first_bound = 0;
-    std::string_view first_name;
-    int first_line = 0;
-    int first_column = 0;
-    token last = current_;
-    bool got_first = parse_range_bound(first_bound, first_name, first_line, first_column, last);
-
-    bool ascending = false;
-    int second_bound = 0;
-    std::string_view second_name;
-    int second_line = 0;
-    int second_column = 0;
-    bool got_second = false;
-    if (got_first && (check(token_kind::kw_downto) || check(token_kind::kw_to))) {
-        ascending = check(token_kind::kw_to);
+    type_decl t;
+    t.name = name.spelling;
+    t.line = name.line;
+    t.column = name.column;
+    t.is_array = true;
+    expr *first = parse_expression();
+    if (accept(token_kind::kw_range)) {
+        expect(token_kind::less, "'<'");
+        expect(token_kind::greater, "'>'");
+        t.unconstrained = true;
+    } else if (check(token_kind::kw_downto) || check(token_kind::kw_to)) {
+        t.ascending = check(token_kind::kw_to);
         advance();
-        got_second = parse_range_bound(second_bound, second_name, second_line, second_column, last);
-    }
-    if (!got_first || !got_second) {
+        t.first_bound = first;
+        t.second_bound = parse_expression();
+    } else if (first->kind == expr_kind::name) {
+        t.index_type_name = first->text;
+    } else {
         diagnostics_.report(hb::common::severity::error,
                             {file_name_, current_.line, current_.column},
                             "expected '<bound> to|downto <bound>' in an array type's range");
@@ -607,24 +526,8 @@ void parser::parse_array_type_declaration(token name, std::vector<type_decl> &ou
     }
     expect(token_kind::right_paren, "')'");
     expect(token_kind::kw_of, "'of'");
-    subtype_indication element = parse_subtype_indication();
+    t.element_type = parse_subtype_indication();
     expect(token_kind::semicolon, "';'");
-
-    type_decl t;
-    t.name = name.spelling;
-    t.line = name.line;
-    t.column = name.column;
-    t.is_array = true;
-    t.ascending = ascending;
-    t.first_bound = first_bound;
-    t.first_bound_name = first_name;
-    t.first_bound_line = first_line;
-    t.first_bound_column = first_column;
-    t.second_bound = second_bound;
-    t.second_bound_name = second_name;
-    t.second_bound_line = second_line;
-    t.second_bound_column = second_column;
-    t.element_type = element;
     out.push_back(t);
 }
 
@@ -711,12 +614,13 @@ void parser::parse_variable_declaration(std::vector<variable_decl> &out)
     std::vector<token> names = parse_identifier_list();
     expect(token_kind::colon, "':'");
     subtype_indication type = parse_subtype_indication();
+    expr *default_value = nullptr;
     if (accept(token_kind::colon_eq)) {
-        skip_default_expression();
+        default_value = parse_initial_value();
     }
     expect(token_kind::semicolon, "';'");
     for (const token &name : names) {
-        out.push_back(variable_decl{name.spelling, type});
+        out.push_back(variable_decl{name.spelling, type, default_value});
     }
 }
 
@@ -1075,21 +979,7 @@ expr *parser::parse_primary_expression()
         return node;
     }
     if (check(token_kind::left_paren)) {
-        token open = advance();
-        if (accept(token_kind::kw_others)) {
-            expect(token_kind::arrow, "'=>'");
-            expr *fill = parse_expression();
-            expect(token_kind::right_paren, "')'");
-            expr *node = arena_.make<expr>();
-            node->kind = expr_kind::others_fill;
-            node->line = open.line;
-            node->column = open.column;
-            node->a = fill;
-            return node;
-        }
-        expr *inner = parse_expression();
-        expect(token_kind::right_paren, "')'");
-        return inner;
+        return parse_parenthesized();
     }
     if (check(token_kind::identifier)) {
         return parse_name_or_call_or_attribute();
@@ -1109,9 +999,147 @@ expr *parser::parse_primary_expression()
     return node;
 }
 
-expr *parser::parse_name_or_call_or_attribute()
+// '(e)', or an aggregate: '(v0, v1)', '(field => v, ..)', '(0 => v, others => w)'.
+expr *parser::parse_parenthesized()
 {
-    token name = advance(); // an identifier; guaranteed by the caller's check()
+    token open = advance(); // '('
+    std::vector<expr *> values;
+    std::vector<expr *> choices;
+    bool any_choice = false;
+    bool all_names = true;
+    do {
+        expr *choice = nullptr;
+        expr *value = nullptr;
+        if (check(token_kind::kw_others)) {
+            token others = advance();
+            expect(token_kind::arrow, "'=>'");
+            choice = arena_.make<expr>();
+            choice->kind = expr_kind::others_choice;
+            choice->line = others.line;
+            choice->column = others.column;
+            value = parse_expression();
+        } else {
+            value = parse_expression();
+            if (accept(token_kind::arrow)) {
+                choice = value;
+                value = parse_expression();
+            }
+        }
+        any_choice = any_choice || choice != nullptr;
+        all_names = all_names && choice != nullptr && choice->kind == expr_kind::name;
+        choices.push_back(choice);
+        values.push_back(value);
+    } while (accept(token_kind::comma));
+    expect(token_kind::right_paren, "')'");
+
+    if (values.size() == 1 && !any_choice) {
+        return values[0];
+    }
+    auto *node = arena_.make<expr>();
+    node->line = open.line;
+    node->column = open.column;
+    if (values.size() == 1 && choices[0]->kind == expr_kind::others_choice) {
+        node->kind = expr_kind::others_fill;
+        node->a = values[0];
+        return node;
+    }
+    node->args = hb::common::make_array<expr *>(arena_, values);
+    if (all_names) {
+        node->kind = expr_kind::record_aggregate;
+        std::vector<std::string_view> names;
+        for (const expr *choice : choices) {
+            names.push_back(choice->text);
+        }
+        node->field_names = hb::common::make_array<std::string_view>(arena_, names);
+        return node;
+    }
+    node->kind = expr_kind::array_aggregate;
+    if (any_choice) {
+        node->choices = hb::common::make_array<expr *>(arena_, choices);
+    }
+    return node;
+}
+
+expr *parser::parse_name_or_call_or_attribute() { return parse_name_suffixes(parse_name_head()); }
+
+// Any run of '.field', '(index)' and '(hi downto lo)' after a name's first part, as in
+// 'ctrl.ir(2)', 'bus(i).addr(15 downto 0)' or 'mem(i)(3)'.
+expr *parser::parse_name_suffixes(expr *prefix)
+{
+    while (true) {
+        if (check(token_kind::dot)) {
+            advance();
+            token field = expect(token_kind::identifier, "a field name");
+            auto *node = arena_.make<expr>();
+            node->kind = expr_kind::field;
+            node->line = prefix->line;
+            node->column = prefix->column;
+            node->a = prefix;
+            node->text = field.spelling;
+            prefix = node;
+            continue;
+        }
+        if (check(token_kind::apostrophe) && prefix->kind == expr_kind::field) {
+            advance();
+            token attr = expect(token_kind::identifier, "an attribute name");
+            auto *node = arena_.make<expr>();
+            node->kind = expr_kind::attribute;
+            node->line = prefix->line;
+            node->column = prefix->column;
+            node->a = prefix;
+            node->callee = attr.spelling;
+            return node;
+        }
+        if (!check(token_kind::left_paren) || prefix->kind == expr_kind::attribute) {
+            return prefix;
+        }
+        advance();
+        expr *first = parse_expression();
+        auto *node = arena_.make<expr>();
+        node->line = prefix->line;
+        node->column = prefix->column;
+        node->a = prefix;
+        if (check(token_kind::kw_downto) || check(token_kind::kw_to)) {
+            node->kind = expr_kind::slice_read;
+            node->slice_ascending = check(token_kind::kw_to);
+            advance();
+            node->b = first;
+            node->c = parse_expression();
+        } else {
+            node->kind = expr_kind::indexed;
+            std::vector<expr *> args{first};
+            node->args = hb::common::make_array<expr *>(arena_, args);
+        }
+        expect(token_kind::right_paren, "')'");
+        prefix = node;
+    }
+}
+
+void parser::parse_target_suffixes(const token &name, expr *&index, std::string_view &field,
+                                   expr *&target_expr)
+{
+    auto *base = arena_.make<expr>();
+    base->kind = expr_kind::name;
+    base->line = name.line;
+    base->column = name.column;
+    base->text = name.spelling;
+    expr *whole = parse_name_suffixes(base);
+    if (whole == base) {
+        return;
+    }
+    if (whole->a == base && whole->kind == expr_kind::indexed) {
+        index = whole->args[0];
+    } else if (whole->a == base && whole->kind == expr_kind::field) {
+        field = whole->text;
+    } else {
+        target_expr = whole;
+    }
+}
+
+// The name itself, with the first parenthesized group or attribute that may follow it.
+expr *parser::parse_name_head()
+{
+    token name = advance();
 
     if (check(token_kind::left_paren)) {
         advance();
@@ -1170,22 +1198,13 @@ expr *parser::parse_name_or_call_or_attribute()
         node->column = name.column;
         node->text = name.spelling;
         node->callee = attr.spelling;
-        return node;
-    }
-    if (check(token_kind::dot)) {
-        advance();
-        token field = expect(token_kind::identifier, "a field name");
-        auto *base = arena_.make<expr>();
-        base->kind = expr_kind::name;
-        base->line = name.line;
-        base->column = name.column;
-        base->text = name.spelling;
-        auto *node = arena_.make<expr>();
-        node->kind = expr_kind::field;
-        node->line = name.line;
-        node->column = name.column;
-        node->a = base;
-        node->text = field.spelling;
+        if ((case_insensitive_equal(attr.spelling, "image") ||
+             case_insensitive_equal(attr.spelling, "val") ||
+             case_insensitive_equal(attr.spelling, "pos")) &&
+            accept(token_kind::left_paren)) {
+            node->b = parse_expression();
+            expect(token_kind::right_paren, "')'");
+        }
         return node;
     }
     expr *node = arena_.make<expr>();
@@ -1210,13 +1229,8 @@ stmt *parser::parse_assignment_statement()
     }
     expr *index = nullptr;
     std::string_view field;
-    if (accept(token_kind::left_paren)) {
-        index = parse_expression();
-        expect(token_kind::right_paren, "')'");
-    } else if (accept(token_kind::dot)) {
-        token field_tok = expect(token_kind::identifier, "a field name");
-        field = field_tok.spelling;
-    }
+    expr *target_expr = nullptr;
+    parse_target_suffixes(target, index, field, target_expr);
     bool is_variable = false;
     if (check(token_kind::colon_eq)) {
         is_variable = true;
@@ -1240,6 +1254,7 @@ stmt *parser::parse_assignment_statement()
     s->target = target.spelling;
     s->index = index;
     s->field = field;
+    s->target_expr = target_expr;
     s->value = value;
     s->is_variable = is_variable;
     return s;
@@ -1253,8 +1268,9 @@ stmt *parser::parse_case_statement()
 
     std::vector<case_choice> choices;
     while (check(token_kind::kw_when)) {
-        advance();
         case_choice choice;
+        choice.line = current_.line;
+        advance();
         std::vector<expr *> values;
         if (accept(token_kind::kw_others)) {
             choice.is_others = true;
@@ -1378,17 +1394,20 @@ std::string_view parser::decode_based_bit_string(token t)
     return {data, quoted.size()};
 }
 
-// The optional '[report <string-literal>] [severity <level>];' tail shared by sequential and
-// concurrent 'assert' (docs/CHECKLIST.md M4). Only a literal report string is supported; the
-// severity is a plain identifier among the four predefined names. Absent clauses keep defaults.
-void parser::parse_report_and_severity(std::string_view &message, bool &has_message,
+// The optional '[report <expr>] [severity <level>]' tail shared by 'assert' and 'report'. The
+// severity is one of the four predefined names. Absent clauses keep their defaults.
+void parser::parse_report_and_severity(std::string_view &message, bool &has_message, expr *&report,
                                        severity_level &severity)
 {
     if (accept(token_kind::kw_report)) {
-        token lit = expect(token_kind::string_literal, "a string literal");
-        if (lit.kind == token_kind::string_literal) {
-            message = unescape_string_literal(lit);
-            has_message = true;
+        token first = current_;
+        expr *value = parse_expression();
+        has_message = true;
+        if (first.kind == token_kind::string_literal && value->kind == expr_kind::vector_literal &&
+            value->text == first.spelling) {
+            message = unescape_string_literal(first);
+        } else {
+            report = value;
         }
     }
     if (accept(token_kind::kw_severity)) {
@@ -1422,8 +1441,9 @@ stmt *parser::parse_assert_statement()
     expr *condition = parse_expression();
     std::string_view message;
     bool has_message = false;
+    expr *report = nullptr;
     severity_level severity = severity_level::error;
-    parse_report_and_severity(message, has_message, severity);
+    parse_report_and_severity(message, has_message, report, severity);
     expect(token_kind::semicolon, "';'");
 
     stmt *s = arena_.make<stmt>();
@@ -1433,6 +1453,7 @@ stmt *parser::parse_assert_statement()
     s->value = condition;
     s->assert_message = message;
     s->assert_has_message = has_message;
+    s->assert_report = report;
     s->assert_severity = severity;
     return s;
 }
@@ -1470,14 +1491,16 @@ concurrent_assert parser::parse_concurrent_assert_statement()
     expr *condition = parse_expression();
     std::string_view message;
     bool has_message = false;
+    expr *report = nullptr;
     severity_level severity = severity_level::error;
-    parse_report_and_severity(message, has_message, severity);
+    parse_report_and_severity(message, has_message, report, severity);
     expect(token_kind::semicolon, "';'");
 
     concurrent_assert a;
     a.condition = condition;
     a.assert_message = message;
     a.assert_has_message = has_message;
+    a.assert_report = report;
     a.assert_severity = severity;
     a.line = assert_tok.line;
     a.column = assert_tok.column;
@@ -1486,25 +1509,30 @@ concurrent_assert parser::parse_concurrent_assert_statement()
 
 stmt *parser::parse_if_statement()
 {
+    int if_line = current_.line;
     expect(token_kind::kw_if, "'if'");
     std::vector<if_branch> branches;
 
     if_branch first;
+    first.line = if_line;
     first.condition = parse_expression();
     expect(token_kind::kw_then, "'then'");
     first.body = hb::common::make_array<stmt *>(arena_, parse_sequential_statements());
     branches.push_back(first);
 
     while (check(token_kind::kw_elsif)) {
-        advance();
         if_branch branch;
+        branch.line = current_.line;
+        advance();
         branch.condition = parse_expression();
         expect(token_kind::kw_then, "'then'");
         branch.body = hb::common::make_array<stmt *>(arena_, parse_sequential_statements());
         branches.push_back(branch);
     }
+    int else_line = current_.line;
     if (accept(token_kind::kw_else)) {
         if_branch branch; // condition stays nullptr: this is the 'else'
+        branch.line = else_line;
         branch.body = hb::common::make_array<stmt *>(arena_, parse_sequential_statements());
         branches.push_back(branch);
     }
@@ -1514,6 +1542,7 @@ stmt *parser::parse_if_statement()
 
     stmt *s = arena_.make<stmt>();
     s->kind = stmt_kind::if_stmt;
+    s->line = if_line;
     s->branches = hb::common::make_array<if_branch>(arena_, branches);
     return s;
 }
@@ -1540,6 +1569,38 @@ stmt *parser::parse_sequential_statement()
     }
     if (check(token_kind::identifier)) {
         return parse_assignment_statement();
+    }
+    if (check(token_kind::kw_report)) {
+        // A bare 'report' is an assertion that always fails, at severity 'note' by default.
+        auto *s = arena_.make<stmt>();
+        s->kind = stmt_kind::assert_stmt;
+        s->line = current_.line;
+        s->column = current_.column;
+        s->assert_severity = severity_level::note;
+        parse_report_and_severity(s->assert_message, s->assert_has_message, s->assert_report,
+                                  s->assert_severity);
+        expect(token_kind::semicolon, "';'");
+        s->value = arena_.make<expr>();
+        s->value->line = s->line;
+        s->value->column = s->column;
+        s->value->text = "false";
+        return s;
+    }
+    if (check(token_kind::kw_exit) || check(token_kind::kw_next)) {
+        auto *s = arena_.make<stmt>();
+        s->kind = check(token_kind::kw_exit) ? stmt_kind::exit_loop : stmt_kind::next_loop;
+        token keyword = advance();
+        s->line = keyword.line;
+        s->column = keyword.column;
+        if (accept(token_kind::kw_when)) {
+            s->value = parse_expression();
+        }
+        expect(token_kind::semicolon, "';'");
+        return s;
+    }
+    if (accept(token_kind::kw_null)) {
+        expect(token_kind::semicolon, "';'");
+        return nullptr; // does nothing, so there is nothing to keep
     }
     diagnostics_.report(
         hb::common::severity::error, {file_name_, current_.line, current_.column},
@@ -1571,22 +1632,24 @@ std::vector<std::string_view> parser::parse_sensitivity_list()
         names.emplace_back("all"); // VHDL-2008 process(all); not a real signal name
         return names;
     }
-    token first = expect(token_kind::identifier, "a signal name");
-    if (first.kind == token_kind::identifier) {
-        names.push_back(first.spelling);
-    }
-    while (accept(token_kind::comma)) {
-        token next = expect(token_kind::identifier, "a signal name");
-        if (next.kind == token_kind::identifier) {
-            names.push_back(next.spelling);
+    // An item may name part of a signal ('ctrl.ir', 'irq(0)'); only the signal is recorded.
+    do {
+        token item = expect(token_kind::identifier, "a signal name");
+        if (item.kind != token_kind::identifier) {
+            break;
         }
-    }
+        names.push_back(item.spelling);
+        auto *name = arena_.make<expr>();
+        name->kind = expr_kind::name;
+        name->text = item.spelling;
+        parse_name_suffixes(name);
+    } while (accept(token_kind::comma));
     return names;
 }
 
 process_stmt parser::parse_process_statement()
 {
-    expect(token_kind::kw_process, "'process'");
+    token keyword = expect(token_kind::kw_process, "'process'");
     std::vector<std::string_view> sensitivity;
     if (accept(token_kind::left_paren)) {
         sensitivity = parse_sensitivity_list();
@@ -1617,6 +1680,8 @@ process_stmt parser::parse_process_statement()
     expect(token_kind::semicolon, "';'");
 
     process_stmt result;
+    result.line = keyword.line;
+    result.column = keyword.column;
     result.sensitivity = hb::common::make_array<std::string_view>(arena_, sensitivity);
     result.locals = hb::common::make_array<variable_decl>(arena_, locals);
     result.body = hb::common::make_array<stmt *>(arena_, body);
@@ -1779,33 +1844,47 @@ instance_decl parser::parse_component_instance_statement(token label)
     return inst;
 }
 
-// Parses a generate statement's concurrent part with the same parse_concurrent_statements as every
-// concurrent region, then reports (but still returns) anything beyond this slice's scope: a
-// process, a nested block, or a further generate.
-generate_body parser::parse_generate_body(std::string_view what)
+// Whether the current token starts a declaration a block or generate may hold.
+bool parser::at_region_declaration() const
 {
-    std::vector<concurrent_assign> assigns;
-    std::vector<process_stmt> processes;
-    std::vector<instance_decl> instances;
-    std::vector<block_decl> blocks;
-    std::vector<for_generate_decl> for_generates;
-    std::vector<if_generate_decl> if_generates;
-    std::vector<concurrent_assert> asserts;
-    parse_concurrent_statements(assigns, processes, instances, blocks, for_generates, if_generates,
-                                asserts);
-    if (!processes.empty() || !blocks.empty() || !for_generates.empty() || !if_generates.empty() ||
-        !asserts.empty()) {
-        diagnostics_.report(hb::common::severity::error,
-                            {file_name_, current_.line, current_.column},
-                            std::format("a {} body may only contain concurrent signal "
-                                        "assignments and instance statements until later "
-                                        "milestones",
-                                        what));
+    return check(token_kind::kw_signal) || check(token_kind::kw_constant) ||
+           check(token_kind::kw_type);
+}
+
+// The declarative part and statements of a block's or generate's body, up to its 'end'.
+void parser::parse_region(concurrent_region &region, bool needs_begin)
+{
+    std::vector<constant_decl> constants;
+    std::vector<signal_decl> signals;
+    std::vector<type_decl> types;
+    bool declared = false;
+    while (!check(token_kind::kw_begin) && !check(token_kind::kw_end) &&
+           !check(token_kind::end_of_file) && (needs_begin || at_region_declaration())) {
+        declared = true;
+        if (check(token_kind::kw_signal)) {
+            parse_signal_declaration(signals);
+        } else if (check(token_kind::kw_constant)) {
+            parse_constant_declaration(constants, /*require_value=*/true);
+        } else if (check(token_kind::kw_type)) {
+            parse_type_declaration(types);
+        } else {
+            diagnostics_.report(hb::common::severity::error,
+                                {file_name_, current_.line, current_.column},
+                                std::format("unsupported declaration {} (only constants, signals "
+                                            "and types are supported in a block or generate)",
+                                            describe(current_)));
+            recover_to_semicolon();
+        }
     }
-    generate_body body;
-    body.assigns = hb::common::make_array<concurrent_assign>(arena_, assigns);
-    body.instances = hb::common::make_array<instance_decl>(arena_, instances);
-    return body;
+    if (needs_begin || declared) {
+        expect(token_kind::kw_begin, "'begin'");
+    } else {
+        accept(token_kind::kw_begin);
+    }
+    parse_concurrent_statements(region);
+    region.constants = hb::common::make_array<constant_decl>(arena_, constants);
+    region.types = hb::common::make_array<type_decl>(arena_, types);
+    region.signals = hb::common::make_array<signal_decl>(arena_, signals);
 }
 
 // 'for' already seen (not consumed): 'label : for <var> in <bound> to|downto <bound> generate ...
@@ -1817,32 +1896,20 @@ for_generate_decl parser::parse_for_generate_statement(token label)
     token var = expect(token_kind::identifier, "a loop variable name");
     expect(token_kind::kw_in, "'in'");
 
-    int first_bound = 0;
-    std::string_view first_name;
-    int first_line = 0;
-    int first_column = 0;
-    token last = current_;
-    bool got_first = parse_range_bound(first_bound, first_name, first_line, first_column, last);
-
-    bool ascending = false;
-    int second_bound = 0;
-    std::string_view second_name;
-    int second_line = 0;
-    int second_column = 0;
-    bool got_second = false;
-    if (got_first && (check(token_kind::kw_downto) || check(token_kind::kw_to))) {
-        ascending = check(token_kind::kw_to);
-        advance();
-        got_second = parse_range_bound(second_bound, second_name, second_line, second_column, last);
-    }
-    if (!got_first || !got_second) {
+    expr *first = parse_expression();
+    bool ascending = check(token_kind::kw_to);
+    expr *second = nullptr;
+    if (accept(token_kind::kw_to) || accept(token_kind::kw_downto)) {
+        second = parse_expression();
+    } else {
         diagnostics_.report(hb::common::severity::error,
                             {file_name_, current_.line, current_.column},
                             "expected '<bound> to|downto <bound>' in a for-generate's range");
     }
     expect(token_kind::kw_generate, "'generate'");
 
-    generate_body body = parse_generate_body("for-generate");
+    concurrent_region body;
+    parse_region(body, /*needs_begin=*/false);
 
     expect(token_kind::kw_end, "'end'");
     expect(token_kind::kw_generate, "'generate'");
@@ -1853,14 +1920,8 @@ for_generate_decl parser::parse_for_generate_statement(token label)
     decl.label = label.spelling;
     decl.var_name = var.spelling;
     decl.ascending = ascending;
-    decl.first_bound = first_bound;
-    decl.first_bound_name = first_name;
-    decl.first_bound_line = first_line;
-    decl.first_bound_column = first_column;
-    decl.second_bound = second_bound;
-    decl.second_bound_name = second_name;
-    decl.second_bound_line = second_line;
-    decl.second_bound_column = second_column;
+    decl.first_bound = first;
+    decl.second_bound = second != nullptr ? second : first;
     decl.body = body;
     decl.line = label.line;
     decl.column = label.column;
@@ -2009,7 +2070,7 @@ if_generate_decl parser::parse_if_generate_statement(token label)
         expect(token_kind::kw_generate, "'generate'");
         if_generate_branch branch;
         branch.condition = condition;
-        branch.body = parse_generate_body("if-generate");
+        parse_region(branch.body, /*needs_begin=*/false);
         branches.push_back(branch);
         if (!accept(token_kind::kw_elsif)) {
             break;
@@ -2018,7 +2079,7 @@ if_generate_decl parser::parse_if_generate_statement(token label)
     if (accept(token_kind::kw_else)) {
         expect(token_kind::kw_generate, "'generate'");
         if_generate_branch branch; // condition stays null: the final 'else'
-        branch.body = parse_generate_body("if-generate");
+        parse_region(branch.body, /*needs_begin=*/false);
         branches.push_back(branch);
     }
     expect(token_kind::kw_end, "'end'");
@@ -2058,68 +2119,83 @@ block_decl parser::parse_block_statement(token label)
     }
     accept(token_kind::kw_is);
 
-    std::vector<signal_decl> signals;
-    std::vector<type_decl> types;
-    while (!check(token_kind::kw_begin) && !check(token_kind::kw_end) &&
-           !check(token_kind::end_of_file)) {
-        if (check(token_kind::kw_signal)) {
-            parse_signal_declaration(signals);
-        } else if (check(token_kind::kw_type)) {
-            parse_type_declaration(types);
-        } else {
-            diagnostics_.report(hb::common::severity::error,
-                                {file_name_, current_.line, current_.column},
-                                std::format("unsupported declaration {} (only signals and "
-                                            "enumeration types are supported in a block until "
-                                            "later milestones)",
-                                            describe(current_)));
-            recover_to_semicolon();
-        }
-    }
-    expect(token_kind::kw_begin, "'begin'");
-
-    std::vector<concurrent_assign> assigns;
-    std::vector<process_stmt> processes;
-    std::vector<instance_decl> instances;
-    std::vector<block_decl> nested_blocks;
-    std::vector<for_generate_decl> nested_for_generates;
-    std::vector<if_generate_decl> nested_if_generates;
-    std::vector<concurrent_assert> asserts;
-    parse_concurrent_statements(assigns, processes, instances, nested_blocks, nested_for_generates,
-                                nested_if_generates, asserts);
-    if (!nested_blocks.empty() || !nested_for_generates.empty() || !nested_if_generates.empty()) {
-        diagnostics_.report(hb::common::severity::error,
-                            {file_name_, current_.line, current_.column},
-                            "a block may not itself contain a nested block or generate "
-                            "statement yet");
-    }
+    block_decl decl;
+    parse_region(decl, /*needs_begin=*/true);
 
     expect(token_kind::kw_end, "'end'");
     accept(token_kind::kw_block);
     check_optional_end_label(label.spelling);
     expect(token_kind::semicolon, "';'");
 
-    block_decl decl;
     decl.label = label.spelling;
-    decl.types = hb::common::make_array<type_decl>(arena_, types);
-    decl.signals = hb::common::make_array<signal_decl>(arena_, signals);
-    decl.assigns = hb::common::make_array<concurrent_assign>(arena_, assigns);
-    decl.processes = hb::common::make_array<process_stmt>(arena_, processes);
-    decl.instances = hb::common::make_array<instance_decl>(arena_, instances);
-    decl.asserts = hb::common::make_array<concurrent_assert>(arena_, asserts);
     decl.line = label.line;
     decl.column = label.column;
     return decl;
 }
 
-void parser::parse_concurrent_statements(std::vector<concurrent_assign> &assigns,
-                                         std::vector<process_stmt> &processes,
-                                         std::vector<instance_decl> &instances,
-                                         std::vector<block_decl> &blocks,
-                                         std::vector<for_generate_decl> &for_generates,
-                                         std::vector<if_generate_decl> &if_generates,
-                                         std::vector<concurrent_assert> &asserts)
+// 'with <selector> select <target> <= <value> when <choices>, ...;', rewritten as the equivalent
+// conditional assignment. The choices are exhaustive, so the last value needs no condition.
+void parser::parse_selected_assignment(std::vector<concurrent_assign> &assigns)
 {
+    expect(token_kind::kw_with, "'with'");
+    expr *selector = parse_expression();
+    expect(token_kind::kw_select, "'select'");
+    token target = expect(token_kind::identifier, "a signal name");
+    concurrent_assign ca;
+    ca.target = target.spelling;
+    ca.line = target.line;
+    ca.column = target.column;
+    parse_target_suffixes(target, ca.index, ca.field, ca.target_expr);
+    expect(token_kind::less_eq, "'<='");
+
+    auto binary = [this](binary_op op, expr *a, expr *b) {
+        auto *node = arena_.make<expr>();
+        node->kind = expr_kind::binary;
+        node->bop = op;
+        node->line = a->line;
+        node->column = a->column;
+        node->a = a;
+        node->b = b;
+        return node;
+    };
+    std::vector<std::pair<expr *, expr *>> arms; // condition (null for 'others'), value
+    do {
+        expr *value = parse_expression();
+        expect(token_kind::kw_when, "'when'");
+        expr *condition = nullptr;
+        if (!accept(token_kind::kw_others)) {
+            do {
+                expr *equals = binary(binary_op::eq, selector, parse_expression());
+                condition = condition ? binary(binary_op::logical_or, condition, equals) : equals;
+            } while (accept(token_kind::bar));
+        }
+        arms.emplace_back(condition, value);
+    } while (accept(token_kind::comma));
+    expect(token_kind::semicolon, "';'");
+
+    ca.value = arms.back().second;
+    for (std::size_t i = arms.size() - 1; i-- > 0;) {
+        auto *node = arena_.make<expr>();
+        node->kind = expr_kind::cond;
+        node->line = arms[i].second->line;
+        node->column = arms[i].second->column;
+        node->a = arms[i].first;
+        node->b = arms[i].second;
+        node->c = ca.value;
+        ca.value = node;
+    }
+    assigns.push_back(ca);
+}
+
+void parser::parse_concurrent_statements(concurrent_region &region)
+{
+    std::vector<concurrent_assign> assigns;
+    std::vector<process_stmt> processes;
+    std::vector<instance_decl> instances;
+    std::vector<block_decl> blocks;
+    std::vector<for_generate_decl> for_generates;
+    std::vector<if_generate_decl> if_generates;
+    std::vector<concurrent_assert> asserts;
     // 'elsif'/'else' also end this region when they close an if-generate arm
     // (parse_if_generate_statement). Neither ever starts a concurrent statement, so stopping on
     // them is never a loss for other callers.
@@ -2136,6 +2212,10 @@ void parser::parse_concurrent_statements(std::vector<concurrent_assign> &assigns
             asserts.push_back(parse_concurrent_assert_statement());
             continue;
         }
+        if (check(token_kind::kw_with)) {
+            parse_selected_assignment(assigns);
+            continue;
+        }
         if (check(token_kind::identifier)) {
             token first = advance();
             if (accept(token_kind::colon)) {
@@ -2144,6 +2224,10 @@ void parser::parse_concurrent_statements(std::vector<concurrent_assign> &assigns
                 // statement, or a 'for'/'if' generate statement.
                 if (check(token_kind::kw_process)) {
                     processes.push_back(parse_process_statement());
+                } else if (check(token_kind::kw_assert)) {
+                    asserts.push_back(parse_concurrent_assert_statement());
+                } else if (check(token_kind::kw_with)) {
+                    parse_selected_assignment(assigns);
                 } else if (check(token_kind::kw_entity)) {
                     instances.push_back(parse_instance_statement(first));
                 } else if (check(token_kind::kw_block)) {
@@ -2172,13 +2256,8 @@ void parser::parse_concurrent_statements(std::vector<concurrent_assign> &assigns
             }
             expr *index = nullptr;
             std::string_view field;
-            if (accept(token_kind::left_paren)) {
-                index = parse_expression();
-                expect(token_kind::right_paren, "')'");
-            } else if (accept(token_kind::dot)) {
-                token field_tok = expect(token_kind::identifier, "a field name");
-                field = field_tok.spelling;
-            }
+            expr *target_expr = nullptr;
+            parse_target_suffixes(first, index, field, target_expr);
             token op = expect(token_kind::less_eq, "'<='");
             if (op.kind != token_kind::less_eq) {
                 recover_to_semicolon();
@@ -2193,6 +2272,7 @@ void parser::parse_concurrent_statements(std::vector<concurrent_assign> &assigns
             ca.target = first.spelling;
             ca.index = index;
             ca.field = field;
+            ca.target_expr = target_expr;
             ca.line = first.line;
             ca.column = first.column;
             ca.value = value;
@@ -2206,6 +2286,13 @@ void parser::parse_concurrent_statements(std::vector<concurrent_assign> &assigns
                         describe(current_)));
         recover_to_semicolon();
     }
+    region.assigns = hb::common::make_array<concurrent_assign>(arena_, assigns);
+    region.processes = hb::common::make_array<process_stmt>(arena_, processes);
+    region.instances = hb::common::make_array<instance_decl>(arena_, instances);
+    region.blocks = hb::common::make_array<block_decl>(arena_, blocks);
+    region.for_generates = hb::common::make_array<for_generate_decl>(arena_, for_generates);
+    region.if_generates = hb::common::make_array<if_generate_decl>(arena_, if_generates);
+    region.asserts = hb::common::make_array<concurrent_assert>(arena_, asserts);
 }
 
 // A context clause: 'library <name>[, <name>]*;' (recorded nowhere) and 'use <name>.<rest...>;'
@@ -2325,6 +2412,7 @@ architecture_decl *parser::parse_architecture()
     token entity_name = expect(token_kind::identifier, "an entity name");
     expect(token_kind::kw_is, "'is'");
 
+    std::vector<constant_decl> constants;
     std::vector<signal_decl> signals;
     std::vector<type_decl> types;
     std::vector<component_decl> components;
@@ -2334,6 +2422,8 @@ architecture_decl *parser::parse_architecture()
            !check(token_kind::end_of_file)) {
         if (check(token_kind::kw_signal)) {
             parse_signal_declaration(signals);
+        } else if (check(token_kind::kw_constant)) {
+            parse_constant_declaration(constants, /*require_value=*/true);
         } else if (check(token_kind::kw_type)) {
             parse_type_declaration(types);
         } else if (check(token_kind::kw_component)) {
@@ -2345,47 +2435,33 @@ architecture_decl *parser::parse_architecture()
         } else {
             diagnostics_.report(
                 hb::common::severity::error, {file_name_, current_.line, current_.column},
-                std::format("unsupported declaration {} (only signals, enumeration/array types, "
-                            "component declarations, shared variables and functions are "
-                            "supported until later milestones)",
+                std::format("unsupported declaration {} (only constants, signals, "
+                            "enumeration/array types, component declarations, shared "
+                            "variables and functions are supported until later milestones)",
                             describe(current_)));
             recover_to_semicolon();
         }
     }
     expect(token_kind::kw_begin, "'begin'");
 
-    std::vector<concurrent_assign> assigns;
-    std::vector<process_stmt> processes;
-    std::vector<instance_decl> instances;
-    std::vector<block_decl> blocks;
-    std::vector<for_generate_decl> for_generates;
-    std::vector<if_generate_decl> if_generates;
-    std::vector<concurrent_assert> asserts;
-    parse_concurrent_statements(assigns, processes, instances, blocks, for_generates, if_generates,
-                                asserts);
+    auto *decl = arena_.make<architecture_decl>();
+    parse_concurrent_statements(*decl);
 
     expect(token_kind::kw_end, "'end'");
     accept(token_kind::kw_architecture);
     check_optional_end_label(name.spelling);
     expect(token_kind::semicolon, "';'");
 
-    auto *decl = arena_.make<architecture_decl>();
     decl->name = name.spelling;
     decl->line = name.line;
     decl->column = name.column;
     decl->entity_name = entity_name.spelling;
+    decl->constants = hb::common::make_array<constant_decl>(arena_, constants);
     decl->types = hb::common::make_array<type_decl>(arena_, types);
     decl->components = hb::common::make_array<component_decl>(arena_, components);
     decl->signals = hb::common::make_array<signal_decl>(arena_, signals);
     decl->shared_variables = hb::common::make_array<shared_variable_decl>(arena_, shared_variables);
     decl->functions = hb::common::make_array<function_decl>(arena_, functions);
-    decl->assigns = hb::common::make_array<concurrent_assign>(arena_, assigns);
-    decl->processes = hb::common::make_array<process_stmt>(arena_, processes);
-    decl->instances = hb::common::make_array<instance_decl>(arena_, instances);
-    decl->blocks = hb::common::make_array<block_decl>(arena_, blocks);
-    decl->for_generates = hb::common::make_array<for_generate_decl>(arena_, for_generates);
-    decl->if_generates = hb::common::make_array<if_generate_decl>(arena_, if_generates);
-    decl->asserts = hb::common::make_array<concurrent_assert>(arena_, asserts);
     return decl;
 }
 

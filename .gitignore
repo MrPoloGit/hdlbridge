@@ -10,3 +10,4 @@ leak-*
 oom-*
 timeout-*
 scripts/__pycache__
+tests/neorv32/__pycache__/

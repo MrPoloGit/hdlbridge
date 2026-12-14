@@ -104,6 +104,26 @@ HB_TEST(options_catalog_resolves_init_value_drop)
     HB_EXPECT(settings.drop_init_values);
 }
 
+HB_TEST(options_catalog_resolves_comments_strip)
+{
+    options opts;
+    opts.style_options.push_back({"comments", "strip"});
+    std::vector<std::string> errors;
+    hb::driver::resolved_settings settings = resolve_options(opts, errors);
+    HB_EXPECT(errors.empty());
+    HB_EXPECT(settings.strip_comments);
+}
+
+HB_TEST(options_catalog_resolves_clocked_process_split)
+{
+    options opts;
+    opts.conv_options.push_back({"clocked-process", "split"});
+    std::vector<std::string> errors;
+    hb::driver::resolved_settings settings = resolve_options(opts, errors);
+    HB_EXPECT(errors.empty());
+    HB_EXPECT(settings.split_clocked);
+}
+
 HB_TEST(options_catalog_rejects_an_unknown_style_key)
 {
     options opts;
@@ -115,10 +135,9 @@ HB_TEST(options_catalog_rejects_an_unknown_style_key)
 
 HB_TEST(options_catalog_rejects_a_not_yet_implemented_style_value)
 {
-    // 'comments=keep' is real docs/PLAN.md syntax, but comments aren't
-    // carried from the lexer into the AST yet (a real, known gap).
+    // 'align=on' is real docs/PLAN.md syntax, but no column alignment exists yet.
     options opts;
-    opts.style_options.push_back({"comments", "keep"});
+    opts.style_options.push_back({"align", "on"});
     std::vector<std::string> errors;
     resolve_options(opts, errors);
     HB_EXPECT(errors.size() == 1);

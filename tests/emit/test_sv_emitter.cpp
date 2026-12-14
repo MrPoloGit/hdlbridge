@@ -4,6 +4,7 @@
 #include "common/arena.hpp"
 #include "common/diagnostics.hpp"
 #include "emit/sv_emitter.hpp"
+#include "ir/split_clocked.hpp"
 #include "testing.hpp"
 #include "vhdl/lexer.hpp"
 #include "vhdl/lower.hpp"
@@ -48,17 +49,25 @@ std::string compile_to_sv_with_package(std::string_view text, arena &a,
     }
     hb::vhdl::constant_table constants;
     hb::vhdl::record_constant_table record_constants;
+    hb::vhdl::vector_constant_table vector_constants;
     const hb::vhdl::package_body *body =
         file.package_bodies.empty() ? nullptr : file.package_bodies[0];
     hb::vhdl::fold_package_constants(diagnostics, "test.vhd", *file.packages[0], body, constants,
-                                     record_constants);
-    hb::ir::module *m = hb::vhdl::lower(
-        a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0], constants, {}, {},
-        file.packages[0]->types, {}, record_constants, file.packages[0]->components);
+                                     record_constants, vector_constants);
+    hb::ir::module *m =
+        hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0],
+                        constants, {}, {}, file.packages[0]->types, {}, record_constants,
+                        file.packages[0]->components, vector_constants);
     if (!m) {
         return {};
     }
-    return hb::emit::emit_systemverilog(*m, "test.vhd");
+    hb::ir::type_package *types = hb::vhdl::lower_package_types(
+        a, diagnostics, "test.vhd", file.packages[0]->name, file.packages[0]->types, constants);
+    if (!types) {
+        return {};
+    }
+    return hb::emit::emit_type_package(*types, "test.vhd") +
+           hb::emit::emit_systemverilog(*m, "test.vhd");
 }
 
 // Same as compile_to_sv, but checking `text`'s own instance statements
@@ -79,6 +88,43 @@ std::string compile_to_sv_with_entities(std::string_view text,
     if (!m) {
         return {};
     }
+    return hb::emit::emit_systemverilog(*m, "test.vhd");
+}
+
+// As compile_to_sv, carrying the source's comments over.
+std::string compile_with_comments(std::string_view text, arena &a, diagnostic_engine &diagnostics)
+{
+    hb::common::comment_table comments;
+    lexer lex(text, "test.vhd", diagnostics, &comments);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    if (diagnostics.has_errors() || file.entities.empty() || file.architectures.empty()) {
+        return {};
+    }
+    hb::ir::module *m =
+        hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0]);
+    if (!m) {
+        return {};
+    }
+    return hb::emit::emit_systemverilog(*m, "test.vhd", nullptr, {}, &comments);
+}
+
+// As compile_to_sv, with the clocked processes split; 'kept' gets the reasons for any left whole.
+std::string compile_split(std::string_view text, arena &a, diagnostic_engine &diagnostics,
+                          std::vector<std::string> &kept)
+{
+    lexer lex(text, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    if (diagnostics.has_errors() || file.entities.empty() || file.architectures.empty()) {
+        return {};
+    }
+    hb::ir::module *m =
+        hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0]);
+    if (!m) {
+        return {};
+    }
+    kept = hb::ir::split_clocked_processes(*m, a);
     return hb::emit::emit_systemverilog(*m, "test.vhd");
 }
 
@@ -141,6 +187,148 @@ HB_TEST(emitter_keeps_the_declaration_s_own_mixed_case_spelling)
     HB_EXPECT(sv.find("assign CountOut = CountReg;") != std::string::npos);
 }
 
+HB_TEST(emitter_spells_every_reference_as_its_declaration_does)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_spells_every_reference_as_its_declaration_does.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("always_ff @(posedge Clk) begin") != std::string::npos);
+    HB_EXPECT(sv.find("Count <= (Count + Step);") != std::string::npos);
+    HB_EXPECT(sv.find("assign Value = Count;") != std::string::npos);
+}
+
+HB_TEST(emitter_keeps_a_vector_s_declared_low_bound)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_keeps_a_vector_s_declared_low_bound.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("input  logic [7:4] a") != std::string::npos);
+    HB_EXPECT(sv.find("assign y = a[7];") != std::string::npos);
+}
+
+HB_TEST(emitter_declares_an_array_in_its_own_direction)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_declares_an_array_in_its_own_direction.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("logic s [3:0] = '{1'b1, 1'b0, 1'b0, 1'b0};") != std::string::npos);
+}
+
+HB_TEST(emitter_wraps_vector_arithmetic_inside_a_concatenation)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_wraps_vector_arithmetic_inside_a_concatenation.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("4'((a + 1))") != std::string::npos);
+}
+
+HB_TEST(emitter_skips_a_translate_off_region)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("emitter/emitter_skips_a_translate_off_region.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assign y = a;") != std::string::npos);
+    HB_EXPECT(sv.find("assign z") == std::string::npos);
+}
+
+HB_TEST(emitter_counts_a_range_loop_from_the_left)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_counts_a_range_loop_from_the_left.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("for (int i = 3; i >= 0; i--) begin") != std::string::npos);
+    HB_EXPECT(sv.find("break;") != std::string::npos);
+}
+
+HB_TEST(emitter_formats_a_built_report_message)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("emitter/emitter_formats_a_built_report_message.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("$info(\"width %0d\", WIDTH)") != std::string::npos);
+}
+
+HB_TEST(emitter_renders_a_selected_assignment_as_conditions)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_a_selected_assignment_as_conditions.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("? 1'b1 : 1'b0") != std::string::npos);
+}
+
+HB_TEST(emitter_keeps_a_loop_over_a_generic_as_a_generate)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_keeps_a_loop_over_a_generic_as_a_generate.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("for (genvar i = 0; i <= (N - 1); i++) begin : g") != std::string::npos);
+    HB_EXPECT(sv.find("hb_check") == std::string::npos);
+}
+
+HB_TEST(emitter_renders_an_incomplete_process_as_always_latch)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_renders_an_incomplete_process_as_always_latch.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(diagnostics.diagnostics().size() == 1);
+    HB_EXPECT(diagnostics.diagnostics()[0].code == "LATCH");
+    HB_EXPECT(sv.find("always_latch begin") != std::string::npos);
+    HB_EXPECT(sv.find("always_comb begin") != std::string::npos);
+}
+
+// As a bare '0' it would widen the condition, and '~' of 32 bits is true either way.
+HB_TEST(emitter_keeps_a_package_boolean_one_bit)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("emitter/emitter_keeps_a_package_boolean_one_bit.vhd");
+    std::string sv = compile_to_sv_with_package(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("localparam logic sim_c = 1'b0;") != std::string::npos);
+    HB_EXPECT(sv.find("(~(EN | (EN & sim_c)))") != std::string::npos);
+}
+
+// With one element by default, the bounds' values are equal and say nothing of the direction.
+HB_TEST(emitter_keeps_an_array_s_direction_when_it_has_one_element)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_keeps_an_array_s_direction_when_it_has_one_element.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assign lowest = words[0];") != std::string::npos);
+    HB_EXPECT(sv.find("assign highest = words[(N - 1)];") != std::string::npos);
+}
+
 HB_TEST(emitter_renders_ports_and_a_clocked_process_with_reset)
 {
     arena a;
@@ -153,7 +341,7 @@ HB_TEST(emitter_renders_ports_and_a_clocked_process_with_reset)
     HB_EXPECT(sv.find("input  logic clk") != std::string::npos);
     HB_EXPECT(sv.find("output logic [3:0] count") != std::string::npos);
     HB_EXPECT(sv.find("logic [3:0] count_i;") != std::string::npos);
-    HB_EXPECT(sv.find("always_ff @(posedge clk) begin") != std::string::npos);
+    HB_EXPECT(sv.find("always_ff @(posedge clk or posedge rst) begin") != std::string::npos);
     HB_EXPECT(sv.find("if (rst == 1'b1) begin") != std::string::npos);
     HB_EXPECT(sv.find("count_i <= '0;") != std::string::npos);
     HB_EXPECT(sv.find("end else begin") != std::string::npos);
@@ -294,7 +482,7 @@ HB_TEST(emitter_renders_resize_as_sign_extension)
         read_vhdl_snippet("emitter/emitter_renders_resize_as_sign_extension.vhd");
     std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(sv.find("assign y = {{4{$signed(a)[3]}}, $signed(a)};") != std::string::npos);
+    HB_EXPECT(sv.find("assign y = {{4{a[3]}}, $signed(a)};") != std::string::npos);
 }
 
 HB_TEST(emitter_renders_mod_as_a_conditional_correction)
@@ -456,6 +644,61 @@ HB_TEST(emitter_renders_an_instantiation_with_no_generic_map_with_no_hash_paren)
     HB_EXPECT(sv.find("#(") == std::string::npos);
 }
 
+HB_TEST(emitter_connects_defaults_to_inputs_left_unconnected)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_connects_defaults_to_inputs_left_unconnected.vhd");
+    lexer lex(vhdl_src, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    std::vector<const hb::vhdl::entity_decl *> decls(file.entities.begin(), file.entities.end());
+    hb::vhdl::entity_registry entities = hb::vhdl::build_entity_registry(decls);
+    hb::ir::module *m = hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[1],
+                                        *file.architectures[1], {}, entities);
+    HB_EXPECT(m != nullptr);
+    std::string sv = hb::emit::emit_systemverilog(*m, "test.vhd");
+    HB_EXPECT(sv.find(".a(1'b1)") != std::string::npos);
+    HB_EXPECT(sv.find(".b('0)") != std::string::npos);
+    HB_EXPECT(sv.find(".c(4'b1010)") != std::string::npos);
+    HB_EXPECT(sv.find(".q()") != std::string::npos);
+}
+
+HB_TEST(emitter_types_a_record_constant_s_array_fields)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_types_a_record_constant_s_array_fields.vhd");
+    lexer lex(vhdl_src, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    std::vector<const hb::vhdl::entity_decl *> decls(file.entities.begin(), file.entities.end());
+    hb::vhdl::entity_registry entities = hb::vhdl::build_entity_registry(decls);
+    hb::ir::module *m = hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[1],
+                                        *file.architectures[1], {}, entities);
+    HB_EXPECT(m != nullptr);
+    std::string sv = hb::emit::emit_systemverilog(*m, "test.vhd");
+    HB_EXPECT(sv.find("flag: '{1'b1, 1'b0, 1'b0}") != std::string::npos);
+}
+
+HB_TEST(emitter_breaks_a_long_list_into_lines)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string sv = compile_to_sv(
+        read_vhdl_snippet("emitter/emitter_breaks_a_long_list_into_lines.vhd"), a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("8'b00111111") != std::string::npos); // the last value is still there
+    std::size_t longest = 0;
+    for (std::size_t at = 0, end = 0; at < sv.size(); at = end + 1) {
+        end = std::min(sv.find('\n', at), sv.size());
+        longest = std::max(longest, end - at);
+    }
+    HB_EXPECT(longest < 160);
+}
+
 HB_TEST(emitter_renders_an_open_port_as_an_empty_connection)
 {
     arena a;
@@ -495,16 +738,16 @@ HB_TEST(emitter_renders_a_fully_unrolled_for_generate_as_distinct_instances)
     HB_EXPECT(sv.find(".d(din[1])") != std::string::npos);
 }
 
-HB_TEST(emitter_renders_only_the_selected_if_generate_branch)
+HB_TEST(emitter_renders_a_generic_if_generate_as_an_sv_generate)
 {
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
-        read_vhdl_snippet("emitter/emitter_renders_only_the_selected_if_generate_branch.vhd");
+        read_vhdl_snippet("emitter/emitter_renders_a_generic_if_generate_as_an_sv_generate.vhd");
     std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(sv.find("assign y = 1'b0;") != std::string::npos);
-    HB_EXPECT(sv.find("1'b1") == std::string::npos);
+    HB_EXPECT(sv.find("if ((WIDTH > 16)) begin : gen1") != std::string::npos);
+    HB_EXPECT(sv.find("end else begin : gen1") != std::string::npos);
 }
 
 HB_TEST(emitter_renders_a_block_s_contents_as_plain_flat_declarations)
@@ -753,4 +996,105 @@ HB_TEST(emitter_renders_a_character_and_string_function_composition)
     HB_EXPECT(sv.find("string v = {2{\" \"}};") != std::string::npos);
     HB_EXPECT(sv.find("to_hexchar_f(d[7:4])") != std::string::npos);
     HB_EXPECT(sv.find("to_hexchar_f(d[3:0])") != std::string::npos);
+}
+
+// A localparam follows the function it calls and precedes the signals sized by it.
+HB_TEST(emitter_renders_local_constants)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("emitter/emitter_renders_local_constants.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    std::size_t function = sv.find("function automatic");
+    std::size_t param = sv.find("localparam logic signed [31:0] aw_c = clog_f(DEPTH);");
+    std::size_t signal = sv.find("logic [aw_c-1:0] idx;");
+    HB_EXPECT(function != std::string::npos);
+    HB_EXPECT(param != std::string::npos && param > function);
+    HB_EXPECT(signal != std::string::npos && signal > param);
+    HB_EXPECT(sv.find("assign idx = d[(aw_c + 1):2];") != std::string::npos);
+}
+
+HB_TEST(emitter_splits_a_clocked_process)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::vector<std::string> kept;
+    std::string sv = compile_split(
+        read_vhdl_snippet("emitter/emitter_splits_a_clocked_process.vhd"), a, diagnostics, kept);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(kept.empty());
+    // The source already has a 'q__next', so the generated one is numbered.
+    HB_EXPECT(sv.find("q__next2 = q;") != std::string::npos);
+    HB_EXPECT(sv.find("t = d;") < sv.find("always_ff"));
+    HB_EXPECT(sv.find("q__next2 = t;") < sv.find("always_ff"));
+    HB_EXPECT(sv.find("q <= q__next2;") > sv.find("always_ff"));
+    HB_EXPECT(sv.find("q <= 4'b0000;") > sv.find("always_ff"));
+    HB_EXPECT(sv.find("t__next") == std::string::npos);
+}
+
+HB_TEST(emitter_leaves_a_process_with_a_moving_target_whole)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::vector<std::string> kept;
+    std::string sv = compile_split(
+        read_vhdl_snippet("emitter/emitter_leaves_a_process_with_a_moving_target_whole.vhd"), a,
+        diagnostics, kept);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(kept.size() == 1);
+    HB_EXPECT(sv.find("__next") == std::string::npos);
+    HB_EXPECT(sv.find("always_comb") == std::string::npos);
+}
+
+HB_TEST(emitter_carries_comments_over)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src = read_vhdl_snippet("emitter/emitter_carries_comments_over.vhd");
+    std::string sv = compile_with_comments(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    // Header, ports, block comment, branches and case items, in the order they come out.
+    std::size_t at = 0;
+    for (const char *piece : {"// Copyright line of the file\n",
+                              "// What the entity does\nmodule e",
+                              "W = 4  // width\n",
+                              "    // clocking\n",
+                              "rst,  // both\n",
+                              "d,  // data in\n",
+                              "// How it does it\n",
+                              "1'b0;  // a constant\n",
+                              "// a block comment\n",
+                              "//       over two lines\n",
+                              "// the register\n",
+                              "// before the clock test\n",
+                              "// reset first\n",
+                              "begin  // active high\n",
+                              "// hold on the other bit\n",
+                              "else begin  // load\n",
+                              "r <= d;  // the data\n",
+                              "// low\n",
+                              "begin  // high\n",
+                              "assign q = r;  // out\n"}) {
+        std::size_t found = sv.find(piece, at);
+        HB_EXPECT(found != std::string::npos);
+        at = found == std::string::npos ? at : found;
+    }
+    // A comment must not reach a SystemVerilog tool as an instruction.
+    HB_EXPECT(sv.find("// (vhdl) synopsys sync_set_reset rst") != std::string::npos);
+    // Without a comment table nothing is carried.
+    std::string plain = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(plain.find("active high") == std::string::npos);
+}
+
+HB_TEST(emitter_reads_to_integer_from_a_declared_numeric_type)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("emitter/emitter_reads_to_integer_from_a_declared_numeric_type.vhd");
+    std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(sv.find("assign x = mem[u];") != std::string::npos); // an index needs no cast
+    HB_EXPECT(sv.find("(int'($signed(s)) < int'(u))") != std::string::npos);
 }

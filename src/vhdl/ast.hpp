@@ -23,6 +23,8 @@ enum class port_mode : std::uint8_t {
 // A type mark plus its constraint, if any. `constraint_text` is the raw source text, for
 // diagnostics/fallback. `has_constant_range` is set for a simple "(<bound> downto|to <bound>)"
 // shape; a <bound> is a decimal literal or constant with an optional "+ N"/"- N".
+struct expr;
+
 struct subtype_indication {
     std::string_view name;
     int line = 0; // of the type-mark name, for type-error diagnostics
@@ -55,6 +57,9 @@ struct subtype_indication {
     std::string_view string_length_base;
     char string_length_op = '\0';  // '+', '-', '*', '/', or '\0' for '<name>'length' alone
     int string_length_operand = 0; // meaningless when `string_length_op` is '\0'
+    // Set with `has_constant_range`: the two bounds as written, for any that isn't simple.
+    expr *first_expr = nullptr;
+    expr *second_expr = nullptr;
 };
 
 // A 'constant' declaration, in a package declaration or body (local ones are not yet supported).
@@ -92,14 +97,14 @@ struct port_decl {
     std::string_view name;
     port_mode mode = port_mode::in_mode;
     subtype_indication type;
+    expr *default_value = nullptr; // the ':= <value>', if written
 };
 
 struct signal_decl {
     std::string_view name;
     subtype_indication type;
-    // The source's ':=' default, if any, parsed by parse_initial_value. Lowering only uses
-    // it when `type` resolves to an array; a scalar's default is captured but not carried
-    // into the output (a pre-existing gap).
+    // The source's ':=' default, if any, parsed by parse_initial_value. Only an array's can
+    // be emitted; lowering rejects any other unless '--opt init-value=drop' is given.
     expr *default_value = nullptr;
 };
 
@@ -141,16 +146,13 @@ struct type_decl {
     // Enumeration form only:
     std::span<enum_literal> literals;
 
-    // Array form only:
+    // Array form only: '(<first> to|downto <second>)', or '(<index_type>)', or
+    // '(natural range <>)' (`unconstrained`).
     bool ascending = false; // true for "to", false for "downto"
-    int first_bound = 0;
-    std::string_view first_bound_name;
-    int first_bound_line = 0;
-    int first_bound_column = 0;
-    int second_bound = 0;
-    std::string_view second_bound_name;
-    int second_bound_line = 0;
-    int second_bound_column = 0;
+    expr *first_bound = nullptr;
+    expr *second_bound = nullptr;
+    std::string_view index_type_name;
+    bool unconstrained = false;
     subtype_indication element_type;
 
     // Record form only, in declaration order:
@@ -163,6 +165,7 @@ struct type_decl {
 struct variable_decl {
     std::string_view name;
     subtype_indication type;
+    expr *default_value = nullptr; // ':= <value>', if written
 };
 
 struct entity_decl {
@@ -215,16 +218,19 @@ enum class expr_kind : std::uint8_t {
     cond,  // 'b when a else c', a concurrent conditional signal assignment's waveform chain;
            // see parser.cpp's parse_conditional_waveform_rest. 'c' is the next 'when'/'else' link,
            // or the chain's final (when-less) default value.
-    field, // 'a.text': a record field read, 'a' the base record (one level only, not 'a.b.c')
+    field, // 'a.text': a record field read, 'a' the record-valued prefix
+    indexed,          // '<prefix>(i)' where the prefix is not a bare name (that is 'call');
+                      // 'a' is the prefix, 'args' holds the index
     array_aggregate,  // '(v0, v1, ..., vn)', a positional list of two or more element values
                       // (never 'others'), parsed only at parse_initial_value's call site, not
                       // the general expression grammar. 'args' holds the elements in order.
+    others_choice,    // the 'others' in an array aggregate's `choices`
     record_aggregate, // '(f1 => v1, f2 => v2, ...)', a record-typed constant's own value
                       // (docs/CHECKLIST.md M4's "NEORV32 whole core"). 'field_names[i]' names
                       // 'args[i]''s own field, in source order; see parse_initial_value.
     slice_read,       // '<base>(<hi> downto|to <lo>)' read as a value, distinct from the
                       // same shape as an assignment target (stmt::index) or a single dynamic
-                      // index/call (also 'call'-shaped). 'a' is the base name, 'b'/'c' the
+                      // index/call (also 'call'-shaped). 'a' is the prefix, 'b'/'c' the
                       // two bounds (see `slice_ascending`).
 };
 
@@ -277,6 +283,8 @@ struct expr {
     std::string_view callee;      // call: function name; attribute: attribute name (e.g. "event")
     std::span<expr *> args;       // call: argument list; record_aggregate: value list
     std::span<std::string_view> field_names; // record_aggregate only, parallel to 'args'
+    // array_aggregate only: empty if all positional, else parallel to 'args' (null: positional).
+    std::span<expr *> choices;
 };
 
 struct stmt; // if_branch/case_choice hold pointers to stmt, so a full definition isn't needed yet
@@ -297,6 +305,8 @@ enum class stmt_kind : std::uint8_t {
                  // loop; always fully unrolled, like for_generate_decl. 'exit'/'next' aren't
                  // supported: the body reuses the ordinary statement dispatcher, which can't
                  // parse either, so each is a clear error rather than silently wrong unrolling.
+    exit_loop,   // 'exit [when <condition>];', the condition in 'value'
+    next_loop,   // 'next [when <condition>];', likewise
 };
 
 // VHDL's four predefined 'severity_level' literals (from 'std.standard', always visible), used by
@@ -312,6 +322,7 @@ enum class severity_level : std::uint8_t {
 struct if_branch {
     expr *condition = nullptr; // nullptr only for the trailing 'else'
     std::span<stmt *> body;
+    int line = 0;
 };
 
 // One 'when' alternative of a case statement. `values` is empty exactly
@@ -320,18 +331,20 @@ struct case_choice {
     std::span<expr *> values;
     bool is_others = false;
     std::span<stmt *> body;
+    int line = 0;
 };
 
 struct stmt {
     stmt_kind kind = stmt_kind::assign;
     int line = 0; // of the assignment target, for "undeclared" diagnostics
     int column = 0;
-    std::string_view target;  // assign: the target signal or variable name
-    bool is_variable = false; // assign: target was written with ':=', not '<='
-    expr *index = nullptr;    // assign: non-null for an array element target, 'target(index)'
-    std::string_view field;   // assign: non-empty for a record field target, 'target.field'
-    expr *value = nullptr;    // assign: the right-hand side; wait_until/assert_stmt: the condition;
-                              // return_stmt: the returned value
+    std::string_view target;     // assign: the target signal or variable name
+    bool is_variable = false;    // assign: target was written with ':=', not '<='
+    expr *index = nullptr;       // assign: non-null for an array element target, 'target(index)'
+    std::string_view field;      // assign: non-empty for a record field target, 'target.field'
+    expr *target_expr = nullptr; // assign: the whole target, when it is deeper than the above
+    expr *value = nullptr; // assign: the right-hand side; wait_until/assert_stmt: the condition;
+                           // return_stmt: the returned value
     std::span<if_branch> branches; // if_stmt: 'if', each 'elsif' and a trailing 'else'
     expr *selector = nullptr;      // case_stmt: the selector expression
     std::span<case_choice> cases;  // case_stmt: each 'when' alternative
@@ -340,6 +353,7 @@ struct stmt {
                                      // `assert_has_message` is false (VHDL's own default
                                      // message, "Assertion violation.", applies instead)
     bool assert_has_message = false;
+    expr *assert_report = nullptr; // the 'report' expression, when it isn't one plain literal
     severity_level assert_severity = severity_level::error; // VHDL's own default severity
     // for_loop only: same bound shape as for_generate_decl's own (a
     // literal or a package-constant name with an optional "+ N"/"- N"
@@ -375,8 +389,9 @@ struct concurrent_assign {
     std::string_view target;
     int line = 0;
     int column = 0;
-    expr *index = nullptr;  // non-null for an array element target, 'target(index)'
-    std::string_view field; // non-empty for a record field target, 'target.field'
+    expr *index = nullptr;       // non-null for an array element target, 'target(index)'
+    std::string_view field;      // non-empty for a record field target, 'target.field'
+    expr *target_expr = nullptr; // the whole target, when it is deeper than the above
     expr *value = nullptr;
 };
 
@@ -387,12 +402,15 @@ struct concurrent_assert {
     expr *condition = nullptr;
     std::string_view assert_message;
     bool assert_has_message = false;
+    expr *assert_report = nullptr;
     severity_level assert_severity = severity_level::error;
     int line = 0;
     int column = 0;
 };
 
 struct process_stmt {
+    int line = 0; // of 'process', for diagnostics
+    int column = 0;
     std::span<std::string_view> sensitivity;
     std::span<variable_decl> locals;
     std::span<stmt *> body;
@@ -455,30 +473,33 @@ struct component_decl {
     int column = 0;
 };
 
-// The concurrent statements a generate body may contain in this first slice: signal
-// assignments and instances only, no process/local declarations/nested block or generate
-// (each a recovering parse error). Architecture and block bodies have no such restriction.
-struct generate_body {
+struct for_generate_decl;
+struct if_generate_decl;
+struct block_decl;
+
+// A declarative part plus concurrent statements: a block's or generate's body, and (with more
+// declaration kinds) an architecture's.
+struct concurrent_region {
+    std::span<constant_decl> constants;
+    std::span<type_decl> types;
+    std::span<signal_decl> signals;
     std::span<concurrent_assign> assigns;
+    std::span<process_stmt> processes;
     std::span<instance_decl> instances;
+    std::span<concurrent_assert> asserts;
+    std::span<block_decl> blocks;
+    std::span<for_generate_decl> for_generates;
+    std::span<if_generate_decl> if_generates;
 };
 
 // A 'label : for <var> in <bound> to|downto <bound> generate ... end generate [<label>];'.
-// Lowering fully unrolls the loop once bounds are known, rather than emitting SV's 'generate
-// for': nothing stays symbolic, since bounds are always known at conversion time.
 struct for_generate_decl {
     std::string_view label;
     std::string_view var_name;
     bool ascending = false; // true for "to", false for "downto"
-    int first_bound = 0;
-    std::string_view first_bound_name;
-    int first_bound_line = 0;
-    int first_bound_column = 0;
-    int second_bound = 0;
-    std::string_view second_bound_name;
-    int second_bound_line = 0;
-    int second_bound_column = 0;
-    generate_body body;
+    expr *first_bound = nullptr;
+    expr *second_bound = nullptr;
+    concurrent_region body;
     int line = 0;
     int column = 0;
 };
@@ -487,12 +508,10 @@ struct for_generate_decl {
 // (`condition` null) arm of an if-generate statement.
 struct if_generate_branch {
     expr *condition = nullptr;
-    generate_body body;
+    concurrent_region body;
 };
 
 // A 'label : if <cond> generate ... [elsif ...] [else ...] end generate [<label>];'.
-// Lowering picks one branch at conversion time (first true condition, else 'else', else
-// none) -- a whole alternative circuit can't stay symbolic, unlike a generic-sized width.
 struct if_generate_decl {
     std::string_view label;
     std::span<if_generate_branch> branches;
@@ -502,36 +521,21 @@ struct if_generate_decl {
 
 // A plain (unguarded) block: 'label : block [is] <decls> begin <statements> end block
 // [<label>];'. Guarded blocks are unsupported. A plain block only scopes, so lowering
-// inlines it into its enclosing architecture/block; it may not nest another block/generate.
-struct block_decl {
+// inlines it into its enclosing region.
+struct block_decl : concurrent_region {
     std::string_view label;
-    std::span<type_decl> types;
-    std::span<signal_decl> signals;
-    std::span<concurrent_assign> assigns;
-    std::span<process_stmt> processes;
-    std::span<instance_decl> instances;
-    std::span<concurrent_assert> asserts;
     int line = 0;
     int column = 0;
 };
 
-struct architecture_decl {
+struct architecture_decl : concurrent_region {
     std::string_view name;
     int line = 0; // of the architecture name, for multi-arch diagnostics
     int column = 0;
     std::string_view entity_name; // resolved against entity_decl::name later
-    std::span<type_decl> types;
     std::span<component_decl> components;
-    std::span<signal_decl> signals;
     std::span<shared_variable_decl> shared_variables;
     std::span<function_decl> functions;
-    std::span<concurrent_assign> assigns;
-    std::span<process_stmt> processes;
-    std::span<instance_decl> instances;
-    std::span<block_decl> blocks;
-    std::span<for_generate_decl> for_generates;
-    std::span<if_generate_decl> if_generates;
-    std::span<concurrent_assert> asserts;
     std::span<use_ref> used_packages; // this architecture's own 'use' context clause
 };
 

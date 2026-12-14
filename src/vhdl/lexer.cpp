@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "vhdl/lexer.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <format>
 #include <unordered_map>
 #include <utility>
@@ -154,8 +156,8 @@ bool is_bit_string_prefix(std::string_view lower)
 } // namespace
 
 lexer::lexer(std::string_view text, std::string file_name,
-             hb::common::diagnostic_engine &diagnostics)
-    : text_(text), file_name_(std::move(file_name)), diagnostics_(diagnostics)
+             hb::common::diagnostic_engine &diagnostics, hb::common::comment_table *comments)
+    : text_(text), file_name_(std::move(file_name)), diagnostics_(diagnostics), comments_(comments)
 {
 }
 
@@ -187,7 +189,15 @@ void lexer::skip_trivia()
             continue;
         }
         if (c == '-' && peek(1) == '-') {
-            skip_line_comment();
+            int start_line = line_;
+            int start_column = column_;
+            std::size_t text_start = pos_ + 2;
+            synthesis_pragma pragma = skip_line_comment();
+            if (pragma == synthesis_pragma::off) {
+                skip_untranslated_region(start_line, start_column);
+            } else if (pragma == synthesis_pragma::none) {
+                record_comment(start_line, text_.substr(text_start, pos_ - text_start));
+            }
             continue;
         }
         if (c == '/' && peek(1) == '*') {
@@ -195,18 +205,83 @@ void lexer::skip_trivia()
             int start_column = column_;
             advance();
             advance();
+            std::size_t text_start = pos_;
             skip_block_comment(start_line, start_column);
+            std::string_view body = text_.substr(text_start, pos_ - text_start);
+            if (body.ends_with("*/")) {
+                body.remove_suffix(2);
+            }
+            // One entry per line, since the output only has line comments.
+            for (int line = start_line; !body.empty(); ++line) {
+                std::size_t end = std::min(body.find('\n'), body.size());
+                record_comment(line, body.substr(0, end));
+                body.remove_prefix(std::min(end + 1, body.size()));
+            }
             continue;
         }
         break;
     }
 }
 
-void lexer::skip_line_comment()
+void lexer::record_comment(int line, std::string_view text)
 {
+    if (!comments_) {
+        return;
+    }
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r')) {
+        text.remove_suffix(1);
+    }
+    auto &lines = comments_->code.contains(line) ? comments_->trailing : comments_->own;
+    lines[line] = text;
+}
+
+// Skips to the end of the line, reporting whether the comment was a synthesis pragma.
+lexer::synthesis_pragma lexer::skip_line_comment()
+{
+    std::size_t start = pos_ + 2;
     while (pos_ < text_.size() && peek() != '\n') {
         advance();
     }
+    std::string words;
+    for (char c : text_.substr(std::min(start, pos_), pos_ - std::min(start, pos_))) {
+        if (c != ' ' && c != '\t' && c != '\r') {
+            words += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        } else if (!words.empty() && words.back() != ' ') {
+            words += ' ';
+        }
+    }
+    for (std::string_view tool : {"pragma ", "synthesis ", "synopsys "}) {
+        if (words.starts_with(std::string(tool) + "translate_off") ||
+            words.starts_with(std::string(tool) + "synthesis_off")) {
+            return synthesis_pragma::off;
+        }
+        if (words.starts_with(std::string(tool) + "translate_on") ||
+            words.starts_with(std::string(tool) + "synthesis_on")) {
+            return synthesis_pragma::on;
+        }
+    }
+    if (words.starts_with("rtl_synthesis off")) {
+        return synthesis_pragma::off;
+    }
+    return words.starts_with("rtl_synthesis on") ? synthesis_pragma::on : synthesis_pragma::none;
+}
+
+// Synthesis tools never see what 'translate_off' encloses, so converting it would add behaviour.
+void lexer::skip_untranslated_region(int start_line, int start_column)
+{
+    diagnostics_.report(hb::common::severity::note, {file_name_, start_line, start_column},
+                        "skipping the simulation-only region that starts here", "TRANSLATEOFF");
+    while (pos_ < text_.size()) {
+        if (peek() == '-' && peek(1) == '-') {
+            if (skip_line_comment() == synthesis_pragma::on) {
+                return;
+            }
+        } else {
+            advance();
+        }
+    }
+    diagnostics_.report(hb::common::severity::error, {file_name_, start_line, start_column},
+                        "this 'translate_off' region has no matching 'translate_on'");
 }
 
 void lexer::skip_block_comment(int start_line, int start_column)
@@ -269,6 +344,9 @@ token lexer::error_at(std::size_t start, int start_line, int start_column, std::
 token lexer::next()
 {
     skip_trivia();
+    if (comments_ && pos_ < text_.size()) {
+        comments_->code.insert(line_);
+    }
     std::size_t start = pos_;
     int start_line = line_;
     int start_column = column_;

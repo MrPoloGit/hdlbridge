@@ -105,7 +105,7 @@ const std::vector<catalog_entry> &conv_catalog()
         {"array-port",
          {"flatten", "split", "error"},
          "flatten",
-         "only '--to sv' is implemented so far (docs/CHECKLIST.md M5 is Verilog output), so this "
+         "only '--to sv' is implemented so far (docs/CHECKLIST.md M6 is Verilog output), so this "
          "V-output-only option is never actually consulted yet"},
         // General
         {"keyword-name", {"escape", "suffix"}, "escape", ""},
@@ -129,17 +129,18 @@ const std::vector<catalog_entry> &conv_catalog()
          "by target",
          "no vendor primitive is recognized at all yet, so none is ever blackboxed or rejected"},
         {"unsupported", {"error", "blackbox"}, "error", ""},
+        {"clocked-process", {"keep", "split"}, "keep", ""}, // special-cased
     };
     return table;
 }
 
 // 'V and SV input' rows: the reason is always the same (no Verilog/SystemVerilog front end yet,
-// docs/CHECKLIST.md M6/M7). `readmem` is the exception: plan.md says it also applies to VHDL memory
+// docs/CHECKLIST.md M5/M7). `readmem` is the exception: plan.md says it also applies to VHDL memory
 // init, so it is a real option.
 const std::vector<catalog_entry> &vsv_input_catalog()
 {
     static const std::string_view no_front_end =
-        "no Verilog/SystemVerilog front end exists yet (docs/CHECKLIST.md M6/M7)";
+        "no Verilog/SystemVerilog front end exists yet (docs/CHECKLIST.md M5/M7)";
     static const std::vector<catalog_entry> table = {
         {"vector-type", {"infer", "slv"}, "infer", no_front_end},
         {"wildcard-case", {"matching", "if"}, "matching", no_front_end},
@@ -194,7 +195,7 @@ const std::vector<catalog_entry> &style_catalog()
         {"keyword-case",
          {"lower", "upper"},
          "lower",
-         "no VHDL emitter exists yet (docs/CHECKLIST.md M6/M8), so this VHDL-output-only key is "
+         "no VHDL emitter exists yet (docs/CHECKLIST.md M5/M8), so this VHDL-output-only key is "
          "never actually consulted yet"},
         {"blank-lines",
          {"keep", "collapse"},
@@ -202,12 +203,7 @@ const std::vector<catalog_entry> &style_catalog()
          "every output file is synthesized fresh from the IR with the emitter's own fixed "
          "layout, not reprinted from the source, so there is no original blank-line structure "
          "to keep"},
-        {"comments",
-         {"keep", "strip"},
-         "strip",
-         "comments aren't carried from the lexer into the AST at all yet, so none can reach the "
-         "output -- a real, known gap (docs/PLAN.md section 4's \"comments are kept\" promise), "
-         "not a deliberate choice"},
+        {"comments", {"keep", "strip"}, "keep", ""}, // special-cased
         {"header", {"on", "off"}, "on", ""},
         {"layout",
          {"per-source", "per-unit"},
@@ -303,6 +299,10 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
             }
             continue;
         }
+        if (kv.key == "clocked-process") {
+            out.split_clocked = kv.value == "split";
+            continue;
+        }
         if (kv.value != entry->accepted) {
             errors.push_back(std::format("--opt {}={}: not implemented yet{}{}", kv.key, kv.value,
                                          entry->why.empty() ? "" : ": ", entry->why));
@@ -382,6 +382,10 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         }
         const catalog_entry *entry = nullptr;
         if (!validate(style_candidates, "--style", kv.key, kv.value, errors, &entry)) {
+            continue;
+        }
+        if (kv.key == "comments") {
+            out.strip_comments = kv.value == "strip";
             continue;
         }
         if (kv.value != entry->accepted) {

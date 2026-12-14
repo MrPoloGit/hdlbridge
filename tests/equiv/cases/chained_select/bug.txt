@@ -1,0 +1,2 @@
+assign mbit = mem[0][6];
+assign mbit = mem[1][6];

@@ -3,12 +3,15 @@
 // generic-dependent width symbolically. SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string_view>
 
 namespace hb::ir
 {
+
+struct expr; // defined below; several declarations only hold pointers to it
 
 struct type {
     int width = 1; // 1 = scalar logic; >1 = logic [width-1:0]
@@ -36,6 +39,19 @@ struct type {
     // its plain 8-bit unsigned encoding. Mutually exclusive with
     // `is_string` above.
     bool is_char = false;
+    // An array's declared index range, kept so SV indexes it as VHDL does. The expressions
+    // are set when a bound depends on a generic.
+    int array_left = 0;
+    int array_right = 0;
+    const expr *array_left_expr = nullptr;
+    const expr *array_right_expr = nullptr;
+    // As declared: the numbers can't say, when a generic leaves only one element.
+    bool array_descending = false;
+    int low = 0;                         // a vector's declared low bound
+    bool is_vector = false;              // declared with a range, even one bit wide
+    const expr *width_hi_expr = nullptr; // set, with width_lo_expr, for bounds that are
+    const expr *width_lo_expr = nullptr; // general expressions of generics
+    bool is_numeric = false;             // declared 'unsigned' or 'signed'
 };
 
 // One 'type <name> is (<literal>, ...);' declaration, carried so the emitter can render its SV
@@ -52,10 +68,15 @@ struct enum_type {
 // folded decimal text; a generic with no default is rejected during lowering.
 struct generic {
     std::string_view name;
-    std::string_view default_value;
+    std::string_view default_value; // empty: none, so every instantiation must supply one
+    expr *default_expr = nullptr;   // set when the default names an earlier generic
     // True for a VHDL 'boolean' generic (default_value then "0"/"1"):
     // emitted as 'parameter bit', not the usual 'parameter int'.
     bool is_boolean = false;
+    bool is_string = false; // a VHDL 'string' generic: 'parameter string'
+    bool is_typed = false;  // a bit or vector generic: its type is 'kind'
+    type kind;
+    int line = 0; // in the source, to place its comments
 };
 
 // One field of a record type, in declaration order (also SV packed
@@ -71,6 +92,9 @@ struct record_field {
 struct record_type {
     std::string_view name;
     std::span<record_field> fields;
+    // How many localparams and functions were declared first: its widths may use them.
+    std::size_t after_localparams = 0;
+    std::size_t after_functions = 0;
 };
 
 enum class port_dir : std::uint8_t {
@@ -83,6 +107,7 @@ struct port {
     std::string_view name;
     port_dir dir = port_dir::input;
     type kind;
+    int line = 0; // in the source, to place its comments
 };
 
 struct expr; // signal's own init_values holds pointers to it; see expr's full definition below
@@ -94,6 +119,7 @@ struct signal {
     // literal per element, emitted as an SV unpacked-array initializer. A scalar's own
     // initial value is a separate, pre-existing gap, not carried here.
     std::span<expr *> init_values;
+    int line = 0; // in the source, to place its comments
 };
 
 // Operators, named independently of any front end's token spellings.
@@ -122,6 +148,7 @@ enum class binary_op : std::uint8_t {
     logical_nand,
     logical_nor,
     logical_xnor,
+    pow, // '**', kept only where a generic-dependent value must stay symbolic
 };
 
 enum class unary_op : std::uint8_t {
@@ -142,6 +169,7 @@ enum class expr_kind : std::uint8_t {
     signed_cast, // VHDL signed(a): reinterpret a's bits as two's-complement for arithmetic,
                  // emitted as SV's $signed(a) (unlike unsigned(..), which is a no-op passthrough:
                  // a plain, undeclared-signed SV value already behaves as unsigned)
+    size_cast,   // text'(a): a's value at the width 'text', as SV's size cast
     replicate,   // {count{a}}: a's value repeated count times, e.g. for sign/zero extension
     slice,       // a[hi:lo] (a[hi] when hi == lo)
     cond,        // a ? b : c; see lower.cpp's lower_mod for why this exists
@@ -153,6 +181,8 @@ enum class expr_kind : std::uint8_t {
                  // one of this enum's other, more specific kinds instead.
     record_construct, // a record-typed package constant's own value (docs/CHECKLIST.md M4's
                       // "NEORV32 whole core"); field_names[i] names args[i]'s own field.
+    pattern,          // SV's "'{..}": positional if `keys` is empty, else 'key: value' with a null
+                      // key meaning 'default
 };
 
 struct expr {
@@ -168,8 +198,11 @@ struct expr {
     int replicate_count = 0;                 // replicate: how many copies
     int slice_hi = 0;                        // slice: high bit index
     int slice_lo = 0;                        // slice: low bit index
+    expr *slice_hi_expr = nullptr;           // slice: set, with slice_lo_expr, when a bound
+    expr *slice_lo_expr = nullptr;           // depends on a generic; emitted instead of the above
     std::span<expr *> args;                  // call: argument list; record_construct: value list
     std::span<std::string_view> field_names; // record_construct only, parallel to 'args'
+    std::span<expr *> keys;                  // pattern only, parallel to 'args'
 };
 
 struct stmt; // if_branch/case_choice hold pointers to stmt, so a full definition isn't needed yet
@@ -179,6 +212,9 @@ enum class stmt_kind : std::uint8_t {
     if_stmt,
     case_stmt,
     assert_stmt, // see severity_level and stmt's own assert_* fields
+    for_loop,    // a real SV 'for', used only where the body leaves it early
+    loop_break,
+    loop_continue,
     return_stmt, // a function body's own 'return <expr>;' (docs/CHECKLIST.md M4's
                  // "subprograms"); 'value' holds the returned expression, emitted as SV's own
                  // 'return' statement unchanged.
@@ -197,6 +233,7 @@ enum class severity_level : std::uint8_t {
 struct if_branch {
     expr *condition = nullptr; // nullptr only for the trailing 'else'
     std::span<stmt *> body;
+    int line = 0; // in the source, to place its comments
 };
 
 // One alternative of a case statement. `values` is empty exactly when
@@ -205,6 +242,7 @@ struct case_choice {
     std::span<expr *> values;
     bool is_others = false;
     std::span<stmt *> body;
+    int line = 0; // in the source, to place its comments
 };
 
 struct stmt {
@@ -216,6 +254,7 @@ struct stmt {
     bool is_variable = false;
     expr *index = nullptr;         // assign: non-null for an array element target, 'target(index)'
     std::string_view field;        // assign: non-empty for a record field target, 'target.field'
+    expr *target_expr = nullptr;   // assign: replaces the three above for a deeper target
     expr *value = nullptr;         // assign: the right-hand side; return_stmt: the returned value
     std::span<if_branch> branches; // if_stmt
     expr *selector = nullptr;      // case_stmt: the selector expression
@@ -223,7 +262,17 @@ struct stmt {
     // assert_stmt only: 'value' above holds the condition.
     std::string_view assert_message; // already resolved to its final text (the source's own
                                      // 'report' string, or VHDL's default "Assertion violation.")
+    std::span<expr *> assert_args;   // set: 'assert_message' is a format string for these
     severity_level assert_severity = severity_level::error;
+    // for_loop only: 'loop_var' runs from 'loop_first' to 'loop_last' over 'body'.
+    std::string_view loop_var;
+    bool loop_ascending = true;
+    int loop_first = 0;
+    int loop_last = 0;
+    expr *loop_first_expr = nullptr; // set instead of the numbers when a generic decides
+    expr *loop_last_expr = nullptr;
+    std::span<stmt *> body;
+    int line = 0; // in the source, to place its comments
 };
 
 struct concurrent_assign {
@@ -231,6 +280,8 @@ struct concurrent_assign {
     expr *index = nullptr;  // non-null for an array element target, 'target(index)'
     std::string_view field; // non-empty for a record field target, 'target.field'
     expr *value = nullptr;
+    expr *target_expr = nullptr; // replaces target/index/field for a deeper target
+    int line = 0;                // in the source, to place its comments
 };
 
 enum class clock_edge : std::uint8_t {
@@ -240,14 +291,26 @@ enum class clock_edge : std::uint8_t {
 
 enum class process_kind : std::uint8_t {
     comb,
+    latch, // unclocked, but some path leaves a signal as it was
     ff,
+};
+
+// A signal that acts on a clocked process without waiting for the clock: 'pos' is active high.
+struct async_control {
+    std::string_view signal;
+    clock_edge edge = clock_edge::pos;
 };
 
 struct process {
     process_kind kind = process_kind::comb;
     std::string_view clock;            // ff only
     clock_edge edge = clock_edge::pos; // ff only
+    std::span<async_control> resets;   // ff only; the body's leading branches test these
+    // Variables that must be declared inside the block: their names are taken outside it.
+    std::span<signal> locals;
     std::span<stmt *> body;
+    int line = 0;       // in the source, to place its comments
+    int clock_line = 0; // ff only: of the clock test, when no statement is left for it
 };
 
 // One item of an instance's generic or port map: the submodule's own name and the lowered actual
@@ -266,6 +329,7 @@ struct instance {
     std::string_view module_name;
     std::span<connection> generics;
     std::span<connection> ports;
+    int line = 0; // in the source, to place its comments
 };
 
 // One parameter of a user-declared function (docs/CHECKLIST.md M4's
@@ -287,17 +351,68 @@ struct function {
     std::span<stmt *> body;
 };
 
-struct module {
+// An architecture-local 'constant', emitted as an SV 'localparam'. `function_index` is how many
+// of the module's functions precede it, so declarations keep their dependency order.
+struct localparam {
     std::string_view name;
-    std::span<generic> generics;
-    std::span<port> ports;
-    std::span<signal> signals;
+    type kind;
+    expr *value = nullptr;
+    std::size_t function_index = 0;
+    int line = 0; // in the source, to place its comments
+};
+
+// A VHDL package's enumeration and record types, emitted as one SV package so that every module
+// using them, and the ports connecting those modules, mean the same type.
+struct type_package {
+    std::string_view name;
     std::span<enum_type> enum_types;
     std::span<record_type> record_types;
-    std::span<function> functions;
+};
+
+struct generate;
+
+// The declarations and concurrent statements of a module, or of one generate block.
+struct region {
+    std::span<signal> signals;
+    std::span<localparam> localparams;
     std::span<concurrent_assign> assigns;
     std::span<process> processes;
     std::span<instance> instances;
+    std::span<generate *> generates;
+    // Conditions on widths only elaboration knows; the conversion is wrong if one is false.
+    std::span<expr *> width_checks;
+};
+
+// One arm of a generate: a null 'condition' is the 'else' (or the whole, unconditional block).
+struct generate_arm {
+    expr *condition = nullptr;
+    region body;
+};
+
+struct generate {
+    std::string_view label;
+    std::span<generate_arm> arms;
+    // Non-empty for a 'for' generate: 'arms' is then its one body, repeated per 'genvar' value.
+    std::string_view genvar;
+    expr *first = nullptr;
+    expr *last = nullptr;
+    bool ascending = true;
+    int line = 0; // in the source, to place its comments
+};
+
+struct module : region {
+    std::string_view name;
+    std::span<std::string_view> imports; // type packages to 'import <name>::*'
+    std::span<generic> generics;
+    std::span<port> ports;
+    std::span<enum_type> enum_types;
+    std::span<record_type> record_types;
+    std::span<function> functions;
+    // Conditions that held for the generic values this module was converted with. Its structure
+    // (unrolled loops) is wrong otherwise, so elaboration must fail if one is false.
+    std::span<expr *> elaboration_checks;
+    int architecture_line = 0;
+    int line = 0; // in the source, to place its comments
 };
 
 } // namespace hb::ir

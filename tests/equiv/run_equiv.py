@@ -28,26 +28,26 @@ import sys
 import tempfile
 from pathlib import Path
 
-#Each step below is a no-op unless its case needs it: gold 'flatten' (+ 'prep') for submodule instances (GHDL keeps the cells, read_slang flattens),
-#'memory_collect; memory_map' on both sides for constant-initialized arrays (GHDL names the ROM '$mem_v2', read_slang keeps '\\rom'),
-#and '-frelaxed' on gold's ghdl for shared variables of a non-protected type, which --std=08 rejects (a GHDL strictness, not a bug here).
+#Each step is a no-op unless its case needs it: 'flatten' for submodules, 'memory_map' for arrays (the two sides name ROMs differently),
+#'-frelaxed' for a non-protected shared variable, which --std=08 rejects (GHDL strictness, not a bug here),
+#and '--latches' so that GHDL builds the latches a case is about instead of refusing them.
 EQY_TEMPLATE = """\
 [gold]
 plugin -i ghdl
-ghdl --std=08 -frelaxed gold.vhd -e {top}
+ghdl --std=08 -frelaxed --latches gold.vhd -e {top}
 prep -top {top}
 flatten
 prep -top {top}
 memory_collect
 memory_map
-
+{hide}
 [gate]
 plugin -i slang
 read_slang {gate_files} --top {top}
 prep -top {top}
 memory_collect
 memory_map
-
+{hide}
 [strategy sby]
 use sby
 depth {depth}
@@ -66,10 +66,15 @@ def require_tools() -> None:
         sys.exit(1)
 
 
+#A case with a `ports_only` file hides every internal net name, so EQY matches ports alone: for pure pass-through hierarchies,
+#where the two sides pick different aliases of one net as cut points and EQY then treats them as independent.
+HIDE_INTERNAL = "rename -hide w:* x:* %d\n"
+
+
 def run_eqy(workdir: Path, run_name: str, top: str, gate_files: str,
-           depth: int = 5) -> tuple[bool, str]:
+           depth: int = 5, hide: str = "") -> tuple[bool, str]:
     (workdir / "equiv.eqy").write_text(
-        EQY_TEMPLATE.format(top=top, depth=depth, gate_files=gate_files))
+        EQY_TEMPLATE.format(top=top, depth=depth, gate_files=gate_files, hide=hide))
     result = subprocess.run(
         ["eqy", "-f", "-d", run_name, "equiv.eqy"],
         cwd=workdir,
@@ -80,9 +85,12 @@ def run_eqy(workdir: Path, run_name: str, top: str, gate_files: str,
     return result.returncode == 0, result.stdout + result.stderr
 
 
+EXTRA_ARGS: list[str] = []  # set by --opt: the same cases, converted another way
+
+
 def convert(binary: Path, vhds: list[Path], outdir: Path) -> list[Path]:
     result = subprocess.run(
-        [str(binary), "--to", "sv", *(str(v) for v in vhds), "-o", str(outdir)],
+        [str(binary), "--to", "sv", *EXTRA_ARGS, *(str(v) for v in vhds), "-o", str(outdir)],
         capture_output=True,
         text=True,
         check=False,
@@ -122,8 +130,9 @@ def run_case(binary: Path, case_dir: Path) -> list[str]:
         svs = convert(binary, design_files, tmp)  # already written directly into `tmp`
         shutil.copy(case_dir / "gold.vhd", tmp / "gold.vhd")
         gate_files = " ".join(sv.name for sv in svs)
+        hide = HIDE_INTERNAL if (case_dir / "ports_only").exists() else ""
 
-        ok, log = run_eqy(tmp, "run_good", top, gate_files)
+        ok, log = run_eqy(tmp, "run_good", top, gate_files, hide=hide)
         if not ok:
             errors.append(f"{top}: equivalence check failed:\n{log}")
             return errors
@@ -140,7 +149,7 @@ def run_case(binary: Path, case_dir: Path) -> list[str]:
             return errors
         target.write_text(mutated_sv)
 
-        bug_ok, bug_log = run_eqy(tmp, "run_bug", top, gate_files)
+        bug_ok, bug_log = run_eqy(tmp, "run_bug", top, gate_files, hide=hide)
         if bug_ok:
             errors.append(
                 f"{top}: planted-bug check did NOT catch the planted bug "
@@ -153,7 +162,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="path to the hdlbridge binary")
     parser.add_argument("--cases-dir", type=Path, default=Path(__file__).parent / "cases")
+    parser.add_argument("--opt", action="append", default=[], help="passed to hdlbridge")
     args = parser.parse_args()
+    for option in args.opt:
+        EXTRA_ARGS.extend(["--opt", option])
 
     require_tools()
 

@@ -1,0 +1,2 @@
+assign split[7:4] = d[3:0];
+assign split[7:4] = d[7:4];

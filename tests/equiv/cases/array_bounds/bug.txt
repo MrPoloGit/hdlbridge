@@ -1,0 +1,2 @@
+assign lowest = many[0];
+assign lowest = many[1];

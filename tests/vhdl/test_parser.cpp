@@ -136,10 +136,9 @@ HB_TEST(parser_reports_unsupported_statement_and_recovers)
     diagnostic_engine diagnostics;
     std::string vhdl_src =
         read_vhdl_snippet("parser/parser_reports_unsupported_statement_and_recovers.vhd");
-    // 'null' has no internal begin/end, so recover_to_semicolon() can
-    // cleanly skip just that one statement and parsing resumes after it.
+    // A sequential 'with' ends at one ';', so recovery resumes right after it.
     design_file file = parse(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors()); // the unsupported 'null' is an error
+    HB_EXPECT(diagnostics.has_errors()); // the unsupported 'with' is an error
     HB_EXPECT(file.architectures[0]->assigns.size() == 2);
     HB_EXPECT(file.architectures[0]->assigns[0].target == "y");
     HB_EXPECT(file.architectures[0]->assigns[1].target == "z");
@@ -185,7 +184,7 @@ HB_TEST(parser_reports_unsupported_architecture_declaration_and_recovers)
     std::string vhdl_src = read_vhdl_snippet(
         "parser/parser_reports_unsupported_architecture_declaration_and_recovers.vhd");
     design_file file = parse(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors()); // the unsupported 'constant' is an error
+    HB_EXPECT(diagnostics.has_errors()); // the unsupported 'alias' is an error
     HB_EXPECT(file.architectures.size() == 1);
     HB_EXPECT(file.architectures[0]->signals.size() == 1); // recovery kept parsing
     HB_EXPECT(file.architectures[0]->signals[0].name == "s");
@@ -520,17 +519,18 @@ HB_TEST(parser_parses_a_named_constant_range_bound_with_offset)
     HB_EXPECT(type.second_bound == 0);
 }
 
-HB_TEST(parser_falls_back_to_raw_text_for_a_non_simple_range_bound)
+HB_TEST(parser_keeps_a_non_simple_range_bound_as_an_expression)
 {
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
-        read_vhdl_snippet("parser/parser_falls_back_to_raw_text_for_a_non_simple_range_bound.vhd");
+        read_vhdl_snippet("parser/parser_keeps_a_non_simple_range_bound_as_an_expression.vhd");
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const auto &type = file.entities[0]->ports[0].type;
-    HB_EXPECT(!type.has_constant_range);
-    HB_EXPECT(!type.constraint_text.empty());
+    HB_EXPECT(type.has_constant_range);
+    HB_EXPECT(type.first_bound_name.empty());
+    HB_EXPECT(type.first_expr->kind == expr_kind::binary);
 }
 
 HB_TEST(parser_parses_an_enumeration_type_declaration)
@@ -601,8 +601,8 @@ HB_TEST(parser_parses_an_array_type_declaration)
     HB_EXPECT(t.name == "ram_t");
     HB_EXPECT(t.is_array);
     HB_EXPECT(t.ascending);
-    HB_EXPECT(t.first_bound == 0);
-    HB_EXPECT(t.second_bound == 15);
+    HB_EXPECT(t.first_bound->text == "0");
+    HB_EXPECT(t.second_bound->text == "15");
     HB_EXPECT(t.element_type.name == "std_logic_vector");
     HB_EXPECT(file.architectures[0]->signals[0].type.name == "ram_t");
 }
@@ -669,9 +669,9 @@ HB_TEST(parser_parses_a_downto_array_range_with_a_named_bound)
     HB_EXPECT(!diagnostics.has_errors());
     const auto &t = file.architectures[0]->types[0];
     HB_EXPECT(!t.ascending);
-    HB_EXPECT(t.first_bound_name == "DEPTH");
-    HB_EXPECT(t.first_bound == -1);
-    HB_EXPECT(t.second_bound == 0);
+    HB_EXPECT(t.first_bound->kind == expr_kind::binary);
+    HB_EXPECT(t.first_bound->a->text == "DEPTH");
+    HB_EXPECT(t.second_bound->text == "0");
 }
 
 HB_TEST(parser_parses_an_indexed_assignment_target_in_a_process)
@@ -997,15 +997,14 @@ HB_TEST(parser_rejects_a_guarded_block_but_recovers)
     HB_EXPECT(file.architectures[0]->assigns.size() == 1); // recovery reached 'z <= s;' too
 }
 
-HB_TEST(parser_rejects_a_nested_block_but_recovers)
+HB_TEST(parser_parses_a_nested_block)
 {
     arena a;
     diagnostic_engine diagnostics;
-    std::string vhdl_src =
-        read_vhdl_snippet("parser/parser_rejects_a_nested_block_but_recovers.vhd");
+    std::string vhdl_src = read_vhdl_snippet("parser/parser_parses_a_nested_block.vhd");
     design_file file = parse(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(file.architectures[0]->blocks.size() == 1);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(file.architectures[0]->blocks[0].blocks.size() == 1);
 }
 
 HB_TEST(parser_parses_a_for_generate_statement)
@@ -1020,8 +1019,8 @@ HB_TEST(parser_parses_a_for_generate_statement)
     HB_EXPECT(gen.label == "gen1");
     HB_EXPECT(gen.var_name == "i");
     HB_EXPECT(gen.ascending);
-    HB_EXPECT(gen.first_bound == 0);
-    HB_EXPECT(gen.second_bound == 3);
+    HB_EXPECT(gen.first_bound->text == "0");
+    HB_EXPECT(gen.second_bound->text == "3");
     HB_EXPECT(gen.body.instances.size() == 1);
 }
 
@@ -1035,21 +1034,21 @@ HB_TEST(parser_parses_a_downto_for_generate_with_a_named_bound)
     HB_EXPECT(!diagnostics.has_errors());
     const auto &gen = file.architectures[0]->for_generates[0];
     HB_EXPECT(!gen.ascending);
-    HB_EXPECT(gen.first_bound_name == "DEPTH");
-    HB_EXPECT(gen.first_bound == -1);
-    HB_EXPECT(gen.second_bound == 0);
+    HB_EXPECT(gen.first_bound->kind == expr_kind::binary);
+    HB_EXPECT(gen.first_bound->a->text == "DEPTH");
+    HB_EXPECT(gen.second_bound->text == "0");
     HB_EXPECT(gen.body.assigns.size() == 1);
 }
 
-HB_TEST(parser_rejects_a_process_inside_a_for_generate_but_recovers)
+HB_TEST(parser_parses_a_process_inside_a_for_generate)
 {
     arena a;
     diagnostic_engine diagnostics;
     std::string vhdl_src =
-        read_vhdl_snippet("parser/parser_rejects_a_process_inside_a_for_generate_but_recovers.vhd");
+        read_vhdl_snippet("parser/parser_parses_a_process_inside_a_for_generate.vhd");
     design_file file = parse(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(file.architectures[0]->for_generates.size() == 1);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(file.architectures[0]->for_generates[0].body.processes.size() == 1);
 }
 
 HB_TEST(parser_parses_an_if_elsif_else_generate_statement)
@@ -1148,15 +1147,15 @@ HB_TEST(parser_parses_a_concurrent_assert_statement)
     HB_EXPECT(assertion.assert_severity == severity_level::failure);
 }
 
-HB_TEST(parser_rejects_an_assert_statement_inside_a_for_generate_body_but_recovers)
+HB_TEST(parser_parses_an_assert_inside_a_for_generate)
 {
     arena a;
     diagnostic_engine diagnostics;
-    std::string vhdl_src = read_vhdl_snippet(
-        "parser/parser_rejects_an_assert_statement_inside_a_for_generate_body_but_recovers.vhd");
+    std::string vhdl_src =
+        read_vhdl_snippet("parser/parser_parses_an_assert_inside_a_for_generate.vhd");
     design_file file = parse(vhdl_src, a, diagnostics);
-    HB_EXPECT(diagnostics.has_errors());
-    HB_EXPECT(file.architectures[0]->for_generates.size() == 1);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(file.architectures[0]->for_generates[0].body.asserts.size() == 1);
 }
 
 HB_TEST(parser_parses_a_function_declaration_with_params_and_a_local_variable)
@@ -1215,4 +1214,16 @@ HB_TEST(parser_rejects_a_procedure_declaration)
     std::string vhdl_src = read_vhdl_snippet("parser/parser_rejects_a_procedure_declaration.vhd");
     parse(vhdl_src, a, diagnostics);
     HB_EXPECT(diagnostics.has_errors());
+}
+
+HB_TEST(parser_accepts_part_names_in_a_sensitivity_list)
+{
+    arena a;
+    diagnostic_engine diagnostics;
+    std::string vhdl_src =
+        read_vhdl_snippet("parser/parser_accepts_part_names_in_a_sensitivity_list.vhd");
+    design_file file = parse(vhdl_src, a, diagnostics);
+    HB_EXPECT(!diagnostics.has_errors());
+    HB_EXPECT(file.architectures[0]->processes[0].sensitivity.size() == 4);
+    HB_EXPECT(file.architectures[0]->processes[0].sensitivity[1] == "irq");
 }
