@@ -23,8 +23,7 @@ struct catalog_entry {
 };
 
 // VHDL input and General sections of docs/PLAN.md section 5's option table. The "V and SV input"
-// section is a separate list below: no V or SV front end exists yet, so those rows explain that
-// instead.
+// section is a separate list below.
 const std::vector<catalog_entry> &conv_catalog()
 {
     static const std::vector<catalog_entry> table = {
@@ -134,42 +133,67 @@ const std::vector<catalog_entry> &conv_catalog()
     return table;
 }
 
-// 'V and SV input' rows: the reason is always the same (no Verilog/SystemVerilog front end yet,
-// docs/CHECKLIST.md M5/M7). `readmem` is the exception: plan.md says it also applies to VHDL memory
-// init, so it is a real option.
+// 'V and SV input' rows. Values other than the first are only acted on for Verilog input; a
+// row's `why` says what is missing for the values resolve_verilog() doesn't know.
 const std::vector<catalog_entry> &vsv_input_catalog()
 {
-    static const std::string_view no_front_end =
-        "no Verilog/SystemVerilog front end exists yet (docs/CHECKLIST.md M5/M7)";
     static const std::vector<catalog_entry> table = {
-        {"vector-type", {"infer", "slv"}, "infer", no_front_end},
-        {"wildcard-case", {"matching", "if"}, "matching", no_front_end},
-        {"implicit-net", {"declare", "error"}, "declare", no_front_end},
-        {"hier-ref", {"error", "external"}, "error", no_front_end},
-        {"initial", {"values", "drop", "error"}, "values", no_front_end},
-        {"task", {"procedure", "inline", "error"}, "procedure", no_front_end},
-        {"sys-task", {"drop", "report", "error"}, "drop", no_front_end},
-        {"memory", {"infer", "plain", "error"}, "infer", no_front_end},
-        {"unsized", {"verilog", "error"}, "verilog", no_front_end},
-        {"inout", {"preserve", "split", "error"}, "preserve", no_front_end},
-        {"latch", {"keep", "error"}, "keep", no_front_end},
-        {"plusargs", {"error", "generic"}, "error", no_front_end},
-        {"random", {"error", "uniform"}, "error", no_front_end},
+        {"vector-type", {"infer", "slv"}, "infer", "internal signals are always inferred"},
+        {"wildcard-case", {"matching", "if"}, "matching", ""},
+        {"implicit-net", {"declare", "error"}, "declare", ""},
+        {"hier-ref", {"error", "external"}, "error", "hierarchical names aren't parsed yet"},
+        {"initial", {"values", "drop", "error"}, "values", ""},
+        {"task", {"procedure", "inline", "error"}, "procedure", ""},
+        {"sys-task", {"drop", "report", "error"}, "drop", "no 'report' is made from a task yet"},
+        {"memory", {"infer", "plain", "error"}, "infer", "memories are always plain arrays"},
+        {"unsized", {"verilog", "error"}, "verilog", "unsized numbers are sized as Verilog does"},
+        {"inout", {"preserve", "split", "error"}, "preserve", "ports aren't split yet"},
+        {"latch", {"keep", "error"}, "keep", ""},
+        {"plusargs", {"error", "generic"}, "error", "plusargs aren't turned into generics yet"},
+        {"random", {"error", "uniform"}, "error", "'$random' isn't converted yet"},
     };
     return table;
 }
 
-// `readmem`'s plan.md default is "function"; the memory-init lowering (docs/CHECKLIST.md M4) always
-// emits literal values as an inline SV unpacked-array initializer instead. A real, documented
-// deviation, not a gap.
+// The 'V and SV input' values the Verilog front end can act on; false for any other.
+bool resolve_verilog(std::string_view key, std::string_view value, hb::verilog::lower_options &out)
+{
+    using hb::verilog::initial_style;
+    using hb::verilog::task_style;
+    if (key == "task") {
+        out.tasks = value == "inline"  ? task_style::INLINE
+                    : value == "error" ? task_style::ERROR
+                                       : task_style::PROCEDURE;
+    } else if (key == "initial") {
+        out.initial = value == "drop"    ? initial_style::DROP
+                      : value == "error" ? initial_style::ERROR
+                                         : initial_style::VALUES;
+    } else if (key == "wildcard-case") {
+        out.matching_case = value == "matching";
+    } else if (key == "implicit-net") {
+        out.declare_implicit = value == "declare";
+    } else if (key == "latch") {
+        out.error_on_latch = value == "error";
+    } else if (key == "sys-task" && value != "report") {
+        out.error_on_system_task = value == "error";
+    } else if (key == "inout" && value != "split") {
+        out.error_on_inout = value == "error";
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// `readmem`'s plan.md default is "function"; memory initialization is always written out as
+// literal values instead. A real, documented deviation, not a gap.
 const catalog_entry &readmem_entry()
 {
     static const catalog_entry entry = {
         "readmem",
         {"function", "inline", "error"},
         "inline",
-        "this project's memory-init lowering always emits the literal values directly (an SV "
-        "unpacked-array initializer), never wrapped behind a function",
+        "memory contents are written into the output as literal initial values, never loaded by "
+        "a function when the output is simulated or synthesized",
     };
     return entry;
 }
@@ -192,11 +216,7 @@ const std::vector<catalog_entry> &style_catalog()
          {"on", "off"},
          "off",
          "no column-alignment logic exists yet: every line is emitted independently"},
-        {"keyword-case",
-         {"lower", "upper"},
-         "lower",
-         "no VHDL emitter exists yet (docs/CHECKLIST.md M5/M8), so this VHDL-output-only key is "
-         "never actually consulted yet"},
+        {"keyword-case", {"lower", "upper"}, "lower", ""}, // special-cased
         {"blank-lines",
          {"keep", "collapse"},
          "collapse",
@@ -303,6 +323,13 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
             out.split_clocked = kv.value == "split";
             continue;
         }
+        bool is_verilog_row =
+            std::any_of(vsv_input_catalog().begin(), vsv_input_catalog().end(),
+                        [&](const catalog_entry &row) { return row.key == kv.key; });
+        if (is_verilog_row && opts.to == target_language::vhdl &&
+            resolve_verilog(kv.key, kv.value, out.verilog)) {
+            continue;
+        }
         if (kv.value != entry->accepted) {
             errors.push_back(std::format("--opt {}={}: not implemented yet{}{}", kv.key, kv.value,
                                          entry->why.empty() ? "" : ": ", entry->why));
@@ -382,6 +409,10 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         }
         const catalog_entry *entry = nullptr;
         if (!validate(style_candidates, "--style", kv.key, kv.value, errors, &entry)) {
+            continue;
+        }
+        if (kv.key == "keyword-case" && opts.to == target_language::vhdl) {
+            out.upper_keywords = kv.value == "upper";
             continue;
         }
         if (kv.key == "comments") {

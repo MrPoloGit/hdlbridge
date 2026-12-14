@@ -17,6 +17,7 @@
 #include "common/platform/write_atomic.hpp"
 #include "common/source_manager.hpp"
 #include "driver/args.hpp"
+#include "driver/convert_verilog.hpp"
 #include "driver/options_catalog.hpp"
 #include "emit/sv_emitter.hpp"
 #include "vhdl/lexer.hpp"
@@ -40,7 +41,7 @@ void print_help()
                  "See docs/PLAN.md section 5 for the full option reference.\n";
 }
 
-void print_version() { std::cout << "hdlbridge 0.0.0 (M2: VHDL to SystemVerilog)\n"; }
+void print_version() { std::cout << "hdlbridge 0.0.0 (VHDL to SystemVerilog, Verilog to VHDL)\n"; }
 
 bool case_insensitive_equal(std::string_view a, std::string_view b)
 {
@@ -56,9 +57,7 @@ bool case_insensitive_equal(std::string_view a, std::string_view b)
     return true;
 }
 
-// Only the VHDL front end exists so far (see docs/CHECKLIST.md); every
-// input is parsed as VHDL regardless of its extension until the Verilog
-// front end (M5) gives the driver something to dispatch on.
+// The input language follows the target: '--to vhdl' reads Verilog, everything else VHDL.
 std::optional<hb::vhdl::design_file>
 parse_input(const std::string &path, hb::common::source_manager &sources, hb::common::arena &arena,
             hb::common::diagnostic_engine &diagnostics, hb::common::comment_table *comments)
@@ -484,8 +483,15 @@ int main(int argc, char **argv)
         std::cerr << "hdlbridge: error: --to is required (unless --lint-only is given)\n";
         return exit_usage_error;
     }
-    if (!result.opts.lint_only && result.opts.to != hb::driver::target_language::systemverilog) {
-        std::cerr << "hdlbridge: error: only --to sv is implemented so far\n";
+    bool is_to_vhdl = result.opts.to == hb::driver::target_language::vhdl;
+    if (!result.opts.lint_only && !is_to_vhdl &&
+        result.opts.to != hb::driver::target_language::systemverilog) {
+        std::cerr << "hdlbridge: error: only --to sv and --to vhdl are implemented so far\n";
+        return exit_usage_error;
+    }
+    // Only the Verilog front end applies '-G'; ignored, it would leave the defaults in silence.
+    if (!is_to_vhdl && !result.opts.generics.empty()) {
+        std::cerr << "hdlbridge: error: -G isn't supported for VHDL input yet\n";
         return exit_usage_error;
     }
     std::vector<std::string> option_errors;
@@ -535,7 +541,12 @@ int main(int argc, char **argv)
     bool all_loaded = true;
     std::vector<std::pair<std::string, hb::vhdl::design_file>> files;
     std::unordered_map<std::string, hb::common::comment_table> comments;
-    for (const std::string &input : result.opts.inputs) {
+    // '--to vhdl' reads Verilog; everything else reads VHDL.
+    if (is_to_vhdl) {
+        all_loaded = hb::driver::convert_verilog(result.opts, settings, output_dir, arena,
+                                                 diagnostics, outputs, name_map);
+    }
+    for (const std::string &input : is_to_vhdl ? std::vector<std::string>{} : result.opts.inputs) {
         std::optional<hb::vhdl::design_file> file =
             parse_input(input, sources, arena, diagnostics,
                         settings.strip_comments ? nullptr : &comments[input]);
@@ -548,7 +559,7 @@ int main(int argc, char **argv)
     // Deliberately not gated on '!diagnostics.has_errors()': an unrelated error (e.g. a
     // package constant no entity here uses) must not block a different entity that itself
     // converts cleanly -- each entity is its own atomic unit (see convert_to_sv), not the run.
-    if (all_loaded && !result.opts.lint_only) {
+    if (all_loaded && !result.opts.lint_only && !is_to_vhdl) {
         std::unordered_map<std::string, package_contents> packages =
             build_package_registry(files, diagnostics);
         // Every entity in the design, from any input and in any order: an instance (M4's

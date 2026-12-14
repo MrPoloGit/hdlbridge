@@ -108,6 +108,8 @@ struct port {
     port_dir dir = port_dir::input;
     type kind;
     int line = 0; // in the source, to place its comments
+    // An output's initial value; only the Verilog front end sets it.
+    const expr *init = nullptr;
 };
 
 struct expr; // signal's own init_values holds pointers to it; see expr's full definition below
@@ -153,7 +155,10 @@ enum class binary_op : std::uint8_t {
 
 enum class unary_op : std::uint8_t {
     logical_not,
-    negate, // unary '-'
+    negate,     // unary '-'
+    reduce_and, // one bit from all of the operand's bits (Verilog '&a', '|a', '^a')
+    reduce_or,
+    reduce_xor,
 };
 
 enum class expr_kind : std::uint8_t {
@@ -183,6 +188,8 @@ enum class expr_kind : std::uint8_t {
                       // "NEORV32 whole core"); field_names[i] names args[i]'s own field.
     pattern,          // SV's "'{..}": positional if `keys` is empty, else 'key: value' with a null
                       // key meaning 'default
+    resize,           // a at 'width' bits: cut to the low bits, or extended by a's sign bit when
+                      // this node is_signed and by zeros otherwise
 };
 
 struct expr {
@@ -203,9 +210,16 @@ struct expr {
     std::span<expr *> args;                  // call: argument list; record_construct: value list
     std::span<std::string_view> field_names; // record_construct only, parallel to 'args'
     std::span<expr *> keys;                  // pattern only, parallel to 'args'
+    // Set by the Verilog front end on every expression, so an emitter needs no type rules of its
+    // own. 'width' is 0 from the VHDL front end, which leaves widths to the output language.
+    int width = 0;
+    bool is_signed = false;           // how the bits are read by this node's own operation
+    const expr *width_expr = nullptr; // set when 'width' depends on a generic
 };
 
 struct stmt; // if_branch/case_choice hold pointers to stmt, so a full definition isn't needed yet
+struct procedure;
+struct procedure;
 
 enum class stmt_kind : std::uint8_t {
     assign,
@@ -215,9 +229,11 @@ enum class stmt_kind : std::uint8_t {
     for_loop,    // a real SV 'for', used only where the body leaves it early
     loop_break,
     loop_continue,
-    return_stmt, // a function body's own 'return <expr>;' (docs/CHECKLIST.md M4's
-                 // "subprograms"); 'value' holds the returned expression, emitted as SV's own
-                 // 'return' statement unchanged.
+    return_stmt,    // a function body's own 'return <expr>;' (docs/CHECKLIST.md M4's
+                    // "subprograms"); 'value' holds the returned expression, emitted as SV's own
+                    // 'return' statement unchanged.
+    procedure_call, // of a process's procedure; 'called', with 'body' its body for analysis
+    while_loop,     // 'body' while 'value' holds; only the Verilog front end makes one
 };
 
 // VHDL's four predefined severity levels (docs/CHECKLIST.md M4), mapped
@@ -259,6 +275,7 @@ struct stmt {
     std::span<if_branch> branches; // if_stmt
     expr *selector = nullptr;      // case_stmt: the selector expression
     std::span<case_choice> cases;  // case_stmt
+    bool is_matching = false;      // case_stmt: '-' in a choice matches any bit (VHDL 'case?')
     // assert_stmt only: 'value' above holds the condition.
     std::string_view assert_message; // already resolved to its final text (the source's own
                                      // 'report' string, or VHDL's default "Assertion violation.")
@@ -271,6 +288,9 @@ struct stmt {
     int loop_last = 0;
     expr *loop_first_expr = nullptr; // set instead of the numbers when a generic decides
     expr *loop_last_expr = nullptr;
+    // procedure_call only. 'body' is the procedure's own, shared, so analysis sees its effect.
+    procedure *called = nullptr;
+    std::span<expr *> call_args;
     std::span<stmt *> body;
     int line = 0; // in the source, to place its comments
 };
@@ -308,6 +328,7 @@ struct process {
     std::span<async_control> resets;   // ff only; the body's leading branches test these
     // Variables that must be declared inside the block: their names are taken outside it.
     std::span<signal> locals;
+    std::span<procedure *> procedures; // declared after 'locals', each before its callers
     std::span<stmt *> body;
     int line = 0;       // in the source, to place its comments
     int clock_line = 0; // ff only: of the clock test, when no statement is left for it
@@ -338,6 +359,7 @@ struct instance {
 struct param {
     std::string_view name;
     type kind;
+    port_dir dir = port_dir::input; // a procedure's may be an output; a function's never is
 };
 
 // A 'function <name> (<params>) return <type> ... end;' declaration, rendered as a separate
@@ -347,6 +369,15 @@ struct function {
     std::string_view name;
     std::span<param> params;
     type return_type;
+    std::span<signal> locals;
+    std::span<stmt *> body;
+};
+
+// A procedure declared inside the process that calls it, so that it reads and writes that
+// process's signals and variables directly. Only the Verilog front end makes one.
+struct procedure {
+    std::string_view name;
+    std::span<param> params;
     std::span<signal> locals;
     std::span<stmt *> body;
 };

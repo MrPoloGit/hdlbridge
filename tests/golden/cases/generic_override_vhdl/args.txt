@@ -1,0 +1,1 @@
+--to sv -GWIDTH=16 tiny.vhd

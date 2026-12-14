@@ -24,9 +24,11 @@ struct name_mapping {
 // driver/options_catalog.hpp handles the rest: either this emitter's one fixed behavior, or not
 // implemented yet. Defaults match the pre-struct behavior.
 struct style_options {
-    int indent_width = 4;   // 'indent=N', 1 to 8
-    char indent_char = ' '; // 'indent-char=space|tab'
-    bool crlf = false;      // 'line-ending=crlf' ('lf' is the default)
+    int indent_width = 4;        // 'indent=N', 1 to 8
+    char indent_char = ' ';      // 'indent-char=space|tab'
+    bool crlf = false;           // 'line-ending=crlf' ('lf' is the default)
+    bool upper_keywords = false; // 'keyword-case=upper', VHDL output only
+    bool vhdl93 = false;         // '--std 93', VHDL output only
 };
 
 // Renders `module` as one SystemVerilog module. `source_file` goes in a header comment

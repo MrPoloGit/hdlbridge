@@ -1,0 +1,244 @@
+// lower_instance.cpp - module instances: parameter and port connections.
+// SPDX-License-Identifier: Apache-2.0
+#include "verilog/lowerer.hpp"
+
+#include <algorithm>
+#include <format>
+
+namespace hb::verilog
+{
+
+namespace
+{
+
+// The child's parameters that an instance may set, in order.
+std::vector<const parameter *> public_parameters(const module_decl &m)
+{
+    std::vector<const parameter *> out;
+    for (const item &it : m.items) {
+        if (it.kind == item_kind::PARAMETER && !it.param->is_local) {
+            out.push_back(it.param);
+        }
+    }
+    return out;
+}
+
+// Each connection matched to a name, by name or by position; false after reporting a bad one.
+template <typename Error>
+bool match_connections(std::span<const connection> connections,
+                       const std::vector<std::string_view> &names,
+                       std::map<std::string_view, const connection *> &out, const Error &error)
+{
+    for (std::size_t i = 0; i < connections.size(); ++i) {
+        const connection &c = connections[i];
+        std::string_view name = c.name;
+        if (name.empty()) {
+            if (i >= names.size()) {
+                error(c.loc, "there are more connections than the module takes");
+                return false;
+            }
+            name = names[i];
+        } else if (std::find(names.begin(), names.end(), name) == names.end()) {
+            error(c.loc, std::format("the module has nothing named '{}' to connect", name));
+            return false;
+        }
+        if (!out.emplace(name, &c).second) {
+            error(c.loc, std::format("'{}' is connected twice", name));
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+// The child's port widths, in this module's terms: its parameters as this instance sets them.
+bool lowerer::child_ports(const module_decl &child,
+                          const std::map<std::string_view, amount> &values,
+                          std::map<std::string_view, port_shape> &out)
+{
+    lowerer inner(arena_, diagnostics_, modules_, child, options_);
+    for (const item &it : child.items) {
+        if (it.kind == item_kind::PARAMETER) {
+            // Left alone, a public parameter has its default here, not an unknown value.
+            auto found = values.find(it.param->name);
+            amount value = found != values.end() ? found->second
+                           : it.param->is_local  ? constant_amount(0)
+                                                 : inner.evaluate(*it.param->value);
+            inner.declare_parameter(*it.param, it.param->is_local ? nullptr : &value);
+        } else if (it.kind == item_kind::DECL) {
+            inner.declare_signal(*it.declaration);
+        }
+    }
+    for (std::string_view name : child.port_order) {
+        const symbol *s = inner.find(name);
+        if (!s || s->dir == direction::NONE) {
+            return false; // the child's own lowering reports it
+        }
+        for (const auto &[term, factor] : s->width.terms) {
+            if (!find(term) && !atoms_.contains(term)) {
+                error(child.loc, std::format("the width of port '{}' depends on a parameter in "
+                                             "a way instances can't follow yet",
+                                             name));
+                return false;
+            }
+        }
+        out[name] = {s->width, s->is_signed, s->dir};
+    }
+    return true;
+}
+
+bool lowerer::lower_generics(const item &it, const module_decl &child,
+                             std::vector<hb::ir::connection> &out,
+                             std::map<std::string_view, amount> &values)
+{
+    std::vector<const parameter *> parameters = public_parameters(child);
+    std::vector<std::string_view> names;
+    for (const parameter *p : parameters) {
+        names.push_back(p->name);
+    }
+    std::map<std::string_view, const connection *> set;
+    auto report = [this](location loc, std::string message) { error(loc, std::move(message)); };
+    if (!match_connections(it.inst->parameters, names, set, report)) {
+        return false;
+    }
+    for (const parameter *p : parameters) {
+        auto found = set.find(p->name);
+        if (found == set.end() || !found->second->value) {
+            continue;
+        }
+        const expr &value = *found->second->value;
+        if (!is_constant_expression(value)) {
+            error(value.loc, "a parameter can only be set to a constant");
+            return false;
+        }
+        values[p->name] = evaluate(value);
+        hb::ir::expr *actual = nullptr;
+        if (p->packed.msb && p->packed.msb->kind == expr_kind::NUMBER) {
+            amount width = add(subtract(evaluate(*p->packed.msb), evaluate(*p->packed.lsb)),
+                               constant_amount(1));
+            actual = assigned_value(value, width);
+        } else {
+            actual = values[p->name].is_constant() ? integer_constant(values[p->name].value)
+                                                   : integer_tree(value);
+        }
+        out.push_back({p->name, actual});
+    }
+    return true;
+}
+
+bool lowerer::is_whole_net(const expr &value, const port_shape &port)
+{
+    declare_implicit(value);
+    const symbol *s = value.kind == expr_kind::NAME ? find(value.text) : nullptr;
+    return s && s->kind == symbol_kind::NET && !s->is_memory && s->width.is_same(port.width);
+}
+
+// An input takes a signal of the port's own width; anything else goes through one.
+hb::ir::expr *lowerer::connect_input(const expr &value, const port_shape &port,
+                                     std::string_view signal_name, location loc)
+{
+    declare_implicit(value);
+    hb::ir::expr *actual = assigned_value(value, port.width);
+    if (actual->kind == hb::ir::expr_kind::name) {
+        return actual;
+    }
+    std::string_view name = unique_name(signal_name);
+    add_signal(name, {port.width, port.is_signed}, loc);
+    hb::ir::concurrent_assign drive;
+    drive.target = name;
+    drive.value = actual;
+    drive.line = line_of(loc);
+    region_->assigns.push_back(drive);
+    hb::ir::expr *result = node(hb::ir::expr_kind::name, port.width, port.is_signed);
+    result->text = name;
+    return result;
+}
+
+hb::ir::expr *lowerer::connect_output(const expr &value, const port_shape &port,
+                                      std::string_view signal_name, location loc)
+{
+    declare_implicit(value);
+    std::vector<const expr *> parts;
+    if (value.kind == expr_kind::CONCAT) {
+        parts.assign(value.args.begin(), value.args.end());
+    } else {
+        parts.push_back(&value);
+    }
+    std::vector<target> targets;
+    amount total = constant_amount(0);
+    for (const expr *part : parts) {
+        target to;
+        if (!lower_target(*part, to)) {
+            return nullptr;
+        }
+        total = add(total, to.width);
+        targets.push_back(to);
+    }
+    if (targets.size() == 1 && !targets.front().select && total.is_same(port.width)) {
+        hb::ir::expr *whole = node(hb::ir::expr_kind::name, total, port.is_signed);
+        whole->text = targets.front().signal->name;
+        region_->instance_outputs.push_back(whole->text);
+        return whole;
+    }
+    std::string_view name = unique_name(signal_name);
+    add_signal(name, {port.width, port.is_signed}, loc);
+    hb::ir::expr *result = node(hb::ir::expr_kind::name, port.width, port.is_signed);
+    result->text = name;
+    hb::ir::expr *value_of = total.value > port.width.value ? coerce(result, total, port.is_signed)
+                                                            : truncate(result, total);
+    assign_targets(targets, value_of, total, loc);
+    return result;
+}
+
+void lowerer::lower_instance(const item &it)
+{
+    const instance &inst = *it.inst;
+    auto found = modules_.find(inst.module_name);
+    if (found == modules_.end()) {
+        error(it.loc, std::format("no module named '{}' is among the inputs", inst.module_name));
+        return;
+    }
+    const module_decl &child = *found->second;
+    std::vector<hb::ir::connection> generics;
+    std::map<std::string_view, amount> values;
+    std::map<std::string_view, port_shape> shapes;
+    if (!lower_generics(it, child, generics, values) || !child_ports(child, values, shapes)) {
+        return;
+    }
+    std::vector<std::string_view> names(child.port_order.begin(), child.port_order.end());
+    std::map<std::string_view, const connection *> set;
+    auto report = [this](location loc, std::string message) { error(loc, std::move(message)); };
+    if (!match_connections(inst.ports, names, set, report)) {
+        return;
+    }
+    std::vector<hb::ir::connection> ports;
+    for (std::string_view name : names) {
+        const port_shape &port = shapes[name];
+        auto connected = set.find(name);
+        const expr *value = connected == set.end() ? nullptr : connected->second->value;
+        std::string signal = std::format("{}_{}", inst.name, name);
+        hb::ir::expr *actual = nullptr;
+        if (value && port.dir == direction::INOUT && !is_whole_net(*value, port)) {
+            error(it.loc, std::format("inout '{}' of '{}' must connect to a whole net of its width",
+                                      name, inst.name));
+        }
+        if (value && port.dir == direction::INPUT) {
+            actual = connect_input(*value, port, signal, it.loc);
+        } else if (value) {
+            actual = connect_output(*value, port, signal, it.loc);
+        } else if (port.dir == direction::INPUT) {
+            error(it.loc, std::format("input '{}' of '{}' is left unconnected", name, inst.name));
+        }
+        ports.push_back({name, actual});
+    }
+    hb::ir::instance lowered;
+    lowered.label = inst.name;
+    lowered.module_name = child.name;
+    lowered.generics = hb::common::make_array<hb::ir::connection>(arena_, generics);
+    lowered.ports = hb::common::make_array<hb::ir::connection>(arena_, ports);
+    lowered.line = line_of(it.loc);
+    region_->instances.push_back(lowered);
+}
+
+} // namespace hb::verilog

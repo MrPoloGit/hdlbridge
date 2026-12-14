@@ -1,0 +1,2 @@
+parity_v xor
+parity_v or

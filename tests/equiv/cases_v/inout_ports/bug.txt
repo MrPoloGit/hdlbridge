@@ -1,0 +1,2 @@
+drive = '1' and (ack_n = '0')
+drive = '1' and (ack_n = '1')

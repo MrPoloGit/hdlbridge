@@ -227,3 +227,28 @@ HB_TEST(options_catalog_rejects_an_unknown_style_preset)
     resolve_options(opts, errors);
     HB_EXPECT(errors.size() == 1);
 }
+
+HB_TEST(test_options_catalog_resolves_verilog_choices_for_vhdl_output)
+{
+    options opts;
+    opts.to = hb::driver::target_language::vhdl;
+    opts.conv_options = {{"task", "inline"}, {"wildcard-case", "if"}, {"latch", "error"}};
+    opts.style_options = {{"keyword-case", "upper"}};
+    std::vector<std::string> errors;
+    hb::driver::resolved_settings settings = resolve_options(opts, errors);
+    HB_EXPECT(errors.empty());
+    HB_EXPECT(settings.verilog.tasks == hb::verilog::task_style::INLINE);
+    HB_EXPECT(!settings.verilog.matching_case);
+    HB_EXPECT(settings.verilog.error_on_latch);
+    HB_EXPECT(settings.upper_keywords);
+}
+
+HB_TEST(test_options_catalog_refuses_a_verilog_choice_it_cannot_act_on)
+{
+    options opts;
+    opts.to = hb::driver::target_language::vhdl;
+    opts.conv_options = {{"sys-task", "report"}, {"inout", "split"}, {"vector-type", "slv"}};
+    std::vector<std::string> errors;
+    resolve_options(opts, errors);
+    HB_EXPECT(errors.size() == 3);
+}

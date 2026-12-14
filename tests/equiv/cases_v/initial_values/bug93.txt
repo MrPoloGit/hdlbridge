@@ -1,0 +1,2 @@
+signal counter_i : std_logic_vector(3 downto 0) := "0101"
+signal counter_i : std_logic_vector(3 downto 0) := "0110"

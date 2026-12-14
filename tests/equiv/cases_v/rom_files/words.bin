@@ -1,0 +1,7 @@
+// Byte words, in binary, with addresses and comments.
+0000_0001 1010_1010 /* two more */ 11110000
+00001111
+@8
+10000001 01111110
+@e
+11001100 00110011

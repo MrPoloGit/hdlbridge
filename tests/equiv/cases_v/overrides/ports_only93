@@ -1,0 +1,1 @@
+Its registers reach ports; EQY can't pair them through VHDL-93's stand-in signals.

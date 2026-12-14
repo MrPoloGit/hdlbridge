@@ -1,0 +1,2 @@
+(unsigned(a) + unsigned(b));
+(unsigned(a) - unsigned(b));

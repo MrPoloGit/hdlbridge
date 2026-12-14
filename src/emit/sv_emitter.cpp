@@ -459,6 +459,12 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
             return std::format("(~{})", emit_expr(ctx, *e.a));
         case hb::ir::unary_op::negate:
             return std::format("(-{})", emit_expr(ctx, *e.a));
+        case hb::ir::unary_op::reduce_and:
+            return std::format("(&{})", emit_expr(ctx, *e.a));
+        case hb::ir::unary_op::reduce_or:
+            return std::format("(|{})", emit_expr(ctx, *e.a));
+        case hb::ir::unary_op::reduce_xor:
+            return std::format("(^{})", emit_expr(ctx, *e.a));
         }
         return ""; // unreachable
     case hb::ir::expr_kind::binary:
@@ -474,6 +480,8 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
                                     : "(" + std::string(e.text) + ")";
         return std::format("{}'({})", width, emit_expr(ctx, *e.a));
     }
+    case hb::ir::expr_kind::resize:
+        return std::format("{}'({})", e.width, emit_expr(ctx, *e.a));
     case hb::ir::expr_kind::replicate:
         return std::format("{{{}{{{}}}}}", e.replicate_count, emit_expr(ctx, *e.a));
     case hb::ir::expr_kind::slice:
@@ -658,6 +666,9 @@ void emit_stmt_text(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool 
     }
     case hb::ir::stmt_kind::return_stmt:
         out += ctx.indent(level) + "return " + emit_expr(ctx, *s.value) + ";\n";
+        return;
+    case hb::ir::stmt_kind::procedure_call: // only the Verilog front end makes these
+    case hb::ir::stmt_kind::while_loop:
         return;
     }
 }

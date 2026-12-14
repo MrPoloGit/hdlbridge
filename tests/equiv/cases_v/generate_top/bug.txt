@@ -1,0 +1,2 @@
+dout => plain_out
+dout => open

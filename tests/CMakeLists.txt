@@ -6,6 +6,7 @@ target_compile_definitions(hb_testing PRIVATE
 
 add_subdirectory(common)
 add_subdirectory(vhdl)
+add_subdirectory(verilog)
 add_subdirectory(emit)
 add_subdirectory(driver)
 add_subdirectory(golden)

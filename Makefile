@@ -8,8 +8,14 @@ JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 CMAKE_FLAGS ?= -DCMAKE_BUILD_TYPE=$(BUILD_TYPE)
 FUZZ_DIR ?= build-fuzz
 FUZZ_TIME ?= 60
+# Debian and Ubuntu install only the versioned names.
+CLANG_FORMAT ?= $(shell command -v clang-format || echo clang-format-18)
+CLANG_TIDY ?= $(shell command -v clang-tidy || echo clang-tidy-18)
+# Else clang-tidy reads the newest GCC's headers installed, which may be too new for it.
+GCC_DIR ?= $(dir $(shell g++ -print-libgcc-file-name 2>/dev/null))
 
-.PHONY: all configure build test format format-check lint fuzz equiv corpus neorv32 clean
+.PHONY: all configure build test format format-check lint fuzz equiv sim corpus neorv32 \
+	picorv32 clean
 
 all: build
 
@@ -23,20 +29,24 @@ test: build
 	ctest --test-dir $(BUILD_DIR) --output-on-failure
 
 format:
-	find src tests \( -name '*.cpp' -o -name '*.hpp' \) -exec clang-format -i {} +
+	find src tests \( -name '*.cpp' -o -name '*.hpp' \) -exec $(CLANG_FORMAT) -i {} +
 
 format-check:
-	find src tests \( -name '*.cpp' -o -name '*.hpp' \) -exec clang-format --dry-run --Werror {} +
+	find src tests \( -name '*.cpp' -o -name '*.hpp' \) -exec $(CLANG_FORMAT) --dry-run --Werror {} +
 
 lint: configure
-	find src -name '*.cpp' -exec clang-tidy -p $(BUILD_DIR) {} +
+	find src -name '*.cpp' -exec $(CLANG_TIDY) -p $(BUILD_DIR) --extra-arg=--gcc-install-dir=$(GCC_DIR) {} +
 
 fuzz:
 	CC=clang CXX=clang++ cmake -S . -B $(FUZZ_DIR) -G $(GENERATOR) -DCMAKE_BUILD_TYPE=Debug
-	cmake --build $(FUZZ_DIR) --target fuzz_vhdl_parser -j $(JOBS)
-	mkdir -p $(FUZZ_DIR)/corpus
+	cmake --build $(FUZZ_DIR) --target fuzz_vhdl_parser fuzz_verilog_converter -j $(JOBS)
+	mkdir -p $(FUZZ_DIR)/corpus $(FUZZ_DIR)/corpus_v
 	cp -n tests/vhdl/corpus/*.vhd $(FUZZ_DIR)/corpus/
+	i=0; for f in tests/equiv/cases_v/*/design*.v tests/sim/cases/*.v; do \
+		i=$$((i + 1)); cp $$f $(FUZZ_DIR)/corpus_v/seed$$i.v; done
 	$(FUZZ_DIR)/tests/vhdl/fuzz_vhdl_parser $(FUZZ_DIR)/corpus -max_total_time=$(FUZZ_TIME)
+	$(FUZZ_DIR)/tests/verilog/fuzz_verilog_converter $(FUZZ_DIR)/corpus_v \
+		-max_total_time=$(FUZZ_TIME) -rss_limit_mb=2048
 
 # Cross-tool formal equivalence check (docs/PLAN.md section 8): needs
 # ghdl, yosys and eqy on PATH (e.g. from oss-cad-suite), so this is not
@@ -44,6 +54,14 @@ fuzz:
 equiv: build
 	python3 tests/equiv/run_equiv.py $(BUILD_DIR)/src/driver/hdlbridge
 	python3 tests/equiv/run_equiv.py $(BUILD_DIR)/src/driver/hdlbridge --opt clocked-process=split
+	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge
+	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --std93
+
+# Verilog and its VHDL simulated side by side (iverilog, ghdl): tests, not proofs.
+sim: build
+	python3 tests/sim/run_sim.py $(BUILD_DIR)/src/driver/hdlbridge
+	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge
+	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge --std93
 
 # Corpus statistics (docs/PLAN.md section 1), informational only, not a
 # pass/fail gate like `test` -- see run_corpus.py's own doc comment.
@@ -54,6 +72,11 @@ corpus: build
 # Takes a checkout of the pinned commit, e.g. `make neorv32 NEORV32=~/neorv32`; slow.
 neorv32: build
 	python3 tests/neorv32/run_neorv32.py $(BUILD_DIR)/src/driver/hdlbridge $(NEORV32)
+
+# PicoRV32: convert, prove each module and run a program on both cores. Takes a checkout of
+# the pinned commit, e.g. `make picorv32 PICORV32=~/picorv32`; slow.
+picorv32: build
+	python3 tests/picorv32/run_picorv32.py $(BUILD_DIR)/src/driver/hdlbridge $(PICORV32)
 
 clean:
 	rm -rf $(BUILD_DIR) $(FUZZ_DIR)

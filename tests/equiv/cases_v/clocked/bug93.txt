@@ -1,0 +1,2 @@
+unsigned(count_i) + 1
+unsigned(count_i) + 2

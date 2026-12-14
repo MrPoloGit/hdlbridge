@@ -6,6 +6,6 @@ add_library(hb_driver STATIC
 target_include_directories(hb_driver PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(hb_driver PUBLIC hb_common hb_warnings hb_sanitizers)
 
-add_executable(hdlbridge main.cpp)
-target_link_libraries(hdlbridge PRIVATE hb_driver hb_vhdl hb_ir hb_emit hb_common hb_warnings
-                                         hb_sanitizers)
+add_executable(hdlbridge main.cpp convert_verilog.cpp)
+target_link_libraries(hdlbridge PRIVATE hb_driver hb_vhdl hb_verilog hb_ir hb_emit hb_common
+                                         hb_warnings hb_sanitizers)
