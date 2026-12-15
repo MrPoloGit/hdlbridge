@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
 # run_equiv_v.py - formal equivalence check for Verilog to VHDL output.
 # SPDX-License-Identifier: Apache-2.0
-"""For each case under tests/equiv/cases_v: converts design*.v to VHDL, then
-asks EQY to prove the Verilog (read by Yosys's own reader) and the VHDL (read
-by GHDL) equivalent, so neither side goes through hdlbridge's parser. The
-case's bug.txt (text to find, replacement) is then planted in the top module's
-VHDL, and the check must fail. A case's `options` file holds more arguments for
-hdlbridge; --std93 converts and reads every case as VHDL-93 instead. A `tristate`
-marker splits the inout ports of both sides first (split_inouts.py).
-
-Needs `ghdl`, `yosys` and `eqy` on PATH.
-"""
+"""Proves each tests/equiv/cases_v design equivalent to hdlbridge's VHDL, neither side read by our
+parser, and requires bug.txt's planted bug to fail. Case files: `options`, `tristate`, `latches`,
+`ports_only`, `from_start`, `bug93.txt`. Needs `ghdl`, `yosys` and `eqy` on PATH."""
 
 from __future__ import annotations
 

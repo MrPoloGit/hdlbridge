@@ -8,20 +8,15 @@
 #include <utility>
 #include <limits>
 
+#include "common/case.hpp"
+
 namespace hb::verilog
 {
 
 namespace
 {
 
-std::string lowered_case(std::string_view text)
-{
-    std::string out(text);
-    for (char &c : out) {
-        c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-    }
-    return out;
-}
+using hb::common::to_lower;
 
 bool is_variable_kind(net_kind kind) { return kind == net_kind::REG || kind == net_kind::INTEGER; }
 
@@ -36,13 +31,13 @@ lowerer::lowerer(hb::common::arena &arena, hb::common::diagnostic_engine &diagno
 
 void lowerer::error(location loc, std::string message)
 {
-    diagnostics_.report(hb::common::severity::error, {std::string(loc.file), loc.line, loc.column},
+    diagnostics_.report(hb::common::severity::ERROR, {std::string(loc.file), loc.line, loc.column},
                         std::move(message));
 }
 
 void lowerer::warn(location loc, std::string message, std::string_view code)
 {
-    diagnostics_.report(hb::common::severity::warning,
+    diagnostics_.report(hb::common::severity::WARNING,
                         {std::string(loc.file), loc.line, loc.column}, std::move(message), code);
 }
 
@@ -66,7 +61,7 @@ symbol *lowerer::declare(std::string_view name, location loc, symbol_kind kind)
     s.loc = loc;
     s.kind = kind;
     declared_.push_back(name);
-    taken_.insert(lowered_case(name));
+    taken_.insert(to_lower(name));
     return &s;
 }
 
@@ -84,7 +79,7 @@ std::string_view lowerer::keep(std::string_view text)
 std::string_view lowerer::unique_name(std::string_view base)
 {
     std::string name(base);
-    for (int i = 2; !taken_.insert(lowered_case(name)).second; ++i) {
+    for (int i = 2; !taken_.insert(to_lower(name)).second; ++i) {
         name = std::format("{}{}", base, i);
     }
     return keep(name);
@@ -334,9 +329,9 @@ void lowerer::build_interface(hb::ir::module &m)
         }
         hb::ir::port p;
         p.name = s->name;
-        p.dir = s->dir == direction::INPUT    ? hb::ir::port_dir::input
-                : s->dir == direction::OUTPUT ? hb::ir::port_dir::output
-                                              : hb::ir::port_dir::inout;
+        p.dir = s->dir == direction::INPUT    ? hb::ir::port_dir::INPUT
+                : s->dir == direction::OUTPUT ? hb::ir::port_dir::OUTPUT
+                                              : hb::ir::port_dir::INOUT;
         p.kind = ir_type(*s);
         p.line = line_of(s->loc);
         if (auto init = initial_values_.find(name); init != initial_values_.end()) {
@@ -398,9 +393,9 @@ void lowerer::add_signal(std::string_view name, const expression_type &type, loc
 hb::ir::expr *lowerer::field_of(std::string_view whole, const amount &total, const amount &above,
                                 const amount &width)
 {
-    hb::ir::expr *name = node(hb::ir::expr_kind::name, total, false);
+    hb::ir::expr *name = node(hb::ir::expr_kind::NAME, total, false);
     name->text = whole;
-    hb::ir::expr *slice = node(hb::ir::expr_kind::slice, width, false);
+    hb::ir::expr *slice = node(hb::ir::expr_kind::SLICE, width, false);
     slice->a = name;
     amount high = subtract(above, constant_amount(1));
     amount low = subtract(above, width);

@@ -2,12 +2,8 @@
 # run_random.py - random expressions over parameter-sized signals, simulated in both languages.
 # SPDX-License-Identifier: Apache-2.0
 """usage: run_random.py <hdlbridge> [--seeds N] [--first S] [--std93]
-
-Each seed makes a module of random expressions, instantiates it at several widths, converts it
-and compares Icarus with GHDL on random inputs. A design that hdlbridge refuses, or whose VHDL
-refuses a width at elaboration because it couldn't keep it open, is counted, not failed.
-Needs `iverilog`, `vvp` and `ghdl` on PATH.
-"""
+Random expressions at several widths, Icarus against GHDL. A refusal, by hdlbridge or a width check
+at elaboration, is counted, not failed. Needs `iverilog`, `vvp` and `ghdl` on PATH."""
 
 from __future__ import annotations
 
@@ -93,7 +89,8 @@ def design(seed: int) -> str:
     sized = (header + ",\n".join(ports)
              + "\n);\n" + "\n".join(body) + "\nendmodule\n")
 
-    top_ports = ["    input [39:0] a, b, s, t", "    input [15:0] c", "    input [7:0] k, m", "    input f"]
+    top_ports = ["    input [39:0] a, b, s, t", "    input [15:0] c", "    input [7:0] k, m",
+                 "    input f"]
     instances = []
     for number, (w, v) in enumerate(widths):
         connections = [f".a(a[{w - 1}:0])", f".b(b[{w - 1}:0])", f".s(s[{w - 1}:0])",

@@ -3,10 +3,11 @@
 #include "vhdl/lexer.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <format>
 #include <unordered_map>
 #include <utility>
+
+#include "common/case.hpp"
 
 namespace hb::vhdl
 {
@@ -25,124 +26,112 @@ bool is_extended_digit(char c)
 
 bool is_identifier_char(char c) { return is_ascii_letter(c) || is_ascii_digit(c) || c == '_'; }
 
-char ascii_to_lower(char c)
-{
-    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-}
-
-std::string to_lower_copy(std::string_view text)
-{
-    std::string result(text);
-    for (char &c : result) {
-        c = ascii_to_lower(c);
-    }
-    return result;
-}
+using hb::common::to_lower;
 
 const std::unordered_map<std::string_view, token_kind> &keyword_table()
 {
     static const std::unordered_map<std::string_view, token_kind> table = {
-        {"abs", token_kind::kw_abs},
-        {"access", token_kind::kw_access},
-        {"after", token_kind::kw_after},
-        {"alias", token_kind::kw_alias},
-        {"all", token_kind::kw_all},
-        {"and", token_kind::kw_and},
-        {"architecture", token_kind::kw_architecture},
-        {"array", token_kind::kw_array},
-        {"assert", token_kind::kw_assert},
-        {"attribute", token_kind::kw_attribute},
-        {"begin", token_kind::kw_begin},
-        {"block", token_kind::kw_block},
-        {"body", token_kind::kw_body},
-        {"buffer", token_kind::kw_buffer},
-        {"bus", token_kind::kw_bus},
-        {"case", token_kind::kw_case},
-        {"component", token_kind::kw_component},
-        {"configuration", token_kind::kw_configuration},
-        {"constant", token_kind::kw_constant},
-        {"context", token_kind::kw_context},
-        {"disconnect", token_kind::kw_disconnect},
-        {"downto", token_kind::kw_downto},
-        {"else", token_kind::kw_else},
-        {"elsif", token_kind::kw_elsif},
-        {"end", token_kind::kw_end},
-        {"entity", token_kind::kw_entity},
-        {"exit", token_kind::kw_exit},
-        {"file", token_kind::kw_file},
-        {"for", token_kind::kw_for},
-        {"force", token_kind::kw_force},
-        {"function", token_kind::kw_function},
-        {"generate", token_kind::kw_generate},
-        {"generic", token_kind::kw_generic},
-        {"group", token_kind::kw_group},
-        {"guarded", token_kind::kw_guarded},
-        {"if", token_kind::kw_if},
-        {"impure", token_kind::kw_impure},
-        {"in", token_kind::kw_in},
-        {"inertial", token_kind::kw_inertial},
-        {"inout", token_kind::kw_inout},
-        {"is", token_kind::kw_is},
-        {"label", token_kind::kw_label},
-        {"library", token_kind::kw_library},
-        {"linkage", token_kind::kw_linkage},
-        {"literal", token_kind::kw_literal},
-        {"loop", token_kind::kw_loop},
-        {"map", token_kind::kw_map},
-        {"mod", token_kind::kw_mod},
-        {"nand", token_kind::kw_nand},
-        {"new", token_kind::kw_new},
-        {"next", token_kind::kw_next},
-        {"nor", token_kind::kw_nor},
-        {"not", token_kind::kw_not},
-        {"null", token_kind::kw_null},
-        {"of", token_kind::kw_of},
-        {"on", token_kind::kw_on},
-        {"open", token_kind::kw_open},
-        {"or", token_kind::kw_or},
-        {"others", token_kind::kw_others},
-        {"out", token_kind::kw_out},
-        {"package", token_kind::kw_package},
-        {"port", token_kind::kw_port},
-        {"postponed", token_kind::kw_postponed},
-        {"procedure", token_kind::kw_procedure},
-        {"process", token_kind::kw_process},
-        {"protected", token_kind::kw_protected},
-        {"pure", token_kind::kw_pure},
-        {"range", token_kind::kw_range},
-        {"record", token_kind::kw_record},
-        {"register", token_kind::kw_register},
-        {"reject", token_kind::kw_reject},
-        {"release", token_kind::kw_release},
-        {"rem", token_kind::kw_rem},
-        {"report", token_kind::kw_report},
-        {"return", token_kind::kw_return},
-        {"rol", token_kind::kw_rol},
-        {"ror", token_kind::kw_ror},
-        {"select", token_kind::kw_select},
-        {"severity", token_kind::kw_severity},
-        {"shared", token_kind::kw_shared},
-        {"signal", token_kind::kw_signal},
-        {"sla", token_kind::kw_sla},
-        {"sll", token_kind::kw_sll},
-        {"sra", token_kind::kw_sra},
-        {"srl", token_kind::kw_srl},
-        {"subtype", token_kind::kw_subtype},
-        {"then", token_kind::kw_then},
-        {"to", token_kind::kw_to},
-        {"transport", token_kind::kw_transport},
-        {"type", token_kind::kw_type},
-        {"unaffected", token_kind::kw_unaffected},
-        {"units", token_kind::kw_units},
-        {"until", token_kind::kw_until},
-        {"use", token_kind::kw_use},
-        {"variable", token_kind::kw_variable},
-        {"wait", token_kind::kw_wait},
-        {"when", token_kind::kw_when},
-        {"while", token_kind::kw_while},
-        {"with", token_kind::kw_with},
-        {"xnor", token_kind::kw_xnor},
-        {"xor", token_kind::kw_xor},
+        {"abs", token_kind::KW_ABS},
+        {"access", token_kind::KW_ACCESS},
+        {"after", token_kind::KW_AFTER},
+        {"alias", token_kind::KW_ALIAS},
+        {"all", token_kind::KW_ALL},
+        {"and", token_kind::KW_AND},
+        {"architecture", token_kind::KW_ARCHITECTURE},
+        {"array", token_kind::KW_ARRAY},
+        {"assert", token_kind::KW_ASSERT},
+        {"attribute", token_kind::KW_ATTRIBUTE},
+        {"begin", token_kind::KW_BEGIN},
+        {"block", token_kind::KW_BLOCK},
+        {"body", token_kind::KW_BODY},
+        {"buffer", token_kind::KW_BUFFER},
+        {"bus", token_kind::KW_BUS},
+        {"case", token_kind::KW_CASE},
+        {"component", token_kind::KW_COMPONENT},
+        {"configuration", token_kind::KW_CONFIGURATION},
+        {"constant", token_kind::KW_CONSTANT},
+        {"context", token_kind::KW_CONTEXT},
+        {"disconnect", token_kind::KW_DISCONNECT},
+        {"downto", token_kind::KW_DOWNTO},
+        {"else", token_kind::KW_ELSE},
+        {"elsif", token_kind::KW_ELSIF},
+        {"end", token_kind::KW_END},
+        {"entity", token_kind::KW_ENTITY},
+        {"exit", token_kind::KW_EXIT},
+        {"file", token_kind::KW_FILE},
+        {"for", token_kind::KW_FOR},
+        {"force", token_kind::KW_FORCE},
+        {"function", token_kind::KW_FUNCTION},
+        {"generate", token_kind::KW_GENERATE},
+        {"generic", token_kind::KW_GENERIC},
+        {"group", token_kind::KW_GROUP},
+        {"guarded", token_kind::KW_GUARDED},
+        {"if", token_kind::KW_IF},
+        {"impure", token_kind::KW_IMPURE},
+        {"in", token_kind::KW_IN},
+        {"inertial", token_kind::KW_INERTIAL},
+        {"inout", token_kind::KW_INOUT},
+        {"is", token_kind::KW_IS},
+        {"label", token_kind::KW_LABEL},
+        {"library", token_kind::KW_LIBRARY},
+        {"linkage", token_kind::KW_LINKAGE},
+        {"literal", token_kind::KW_LITERAL},
+        {"loop", token_kind::KW_LOOP},
+        {"map", token_kind::KW_MAP},
+        {"mod", token_kind::KW_MOD},
+        {"nand", token_kind::KW_NAND},
+        {"new", token_kind::KW_NEW},
+        {"next", token_kind::KW_NEXT},
+        {"nor", token_kind::KW_NOR},
+        {"not", token_kind::KW_NOT},
+        {"null", token_kind::KW_NULL},
+        {"of", token_kind::KW_OF},
+        {"on", token_kind::KW_ON},
+        {"open", token_kind::KW_OPEN},
+        {"or", token_kind::KW_OR},
+        {"others", token_kind::KW_OTHERS},
+        {"out", token_kind::KW_OUT},
+        {"package", token_kind::KW_PACKAGE},
+        {"port", token_kind::KW_PORT},
+        {"postponed", token_kind::KW_POSTPONED},
+        {"procedure", token_kind::KW_PROCEDURE},
+        {"process", token_kind::KW_PROCESS},
+        {"protected", token_kind::KW_PROTECTED},
+        {"pure", token_kind::KW_PURE},
+        {"range", token_kind::KW_RANGE},
+        {"record", token_kind::KW_RECORD},
+        {"register", token_kind::KW_REGISTER},
+        {"reject", token_kind::KW_REJECT},
+        {"release", token_kind::KW_RELEASE},
+        {"rem", token_kind::KW_REM},
+        {"report", token_kind::KW_REPORT},
+        {"return", token_kind::KW_RETURN},
+        {"rol", token_kind::KW_ROL},
+        {"ror", token_kind::KW_ROR},
+        {"select", token_kind::KW_SELECT},
+        {"severity", token_kind::KW_SEVERITY},
+        {"shared", token_kind::KW_SHARED},
+        {"signal", token_kind::KW_SIGNAL},
+        {"sla", token_kind::KW_SLA},
+        {"sll", token_kind::KW_SLL},
+        {"sra", token_kind::KW_SRA},
+        {"srl", token_kind::KW_SRL},
+        {"subtype", token_kind::KW_SUBTYPE},
+        {"then", token_kind::KW_THEN},
+        {"to", token_kind::KW_TO},
+        {"transport", token_kind::KW_TRANSPORT},
+        {"type", token_kind::KW_TYPE},
+        {"unaffected", token_kind::KW_UNAFFECTED},
+        {"units", token_kind::KW_UNITS},
+        {"until", token_kind::KW_UNTIL},
+        {"use", token_kind::KW_USE},
+        {"variable", token_kind::KW_VARIABLE},
+        {"wait", token_kind::KW_WAIT},
+        {"when", token_kind::KW_WHEN},
+        {"while", token_kind::KW_WHILE},
+        {"with", token_kind::KW_WITH},
+        {"xnor", token_kind::KW_XNOR},
+        {"xor", token_kind::KW_XOR},
     };
     return table;
 }
@@ -193,9 +182,9 @@ void lexer::skip_trivia()
             int start_column = column_;
             std::size_t text_start = pos_ + 2;
             synthesis_pragma pragma = skip_line_comment();
-            if (pragma == synthesis_pragma::off) {
+            if (pragma == synthesis_pragma::OFF) {
                 skip_untranslated_region(start_line, start_column);
-            } else if (pragma == synthesis_pragma::none) {
+            } else if (pragma == synthesis_pragma::NONE) {
                 record_comment(start_line, text_.substr(text_start, pos_ - text_start));
             }
             continue;
@@ -245,7 +234,7 @@ lexer::synthesis_pragma lexer::skip_line_comment()
     std::string words;
     for (char c : text_.substr(std::min(start, pos_), pos_ - std::min(start, pos_))) {
         if (c != ' ' && c != '\t' && c != '\r') {
-            words += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            words += hb::common::to_lower(c);
         } else if (!words.empty() && words.back() != ' ') {
             words += ' ';
         }
@@ -253,34 +242,34 @@ lexer::synthesis_pragma lexer::skip_line_comment()
     for (std::string_view tool : {"pragma ", "synthesis ", "synopsys "}) {
         if (words.starts_with(std::string(tool) + "translate_off") ||
             words.starts_with(std::string(tool) + "synthesis_off")) {
-            return synthesis_pragma::off;
+            return synthesis_pragma::OFF;
         }
         if (words.starts_with(std::string(tool) + "translate_on") ||
             words.starts_with(std::string(tool) + "synthesis_on")) {
-            return synthesis_pragma::on;
+            return synthesis_pragma::ON;
         }
     }
     if (words.starts_with("rtl_synthesis off")) {
-        return synthesis_pragma::off;
+        return synthesis_pragma::OFF;
     }
-    return words.starts_with("rtl_synthesis on") ? synthesis_pragma::on : synthesis_pragma::none;
+    return words.starts_with("rtl_synthesis on") ? synthesis_pragma::ON : synthesis_pragma::NONE;
 }
 
 // Synthesis tools never see what 'translate_off' encloses, so converting it would add behaviour.
 void lexer::skip_untranslated_region(int start_line, int start_column)
 {
-    diagnostics_.report(hb::common::severity::note, {file_name_, start_line, start_column},
+    diagnostics_.report(hb::common::severity::NOTE, {file_name_, start_line, start_column},
                         "skipping the simulation-only region that starts here", "TRANSLATEOFF");
     while (pos_ < text_.size()) {
         if (peek() == '-' && peek(1) == '-') {
-            if (skip_line_comment() == synthesis_pragma::on) {
+            if (skip_line_comment() == synthesis_pragma::ON) {
                 return;
             }
         } else {
             advance();
         }
     }
-    diagnostics_.report(hb::common::severity::error, {file_name_, start_line, start_column},
+    diagnostics_.report(hb::common::severity::ERROR, {file_name_, start_line, start_column},
                         "this 'translate_off' region has no matching 'translate_on'");
 }
 
@@ -288,7 +277,7 @@ void lexer::skip_block_comment(int start_line, int start_column)
 {
     while (true) {
         if (pos_ >= text_.size()) {
-            diagnostics_.report(hb::common::severity::error, {file_name_, start_line, start_column},
+            diagnostics_.report(hb::common::severity::ERROR, {file_name_, start_line, start_column},
                                 "unterminated block comment");
             return;
         }
@@ -336,9 +325,9 @@ token lexer::make_token(token_kind kind, std::size_t start, int start_line, int 
 
 token lexer::error_at(std::size_t start, int start_line, int start_column, std::string message)
 {
-    diagnostics_.report(hb::common::severity::error, {file_name_, start_line, start_column},
+    diagnostics_.report(hb::common::severity::ERROR, {file_name_, start_line, start_column},
                         std::move(message));
-    return make_token(token_kind::error, start, start_line, start_column);
+    return make_token(token_kind::ERROR, start, start_line, start_column);
 }
 
 token lexer::next()
@@ -352,7 +341,7 @@ token lexer::next()
     int start_column = column_;
 
     if (pos_ >= text_.size()) {
-        return make_token(token_kind::end_of_file, start, start_line, start_column);
+        return make_token(token_kind::END_OF_FILE, start, start_line, start_column);
     }
 
     char c = peek();
@@ -373,10 +362,10 @@ token lexer::next()
             advance();
             advance();
             advance();
-            return make_token(token_kind::character_literal, start, start_line, start_column);
+            return make_token(token_kind::CHARACTER_LITERAL, start, start_line, start_column);
         }
         advance();
-        return make_token(token_kind::apostrophe, start, start_line, start_column);
+        return make_token(token_kind::APOSTROPHE, start, start_line, start_column);
     }
     return lex_delimiter();
 }
@@ -391,12 +380,12 @@ token lexer::lex_identifier_or_keyword()
     }
     std::string_view spelling = text_.substr(start, pos_ - start);
 
-    if (peek() == '"' && is_bit_string_prefix(to_lower_copy(spelling))) {
+    if (peek() == '"' && is_bit_string_prefix(to_lower(spelling))) {
         return lex_bit_string_literal(spelling, start, start_line, start_column);
     }
 
-    auto it = keyword_table().find(to_lower_copy(spelling));
-    token_kind kind = it != keyword_table().end() ? it->second : token_kind::identifier;
+    auto it = keyword_table().find(to_lower(spelling));
+    token_kind kind = it != keyword_table().end() ? it->second : token_kind::IDENTIFIER;
     return make_token(kind, start, start_line, start_column);
 }
 
@@ -424,7 +413,7 @@ token lexer::lex_extended_identifier()
     if (pos_ - start < 3) {
         return error_at(start, start_line, start_column, "empty extended identifier");
     }
-    return make_token(token_kind::identifier, start, start_line, start_column);
+    return make_token(token_kind::IDENTIFIER, start, start_line, start_column);
 }
 
 token lexer::lex_number()
@@ -453,7 +442,7 @@ token lexer::lex_number()
             }
             scan_digit_run(false);
         }
-        return make_token(token_kind::based_literal, start, start_line, start_column);
+        return make_token(token_kind::BASED_LITERAL, start, start_line, start_column);
     }
 
     if (peek() == '.' && is_ascii_digit(peek(1))) {
@@ -467,7 +456,7 @@ token lexer::lex_number()
         }
         scan_digit_run(false);
     }
-    return make_token(token_kind::decimal_literal, start, start_line, start_column);
+    return make_token(token_kind::DECIMAL_LITERAL, start, start_line, start_column);
 }
 
 token lexer::lex_string_literal()
@@ -491,7 +480,7 @@ token lexer::lex_string_literal()
         }
         advance();
     }
-    return make_token(token_kind::string_literal, start, start_line, start_column);
+    return make_token(token_kind::STRING_LITERAL, start, start_line, start_column);
 }
 
 token lexer::lex_bit_string_literal(std::string_view prefix, std::size_t start, int start_line,
@@ -506,7 +495,7 @@ token lexer::lex_bit_string_literal(std::string_view prefix, std::size_t start, 
         return error_at(start, start_line, start_column, "unterminated bit string literal");
     }
     advance(); // closing quote
-    return make_token(token_kind::bit_string_literal, start, start_line, start_column);
+    return make_token(token_kind::BIT_STRING_LITERAL, start, start_line, start_column);
 }
 
 token lexer::lex_delimiter()
@@ -518,102 +507,102 @@ token lexer::lex_delimiter()
 
     switch (c) {
     case '&':
-        return make_token(token_kind::ampersand, start, start_line, start_column);
+        return make_token(token_kind::AMPERSAND, start, start_line, start_column);
     case '(':
-        return make_token(token_kind::left_paren, start, start_line, start_column);
+        return make_token(token_kind::LEFT_PAREN, start, start_line, start_column);
     case ')':
-        return make_token(token_kind::right_paren, start, start_line, start_column);
+        return make_token(token_kind::RIGHT_PAREN, start, start_line, start_column);
     case '*':
         if (peek() == '*') {
             advance();
-            return make_token(token_kind::double_star, start, start_line, start_column);
+            return make_token(token_kind::DOUBLE_STAR, start, start_line, start_column);
         }
-        return make_token(token_kind::star, start, start_line, start_column);
+        return make_token(token_kind::STAR, start, start_line, start_column);
     case '+':
-        return make_token(token_kind::plus, start, start_line, start_column);
+        return make_token(token_kind::PLUS, start, start_line, start_column);
     case ',':
-        return make_token(token_kind::comma, start, start_line, start_column);
+        return make_token(token_kind::COMMA, start, start_line, start_column);
     case '-':
-        return make_token(token_kind::minus, start, start_line, start_column);
+        return make_token(token_kind::MINUS, start, start_line, start_column);
     case '.':
-        return make_token(token_kind::dot, start, start_line, start_column);
+        return make_token(token_kind::DOT, start, start_line, start_column);
     case '/':
         if (peek() == '=') {
             advance();
-            return make_token(token_kind::not_equal, start, start_line, start_column);
+            return make_token(token_kind::NOT_EQUAL, start, start_line, start_column);
         }
-        return make_token(token_kind::slash, start, start_line, start_column);
+        return make_token(token_kind::SLASH, start, start_line, start_column);
     case ':':
         if (peek() == '=') {
             advance();
-            return make_token(token_kind::colon_eq, start, start_line, start_column);
+            return make_token(token_kind::COLON_EQ, start, start_line, start_column);
         }
-        return make_token(token_kind::colon, start, start_line, start_column);
+        return make_token(token_kind::COLON, start, start_line, start_column);
     case ';':
-        return make_token(token_kind::semicolon, start, start_line, start_column);
+        return make_token(token_kind::SEMICOLON, start, start_line, start_column);
     case '<':
         if (peek() == '=') {
             advance();
-            return make_token(token_kind::less_eq, start, start_line, start_column);
+            return make_token(token_kind::LESS_EQ, start, start_line, start_column);
         }
         if (peek() == '>') {
             advance();
-            return make_token(token_kind::box, start, start_line, start_column);
+            return make_token(token_kind::BOX, start, start_line, start_column);
         }
         if (peek() == '<') {
             advance();
-            return make_token(token_kind::double_lt, start, start_line, start_column);
+            return make_token(token_kind::DOUBLE_LT, start, start_line, start_column);
         }
-        return make_token(token_kind::less, start, start_line, start_column);
+        return make_token(token_kind::LESS, start, start_line, start_column);
     case '=':
         if (peek() == '>') {
             advance();
-            return make_token(token_kind::arrow, start, start_line, start_column);
+            return make_token(token_kind::ARROW, start, start_line, start_column);
         }
-        return make_token(token_kind::equal, start, start_line, start_column);
+        return make_token(token_kind::EQUAL, start, start_line, start_column);
     case '>':
         if (peek() == '=') {
             advance();
-            return make_token(token_kind::greater_eq, start, start_line, start_column);
+            return make_token(token_kind::GREATER_EQ, start, start_line, start_column);
         }
         if (peek() == '>') {
             advance();
-            return make_token(token_kind::double_gt, start, start_line, start_column);
+            return make_token(token_kind::DOUBLE_GT, start, start_line, start_column);
         }
-        return make_token(token_kind::greater, start, start_line, start_column);
+        return make_token(token_kind::GREATER, start, start_line, start_column);
     case '|':
-        return make_token(token_kind::bar, start, start_line, start_column);
+        return make_token(token_kind::BAR, start, start_line, start_column);
     case '[':
-        return make_token(token_kind::left_bracket, start, start_line, start_column);
+        return make_token(token_kind::LEFT_BRACKET, start, start_line, start_column);
     case ']':
-        return make_token(token_kind::right_bracket, start, start_line, start_column);
+        return make_token(token_kind::RIGHT_BRACKET, start, start_line, start_column);
     case '?':
         if (peek() == '=') {
             advance();
-            return make_token(token_kind::question_eq, start, start_line, start_column);
+            return make_token(token_kind::QUESTION_EQ, start, start_line, start_column);
         }
         if (peek() == '/' && peek(1) == '=') {
             advance();
             advance();
-            return make_token(token_kind::question_not_eq, start, start_line, start_column);
+            return make_token(token_kind::QUESTION_NOT_EQ, start, start_line, start_column);
         }
         if (peek() == '<') {
             advance();
             if (peek() == '=') {
                 advance();
-                return make_token(token_kind::question_less_eq, start, start_line, start_column);
+                return make_token(token_kind::QUESTION_LESS_EQ, start, start_line, start_column);
             }
-            return make_token(token_kind::question_less, start, start_line, start_column);
+            return make_token(token_kind::QUESTION_LESS, start, start_line, start_column);
         }
         if (peek() == '>') {
             advance();
             if (peek() == '=') {
                 advance();
-                return make_token(token_kind::question_greater_eq, start, start_line, start_column);
+                return make_token(token_kind::QUESTION_GREATER_EQ, start, start_line, start_column);
             }
-            return make_token(token_kind::question_greater, start, start_line, start_column);
+            return make_token(token_kind::QUESTION_GREATER, start, start_line, start_column);
         }
-        return make_token(token_kind::question, start, start_line, start_column);
+        return make_token(token_kind::QUESTION, start, start_line, start_column);
     default:
         return error_at(start, start_line, start_column,
                         std::format("unexpected character '{}'", c));

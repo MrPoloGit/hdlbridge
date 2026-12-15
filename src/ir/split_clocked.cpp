@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ir/split_clocked.hpp"
 
+#include "ir/walk.hpp"
+
 #include <algorithm>
-#include <cctype>
 #include <cstring>
 #include <format>
 #include <unordered_map>
 #include <unordered_set>
+
+#include "common/case.hpp"
 
 namespace hb::ir
 {
@@ -17,38 +20,15 @@ namespace
 
 using name_set = std::unordered_set<std::string>; // lowercase: VHDL names ignore case
 
-std::string lower(std::string_view name)
-{
-    std::string out(name);
-    for (char &c : out) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return out;
-}
-
-template <typename Fn> void for_each_child(const expr &e, Fn &&fn)
-{
-    for (const expr *child : {e.a, e.b, e.c, e.slice_hi_expr, e.slice_lo_expr}) {
-        if (child) {
-            fn(*child);
-        }
-    }
-    for (const std::span<expr *> list : {e.args, e.keys}) {
-        for (const expr *child : list) {
-            if (child) {
-                fn(*child);
-            }
-        }
-    }
-}
+using hb::common::to_lower;
 
 void names_in(const expr *e, name_set &out)
 {
     if (!e) {
         return;
     }
-    if (e->kind == expr_kind::name) {
-        out.insert(lower(e->text));
+    if (e->kind == expr_kind::NAME) {
+        out.insert(to_lower(e->text));
     }
     for_each_child(*e, [&](const expr &child) { names_in(&child, out); });
 }
@@ -56,41 +36,26 @@ void names_in(const expr *e, name_set &out)
 // The signal or variable a deep assignment target belongs to, or null.
 const expr *root_of(const expr *e)
 {
-    while (e && (e->kind == expr_kind::index || e->kind == expr_kind::slice ||
-                 e->kind == expr_kind::field)) {
+    while (e && (e->kind == expr_kind::INDEX || e->kind == expr_kind::SLICE ||
+                 e->kind == expr_kind::FIELD)) {
         e = e->a;
     }
-    return e && e->kind == expr_kind::name ? e : nullptr;
+    return e && e->kind == expr_kind::NAME ? e : nullptr;
 }
 
 std::string target_name(const stmt &s)
 {
     if (!s.target_expr) {
-        return lower(s.target);
+        return to_lower(s.target);
     }
     const expr *root = root_of(s.target_expr);
-    return root ? lower(root->text) : std::string();
+    return root ? to_lower(root->text) : std::string();
 }
 
 bool writes_whole(const stmt &s)
 {
     return !s.index && s.field.empty() &&
-           (!s.target_expr || s.target_expr->kind == expr_kind::name);
-}
-
-// Calls 'fn' for every statement, however deeply nested.
-template <typename Fn> void for_each_stmt(std::span<stmt *const> body, Fn &&fn)
-{
-    for (const stmt *s : body) {
-        fn(*s);
-        for (const if_branch &b : s->branches) {
-            for_each_stmt(b.body, fn);
-        }
-        for (const case_choice &c : s->cases) {
-            for_each_stmt(c.body, fn);
-        }
-        for_each_stmt(s->body, fn);
-    }
+           (!s.target_expr || s.target_expr->kind == expr_kind::NAME);
 }
 
 // The names a statement's own expressions read; a target's root is written, not read.
@@ -110,7 +75,7 @@ void reads_of(const stmt &s, name_set &out)
     for (const expr *arg : s.assert_args) {
         names_in(arg, out);
     }
-    for (const expr *e = s.target_expr; e && e->kind != expr_kind::name; e = e->a) {
+    for (const expr *e = s.target_expr; e && e->kind != expr_kind::NAME; e = e->a) {
         for (const expr *bound : {e->b, e->slice_hi_expr, e->slice_lo_expr}) {
             names_in(bound, out);
         }
@@ -121,7 +86,7 @@ void names_used(std::span<stmt *const> body, name_set &out)
 {
     for_each_stmt(body, [&](const stmt &s) {
         reads_of(s, out);
-        if (s.kind == stmt_kind::assign) {
+        if (s.kind == stmt_kind::ASSIGN) {
             out.insert(target_name(s));
         }
     });
@@ -141,7 +106,7 @@ void find_early_reads(std::span<stmt *const> body, name_set &assigned, name_set 
         name_set reads;
         reads_of(*s, reads);
         read(reads);
-        if (s->kind == stmt_kind::assign) {
+        if (s->kind == stmt_kind::ASSIGN) {
             if (writes_whole(*s)) {
                 assigned.insert(target_name(*s));
             }
@@ -160,7 +125,7 @@ void find_early_reads(std::span<stmt *const> body, name_set &assigned, name_set 
             find_early_reads(c.body, paths.back(), early);
             complete = complete || c.is_others;
         }
-        if (s->kind == stmt_kind::for_loop) {
+        if (s->kind == stmt_kind::FOR_LOOP) {
             name_set inside = assigned;
             find_early_reads(s->body, inside, early);
         }
@@ -198,7 +163,7 @@ bool same_expr(const expr *a, const expr *b)
 
 bool same_target(const stmt &a, const stmt &b)
 {
-    return lower(a.target) == lower(b.target) && a.field == b.field &&
+    return to_lower(a.target) == to_lower(b.target) && a.field == b.field &&
            same_expr(a.index, b.index) && same_expr(a.target_expr, b.target_expr);
 }
 
@@ -217,19 +182,19 @@ class splitter
     splitter(module &m, hb::common::arena &arena) : module_(m), arena_(arena)
     {
         for (const port &p : m.ports) {
-            taken_.insert(lower(p.name));
+            taken_.insert(to_lower(p.name));
         }
         for (const generic &g : m.generics) {
-            taken_.insert(lower(g.name));
-            constants_.insert(lower(g.name));
+            taken_.insert(to_lower(g.name));
+            constants_.insert(to_lower(g.name));
         }
         for (const function &f : m.functions) {
-            taken_.insert(lower(f.name));
+            taken_.insert(to_lower(f.name));
         }
         for (const enum_type &e : m.enum_types) {
             for (std::string_view literal : e.literals) {
-                taken_.insert(lower(literal));
-                constants_.insert(lower(literal));
+                taken_.insert(to_lower(literal));
+                constants_.insert(to_lower(literal));
             }
         }
         collect_taken(m);
@@ -252,22 +217,22 @@ class splitter
     void collect_taken(const region &r)
     {
         for (const signal &s : r.signals) {
-            taken_.insert(lower(s.name));
+            taken_.insert(to_lower(s.name));
         }
         for (const localparam &p : r.localparams) {
-            taken_.insert(lower(p.name));
+            taken_.insert(to_lower(p.name));
         }
         for (const instance &i : r.instances) {
-            taken_.insert(lower(i.label));
+            taken_.insert(to_lower(i.label));
         }
         for (const process &p : r.processes) {
             for (const signal &s : p.locals) {
-                taken_.insert(lower(s.name));
+                taken_.insert(to_lower(s.name));
             }
         }
         for (const generate *g : r.generates) {
-            taken_.insert(lower(g->label));
-            taken_.insert(lower(g->genvar));
+            taken_.insert(to_lower(g->label));
+            taken_.insert(to_lower(g->genvar));
             for (const generate_arm &arm : g->arms) {
                 collect_taken(arm.body);
             }
@@ -279,7 +244,7 @@ class splitter
         scope_.push_back(&r);
         name_set outer_constants = constants_;
         for (const localparam &p : r.localparams) {
-            constants_.insert(lower(p.name));
+            constants_.insert(to_lower(p.name));
         }
 
         std::vector<process> processes;
@@ -293,7 +258,7 @@ class splitter
         for (generate *g : r.generates) {
             name_set here = constants_;
             if (!g->genvar.empty()) {
-                constants_.insert(lower(g->genvar));
+                constants_.insert(to_lower(g->genvar));
             }
             for (generate_arm &arm : g->arms) {
                 visit(arm.body);
@@ -307,19 +272,19 @@ class splitter
     const type *declared_type(const process &p, const std::string &name) const
     {
         for (const signal &s : p.locals) {
-            if (lower(s.name) == name) {
+            if (to_lower(s.name) == name) {
                 return &s.kind;
             }
         }
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
             for (const signal &s : (*it)->signals) {
-                if (lower(s.name) == name) {
+                if (to_lower(s.name) == name) {
                     return &s.kind;
                 }
             }
         }
         for (const port &port : module_.ports) {
-            if (lower(port.name) == name) {
+            if (to_lower(port.name) == name) {
                 return &port.kind;
             }
         }
@@ -339,7 +304,7 @@ class splitter
             for (const expr *e : {a.index, a.value, a.target_expr}) {
                 names_in(e, used);
             }
-            used.insert(lower(a.target));
+            used.insert(to_lower(a.target));
         }
         for (const instance &i : r.instances) {
             for (const std::span<connection> list : {i.generics, i.ports}) {
@@ -373,7 +338,7 @@ class splitter
         if (!fixed(s.index)) {
             return false;
         }
-        for (const expr *e = s.target_expr; e && e->kind != expr_kind::name; e = e->a) {
+        for (const expr *e = s.target_expr; e && e->kind != expr_kind::NAME; e = e->a) {
             if (!fixed(e->b) || !fixed(e->slice_hi_expr) || !fixed(e->slice_lo_expr)) {
                 return false;
             }
@@ -388,10 +353,10 @@ class splitter
         name_set variables;
         std::string why;
         for_each_stmt(clocked, [&](const stmt &s) {
-            if (s.kind == stmt_kind::assert_stmt) {
+            if (s.kind == stmt_kind::ASSERT_STMT) {
                 why = "moving its assertion would change when it fires";
             }
-            if (s.kind != stmt_kind::assign) {
+            if (s.kind != stmt_kind::ASSIGN) {
                 return;
             }
             std::string name = target_name(s);
@@ -423,7 +388,7 @@ class splitter
             names_in(b.condition, reset_reads);
             for_each_stmt(b.body, [&](const stmt &s) {
                 reads_of(s, reset_reads);
-                if (s.kind == stmt_kind::assign && s.is_variable) {
+                if (s.kind == stmt_kind::ASSIGN && s.is_variable) {
                     out.reset_variables.insert(target_name(s));
                 }
             });
@@ -442,7 +407,7 @@ class splitter
                 out.registers.insert(name);
                 continue;
             }
-            auto is_named = [&](const signal &s) { return lower(s.name) == name; };
+            auto is_named = [&](const signal &s) { return to_lower(s.name) == name; };
             bool local = std::any_of(p.locals.begin(), p.locals.end(), is_named);
             if (!local && (std::none_of(r.signals.begin(), r.signals.end(), is_named) ||
                            used_elsewhere(r, p, name))) {
@@ -470,10 +435,10 @@ class splitter
     std::string_view next_name(std::string_view name)
     {
         std::string next = std::format("{}__next", name);
-        for (int i = 2; taken_.contains(lower(next)); ++i) {
+        for (int i = 2; taken_.contains(to_lower(next)); ++i) {
             next = std::format("{}__next{}", name, i);
         }
-        taken_.insert(lower(next));
+        taken_.insert(to_lower(next));
         return copy(next);
     }
 
@@ -485,8 +450,8 @@ class splitter
             return nullptr;
         }
         expr *out = arena_.make<expr>(*e);
-        if (e->kind == expr_kind::name) {
-            if (auto it = reads.find(lower(e->text)); it != reads.end()) {
+        if (e->kind == expr_kind::NAME) {
+            if (auto it = reads.find(to_lower(e->text)); it != reads.end()) {
                 out->text = it->second;
             }
         }
@@ -513,7 +478,7 @@ class splitter
     expr *retarget(const expr *e, std::string_view root, const renames &reads)
     {
         expr *out = arena_.make<expr>(*e);
-        if (e->kind == expr_kind::name) {
+        if (e->kind == expr_kind::NAME) {
             out->text = root;
             return out;
         }
@@ -531,7 +496,7 @@ class splitter
         std::vector<stmt *> out;
         for (const stmt *s : body) {
             stmt *n = arena_.make<stmt>(*s);
-            if (s->kind == stmt_kind::assign) {
+            if (s->kind == stmt_kind::ASSIGN) {
                 auto it = targets.find(target_name(*s));
                 if (it != targets.end()) {
                     n->target = it->second;
@@ -592,7 +557,7 @@ class splitter
     expr *name_expr(std::string_view text)
     {
         expr *e = arena_.make<expr>();
-        e->kind = expr_kind::name;
+        e->kind = expr_kind::NAME;
         e->text = text;
         return e;
     }
@@ -600,7 +565,7 @@ class splitter
     stmt *assign(std::string_view target, expr *value)
     {
         stmt *s = arena_.make<stmt>();
-        s->kind = stmt_kind::assign;
+        s->kind = stmt_kind::ASSIGN;
         s->target = target;
         s->value = value;
         return s;
@@ -632,7 +597,7 @@ class splitter
                 load->value = retarget(s->target_expr, next, {});
             } else {
                 expr *part = arena_.make<expr>();
-                part->kind = s->index ? expr_kind::index : expr_kind::field;
+                part->kind = s->index ? expr_kind::INDEX : expr_kind::FIELD;
                 part->a = name_expr(next);
                 part->b = s->index;
                 part->text = s->field;
@@ -645,7 +610,7 @@ class splitter
     void split(const region &r, const process &p, std::vector<process> &processes,
                std::vector<signal> &signals)
     {
-        if (p.kind != process_kind::ff) {
+        if (p.kind != process_kind::FF) {
             processes.push_back(p);
             return;
         }
@@ -708,7 +673,7 @@ class splitter
             branches.push_back({nullptr, hb::common::make_array<stmt *>(arena_, loads),
                                 p.body.front()->branches.back().line});
             stmt *chain = arena_.make<stmt>();
-            chain->kind = stmt_kind::if_stmt;
+            chain->kind = stmt_kind::IF_STMT;
             chain->line = p.body.front()->line;
             chain->branches = hb::common::make_array<if_branch>(arena_, branches);
             ff.body = hb::common::make_array<stmt *>(arena_, std::vector<stmt *>{chain});
@@ -721,13 +686,13 @@ class splitter
     {
         for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
             for (const signal &s : (*it)->signals) {
-                if (lower(s.name) == name) {
+                if (to_lower(s.name) == name) {
                     return s.name;
                 }
             }
         }
         for (const port &p : module_.ports) {
-            if (lower(p.name) == name) {
+            if (to_lower(p.name) == name) {
                 return p.name;
             }
         }

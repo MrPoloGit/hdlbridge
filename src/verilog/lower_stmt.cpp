@@ -92,7 +92,7 @@ void lowerer::lower_statement(const stmt &s, std::vector<hb::ir::stmt *> &out, p
 hb::ir::stmt *lowerer::assignment(const target &to, hb::ir::expr *value, location loc)
 {
     auto *s = arena_.make<hb::ir::stmt>();
-    s->kind = ir_kind::assign;
+    s->kind = ir_kind::ASSIGN;
     s->target = to.signal->name;
     s->target_expr = to.select;
     s->is_variable = to.signal->is_temporary;
@@ -135,7 +135,7 @@ void lowerer::lower_assignment(const stmt &s, std::vector<hb::ir::stmt *> &out, 
         unique_name(std::format("{}_cat", targets.front().signal->name)), {total, false}, s.loc);
     process_locals_.push_back(temp);
     auto *store = arena_.make<hb::ir::stmt>();
-    store->kind = ir_kind::assign;
+    store->kind = ir_kind::ASSIGN;
     store->target = temp.name;
     store->value = value;
     store->is_variable = true;
@@ -168,7 +168,7 @@ void lowerer::lower_if(const stmt &s, std::vector<hb::ir::stmt *> &out, process_
         branches.push_back(otherwise);
     }
     auto *result = arena_.make<hb::ir::stmt>();
-    result->kind = ir_kind::if_stmt;
+    result->kind = ir_kind::IF_STMT;
     result->branches = hb::common::make_array<hb::ir::if_branch>(arena_, branches);
     result->line = line_of(s.loc);
     out.push_back(result);
@@ -239,7 +239,7 @@ bool lowerer::lower_exact_case(const stmt &s, hb::ir::stmt &result, const expres
             }
         }
     }
-    result.kind = ir_kind::case_stmt;
+    result.kind = ir_kind::CASE_STMT;
     result.selector = lower_expr(*s.value, type.width, type.is_signed);
     std::vector<hb::ir::case_choice> choices;
     for (const case_item &item : s.items) {
@@ -301,7 +301,7 @@ bool lowerer::lower_pattern_case(const stmt &s, hb::ir::stmt &result, const expr
             patterns.back().push_back(bits);
         }
     }
-    result.kind = ir_kind::case_stmt;
+    result.kind = ir_kind::CASE_STMT;
     result.is_matching = true;
     result.selector = lower_expr(*s.value, type.width, type.is_signed);
     std::vector<hb::ir::case_choice> choices;
@@ -403,11 +403,11 @@ void lowerer::close_case(const stmt &s, hb::ir::stmt &result, const expression_t
         return;
     }
     bool is_covered =
-        result.kind == ir_kind::case_stmt ? is_exhaustive(result) : covers_all_values(s, type);
+        result.kind == ir_kind::CASE_STMT ? is_exhaustive(result) : covers_all_values(s, type);
     if (!is_covered && !s.is_full_case) {
         return;
     }
-    if (result.kind == ir_kind::case_stmt) {
+    if (result.kind == ir_kind::CASE_STMT) {
         result.cases.back().is_others = true;
         result.cases.back().values = {};
     } else if (result.branches.size() > 1) {
@@ -434,7 +434,7 @@ hb::ir::expr *lowerer::match_condition(const stmt &s, const expr &value,
     if (!has_unknown) {
         hb::ir::expr *item = lower_expr(value, type.width, type.is_signed);
         bool is_flipped = s.value->kind == expr_kind::NUMBER;
-        return binary(hb::ir::binary_op::eq, is_flipped ? item : selector,
+        return binary(hb::ir::binary_op::EQ, is_flipped ? item : selector,
                       is_flipped ? selector : item, one, type.is_signed);
     }
     std::string bits(lower_number(value, type.width, type.is_signed)->text);
@@ -447,9 +447,9 @@ hb::ir::expr *lowerer::match_condition(const stmt &s, const expr &value,
         mask[i] = is_wild ? '0' : '1';
         bits[i] = is_wild ? '0' : bits[i];
     }
-    hb::ir::expr *masked = binary(hb::ir::binary_op::logical_and, selector,
+    hb::ir::expr *masked = binary(hb::ir::binary_op::LOGICAL_AND, selector,
                                   literal(keep(mask), type.width), type.width, false);
-    return binary(hb::ir::binary_op::eq, masked, literal(keep(bits), type.width), one, false);
+    return binary(hb::ir::binary_op::EQ, masked, literal(keep(bits), type.width), one, false);
 }
 
 // Everything else is Verilog's own meaning: the first item that matches, in order.
@@ -467,7 +467,7 @@ void lowerer::lower_matching_case(const stmt &s, hb::ir::stmt &result, const exp
         for (const expr *value : item.values) {
             hb::ir::expr *test = match_condition(s, *value, type);
             branch.condition = branch.condition
-                                   ? binary(hb::ir::binary_op::logical_or, branch.condition, test,
+                                   ? binary(hb::ir::binary_op::LOGICAL_OR, branch.condition, test,
                                             constant_amount(1), false)
                                    : test;
         }
@@ -481,7 +481,7 @@ void lowerer::lower_matching_case(const stmt &s, hb::ir::stmt &result, const exp
         otherwise.line = line_of(fallback->loc);
         branches.push_back(otherwise);
     }
-    result.kind = ir_kind::if_stmt;
+    result.kind = ir_kind::IF_STMT;
     if (branches.size() == 1 && !branches.front().condition) {
         hb::ir::expr *always = literal("1", constant_amount(1));
         branches.front().condition = always;

@@ -43,10 +43,10 @@ HB_TEST(parser_parses_entity_with_ports)
     HB_EXPECT(file.entities[0]->name == "counter");
     HB_EXPECT(file.entities[0]->ports.size() == 2);
     HB_EXPECT(file.entities[0]->ports[0].name == "clk");
-    HB_EXPECT(file.entities[0]->ports[0].mode == port_mode::in_mode);
+    HB_EXPECT(file.entities[0]->ports[0].mode == port_mode::IN_MODE);
     HB_EXPECT(file.entities[0]->ports[0].type.name == "std_logic");
     HB_EXPECT(file.entities[0]->ports[1].name == "count");
-    HB_EXPECT(file.entities[0]->ports[1].mode == port_mode::out_mode);
+    HB_EXPECT(file.entities[0]->ports[1].mode == port_mode::OUT_MODE);
     HB_EXPECT(file.entities[0]->ports[1].type.name == "std_logic_vector");
     HB_EXPECT(file.entities[0]->ports[1].type.constraint_text == "(3 downto 0)");
 }
@@ -61,7 +61,7 @@ HB_TEST(parser_expands_shared_mode_and_type_across_names)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(file.entities[0]->ports.size() == 3);
     HB_EXPECT(file.entities[0]->ports[2].name == "c");
-    HB_EXPECT(file.entities[0]->ports[2].mode == port_mode::in_mode);
+    HB_EXPECT(file.entities[0]->ports[2].mode == port_mode::IN_MODE);
 }
 
 HB_TEST(parser_parses_process_with_if_elsif_else_and_signal_assignments)
@@ -84,22 +84,22 @@ HB_TEST(parser_parses_process_with_if_elsif_else_and_signal_assignments)
     HB_EXPECT(arch.processes[0].body.size() == 1);
 
     const hb::vhdl::stmt &if_stmt = *arch.processes[0].body[0];
-    HB_EXPECT(if_stmt.kind == stmt_kind::if_stmt);
+    HB_EXPECT(if_stmt.kind == stmt_kind::IF_STMT);
     HB_EXPECT(if_stmt.branches.size() == 2); // 'if' and 'elsif'; no trailing 'else'
 
     const hb::vhdl::stmt &reset_assign = *if_stmt.branches[0].body[0];
-    HB_EXPECT(reset_assign.kind == stmt_kind::assign);
+    HB_EXPECT(reset_assign.kind == stmt_kind::ASSIGN);
     HB_EXPECT(reset_assign.target == "count_i");
-    HB_EXPECT(reset_assign.value->kind == expr_kind::others_fill);
+    HB_EXPECT(reset_assign.value->kind == expr_kind::OTHERS_FILL);
 
     const hb::vhdl::expr &clock_cond = *if_stmt.branches[1].condition;
-    HB_EXPECT(clock_cond.kind == expr_kind::call);
+    HB_EXPECT(clock_cond.kind == expr_kind::CALL);
     HB_EXPECT(clock_cond.callee == "rising_edge");
     HB_EXPECT(clock_cond.args.size() == 1);
 
     const hb::vhdl::stmt &incr_assign = *if_stmt.branches[1].body[0];
-    HB_EXPECT(incr_assign.value->kind == expr_kind::binary);
-    HB_EXPECT(incr_assign.value->bop == binary_op::add);
+    HB_EXPECT(incr_assign.value->kind == expr_kind::BINARY);
+    HB_EXPECT(incr_assign.value->bop == binary_op::ADD);
 }
 
 HB_TEST(parser_parses_concurrent_signal_assignment)
@@ -112,8 +112,8 @@ HB_TEST(parser_parses_concurrent_signal_assignment)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(file.architectures[0]->assigns.size() == 1);
     HB_EXPECT(file.architectures[0]->assigns[0].target == "y");
-    HB_EXPECT(file.architectures[0]->assigns[0].value->kind == expr_kind::binary);
-    HB_EXPECT(file.architectures[0]->assigns[0].value->bop == binary_op::logical_or);
+    HB_EXPECT(file.architectures[0]->assigns[0].value->kind == expr_kind::BINARY);
+    HB_EXPECT(file.architectures[0]->assigns[0].value->bop == binary_op::LOGICAL_OR);
 }
 
 HB_TEST(parser_parses_labeled_process_and_concatenation)
@@ -127,7 +127,7 @@ HB_TEST(parser_parses_labeled_process_and_concatenation)
     HB_EXPECT(file.architectures[0]->processes.size() == 1);
     HB_EXPECT(file.architectures[0]->processes[0].sensitivity.size() == 2);
     const hb::vhdl::stmt &assign = *file.architectures[0]->processes[0].body[0];
-    HB_EXPECT(assign.value->bop == binary_op::concat);
+    HB_EXPECT(assign.value->bop == binary_op::CONCAT);
 }
 
 HB_TEST(parser_reports_unsupported_statement_and_recovers)
@@ -219,7 +219,7 @@ HB_TEST(parser_parses_case_statement_with_multiple_choices_and_others)
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::vhdl::stmt &s = *file.architectures[0]->processes[0].body[0];
-    HB_EXPECT(s.kind == stmt_kind::case_stmt);
+    HB_EXPECT(s.kind == stmt_kind::CASE_STMT);
     HB_EXPECT(s.cases.size() == 3);
     HB_EXPECT(s.cases[0].values.size() == 2);
     HB_EXPECT(s.cases[1].values.size() == 1);
@@ -233,7 +233,7 @@ HB_TEST(parser_parses_wait_until_statement)
     std::string vhdl_src = read_vhdl_snippet("parser/parser_parses_wait_until_statement.vhd");
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(file.architectures[0]->processes[0].body[0]->kind == stmt_kind::wait_until);
+    HB_EXPECT(file.architectures[0]->processes[0].body[0]->kind == stmt_kind::WAIT_UNTIL);
 }
 
 HB_TEST(parser_rejects_unconditional_wait)
@@ -295,7 +295,7 @@ HB_TEST(parser_parses_a_shared_variable_s_memory_initial_value)
     HB_EXPECT(!diagnostics.has_errors());
     const expr *v = file.architectures[0]->shared_variables[0].default_value;
     HB_EXPECT(v != nullptr);
-    HB_EXPECT(v->kind == expr_kind::others_fill);
+    HB_EXPECT(v->kind == expr_kind::OTHERS_FILL);
 }
 
 HB_TEST(parser_parses_binary_vector_literal)
@@ -305,7 +305,7 @@ HB_TEST(parser_parses_binary_vector_literal)
     std::string vhdl_src = read_vhdl_snippet("parser/parser_parses_binary_vector_literal.vhd");
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(file.architectures[0]->assigns[0].value->kind == expr_kind::vector_literal);
+    HB_EXPECT(file.architectures[0]->assigns[0].value->kind == expr_kind::VECTOR_LITERAL);
     HB_EXPECT(file.architectures[0]->assigns[0].value->text == "\"0110\"");
 }
 
@@ -316,7 +316,7 @@ HB_TEST(parser_parses_a_hex_bit_string_literal)
     std::string vhdl_src = read_vhdl_snippet("parser/parser_parses_a_hex_bit_string_literal.vhd");
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(file.architectures[0]->assigns[0].value->kind == expr_kind::vector_literal);
+    HB_EXPECT(file.architectures[0]->assigns[0].value->kind == expr_kind::VECTOR_LITERAL);
     HB_EXPECT(file.architectures[0]->assigns[0].value->text == "\"11111111\"");
 }
 
@@ -383,13 +383,13 @@ HB_TEST(parser_parses_multiplying_operators_tighter_than_additive)
     HB_EXPECT(!diagnostics.has_errors());
     // Top-level operator is the *last* additive one: (a + (b*c)) - ((d/e mod f) rem g)
     const hb::vhdl::expr &top = *file.architectures[0]->assigns[0].value;
-    HB_EXPECT(top.kind == expr_kind::binary);
-    HB_EXPECT(top.bop == binary_op::sub);
-    HB_EXPECT(top.a->bop == binary_op::add);
-    HB_EXPECT(top.a->b->bop == binary_op::mul); // b * c
-    HB_EXPECT(top.b->bop == binary_op::rem);
-    HB_EXPECT(top.b->a->bop == binary_op::mod);
-    HB_EXPECT(top.b->a->a->bop == binary_op::div); // d / e
+    HB_EXPECT(top.kind == expr_kind::BINARY);
+    HB_EXPECT(top.bop == binary_op::SUB);
+    HB_EXPECT(top.a->bop == binary_op::ADD);
+    HB_EXPECT(top.a->b->bop == binary_op::MUL); // b * c
+    HB_EXPECT(top.b->bop == binary_op::REM);
+    HB_EXPECT(top.b->a->bop == binary_op::MOD);
+    HB_EXPECT(top.b->a->a->bop == binary_op::DIV); // d / e
 }
 
 HB_TEST(parser_parses_leading_unary_minus)
@@ -400,10 +400,10 @@ HB_TEST(parser_parses_leading_unary_minus)
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::vhdl::expr &top = *file.architectures[0]->assigns[0].value;
-    HB_EXPECT(top.kind == expr_kind::binary);
-    HB_EXPECT(top.bop == binary_op::add);
-    HB_EXPECT(top.a->kind == expr_kind::unary);
-    HB_EXPECT(top.a->uop == unary_op::negate);
+    HB_EXPECT(top.kind == expr_kind::BINARY);
+    HB_EXPECT(top.bop == binary_op::ADD);
+    HB_EXPECT(top.a->kind == expr_kind::UNARY);
+    HB_EXPECT(top.a->uop == unary_op::NEGATE);
     HB_EXPECT(top.a->a->text == "a");
 }
 
@@ -415,7 +415,7 @@ HB_TEST(parser_treats_leading_unary_plus_as_a_no_op)
         read_vhdl_snippet("parser/parser_treats_leading_unary_plus_as_a_no_op.vhd");
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(file.architectures[0]->assigns[0].value->kind == expr_kind::name);
+    HB_EXPECT(file.architectures[0]->assigns[0].value->kind == expr_kind::NAME);
 }
 
 HB_TEST(parser_parses_abs_as_a_call_node_with_or_without_parens)
@@ -428,11 +428,11 @@ HB_TEST(parser_parses_abs_as_a_call_node_with_or_without_parens)
     HB_EXPECT(!diagnostics.has_errors());
     const hb::vhdl::expr &y1 = *file.architectures[0]->assigns[0].value;
     const hb::vhdl::expr &y2 = *file.architectures[0]->assigns[1].value;
-    HB_EXPECT(y1.kind == expr_kind::call);
+    HB_EXPECT(y1.kind == expr_kind::CALL);
     HB_EXPECT(y1.callee == "abs");
     HB_EXPECT(y1.args.size() == 1);
     HB_EXPECT(y1.args[0]->text == "a");
-    HB_EXPECT(y2.kind == expr_kind::call);
+    HB_EXPECT(y2.kind == expr_kind::CALL);
     HB_EXPECT(y2.callee == "abs");
     HB_EXPECT(y2.args[0]->text == "a");
 }
@@ -530,7 +530,7 @@ HB_TEST(parser_keeps_a_non_simple_range_bound_as_an_expression)
     const auto &type = file.entities[0]->ports[0].type;
     HB_EXPECT(type.has_constant_range);
     HB_EXPECT(type.first_bound_name.empty());
-    HB_EXPECT(type.first_expr->kind == expr_kind::binary);
+    HB_EXPECT(type.first_expr->kind == expr_kind::BINARY);
 }
 
 HB_TEST(parser_parses_an_enumeration_type_declaration)
@@ -559,10 +559,10 @@ HB_TEST(parser_parses_a_conditional_signal_assignment)
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::vhdl::expr &top = *file.architectures[0]->assigns[0].value;
-    HB_EXPECT(top.kind == expr_kind::cond);
+    HB_EXPECT(top.kind == expr_kind::COND);
     HB_EXPECT(top.b->text == "a");             // first waveform
-    HB_EXPECT(top.a->bop == binary_op::eq);    // 'sel = '1''
-    HB_EXPECT(top.c->kind == expr_kind::cond); // the rest of the chain
+    HB_EXPECT(top.a->bop == binary_op::EQ);    // 'sel = '1''
+    HB_EXPECT(top.c->kind == expr_kind::COND); // the rest of the chain
     HB_EXPECT(top.c->b->text == "b");
     HB_EXPECT(top.c->c->text == "c"); // the final, when-less default
 }
@@ -617,7 +617,7 @@ HB_TEST(parser_parses_a_memory_signal_s_positional_initial_value)
     HB_EXPECT(!diagnostics.has_errors());
     const expr *v = file.architectures[0]->signals[0].default_value;
     HB_EXPECT(v != nullptr);
-    HB_EXPECT(v->kind == expr_kind::array_aggregate);
+    HB_EXPECT(v->kind == expr_kind::ARRAY_AGGREGATE);
     HB_EXPECT(v->args.size() == 4);
     HB_EXPECT(v->args[0]->text == "\"00000001\"");
 }
@@ -632,7 +632,7 @@ HB_TEST(parser_parses_a_memory_signal_s_others_initial_value)
     HB_EXPECT(!diagnostics.has_errors());
     const expr *v = file.architectures[0]->signals[0].default_value;
     HB_EXPECT(v != nullptr);
-    HB_EXPECT(v->kind == expr_kind::others_fill);
+    HB_EXPECT(v->kind == expr_kind::OTHERS_FILL);
 }
 
 HB_TEST(parser_treats_a_single_parenthesized_default_as_plain_grouping)
@@ -645,7 +645,7 @@ HB_TEST(parser_treats_a_single_parenthesized_default_as_plain_grouping)
     HB_EXPECT(!diagnostics.has_errors());
     const expr *v = file.architectures[0]->signals[0].default_value;
     HB_EXPECT(v != nullptr);
-    HB_EXPECT(v->kind == expr_kind::bit_literal);
+    HB_EXPECT(v->kind == expr_kind::BIT_LITERAL);
 }
 
 HB_TEST(parser_leaves_default_value_null_with_no_initial_value)
@@ -669,7 +669,7 @@ HB_TEST(parser_parses_a_downto_array_range_with_a_named_bound)
     HB_EXPECT(!diagnostics.has_errors());
     const auto &t = file.architectures[0]->types[0];
     HB_EXPECT(!t.ascending);
-    HB_EXPECT(t.first_bound->kind == expr_kind::binary);
+    HB_EXPECT(t.first_bound->kind == expr_kind::BINARY);
     HB_EXPECT(t.first_bound->a->text == "DEPTH");
     HB_EXPECT(t.second_bound->text == "0");
 }
@@ -728,8 +728,8 @@ HB_TEST(parser_parses_a_record_field_read)
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::vhdl::expr &value = *file.architectures[0]->assigns[0].value;
-    HB_EXPECT(value.kind == expr_kind::field);
-    HB_EXPECT(value.a->kind == expr_kind::name);
+    HB_EXPECT(value.kind == expr_kind::FIELD);
+    HB_EXPECT(value.a->kind == expr_kind::NAME);
     HB_EXPECT(value.a->text == "ctrl");
     HB_EXPECT(value.text == "valid");
 }
@@ -1034,7 +1034,7 @@ HB_TEST(parser_parses_a_downto_for_generate_with_a_named_bound)
     HB_EXPECT(!diagnostics.has_errors());
     const auto &gen = file.architectures[0]->for_generates[0];
     HB_EXPECT(!gen.ascending);
-    HB_EXPECT(gen.first_bound->kind == expr_kind::binary);
+    HB_EXPECT(gen.first_bound->kind == expr_kind::BINARY);
     HB_EXPECT(gen.first_bound->a->text == "DEPTH");
     HB_EXPECT(gen.second_bound->text == "0");
     HB_EXPECT(gen.body.assigns.size() == 1);
@@ -1089,9 +1089,9 @@ HB_TEST(parser_parses_a_sequential_assert_with_no_report_or_severity)
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::vhdl::stmt &s = *file.architectures[0]->processes[0].body[0];
-    HB_EXPECT(s.kind == stmt_kind::assert_stmt);
+    HB_EXPECT(s.kind == stmt_kind::ASSERT_STMT);
     HB_EXPECT(!s.assert_has_message);
-    HB_EXPECT(s.assert_severity == severity_level::error);
+    HB_EXPECT(s.assert_severity == severity_level::ERROR);
 }
 
 HB_TEST(parser_parses_a_sequential_assert_with_report_and_severity)
@@ -1103,10 +1103,10 @@ HB_TEST(parser_parses_a_sequential_assert_with_report_and_severity)
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::vhdl::stmt &s = *file.architectures[0]->processes[0].body[0];
-    HB_EXPECT(s.kind == stmt_kind::assert_stmt);
+    HB_EXPECT(s.kind == stmt_kind::ASSERT_STMT);
     HB_EXPECT(s.assert_has_message);
     HB_EXPECT(s.assert_message == "a must be high");
-    HB_EXPECT(s.assert_severity == severity_level::warning);
+    HB_EXPECT(s.assert_severity == severity_level::WARNING);
 }
 
 HB_TEST(parser_unescapes_a_doubled_quote_in_a_report_string)
@@ -1144,7 +1144,7 @@ HB_TEST(parser_parses_a_concurrent_assert_statement)
     HB_EXPECT(assertion.condition != nullptr);
     HB_EXPECT(assertion.assert_has_message);
     HB_EXPECT(assertion.assert_message == "a must be high");
-    HB_EXPECT(assertion.assert_severity == severity_level::failure);
+    HB_EXPECT(assertion.assert_severity == severity_level::FAILURE);
 }
 
 HB_TEST(parser_parses_an_assert_inside_a_for_generate)
@@ -1176,7 +1176,7 @@ HB_TEST(parser_parses_a_function_declaration_with_params_and_a_local_variable)
     HB_EXPECT(fn.locals.size() == 1);
     HB_EXPECT(fn.locals[0].name == "r");
     HB_EXPECT(fn.body.size() == 2); // the 'if' and the 'return'
-    HB_EXPECT(fn.body[1]->kind == stmt_kind::return_stmt);
+    HB_EXPECT(fn.body[1]->kind == stmt_kind::RETURN_STMT);
 }
 
 HB_TEST(parser_parses_a_function_call_in_an_expression)
@@ -1188,7 +1188,7 @@ HB_TEST(parser_parses_a_function_call_in_an_expression)
     design_file file = parse(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const expr *v = file.architectures[0]->assigns[0].value;
-    HB_EXPECT(v->kind == expr_kind::call);
+    HB_EXPECT(v->kind == expr_kind::CALL);
     HB_EXPECT(v->callee == "identity");
     HB_EXPECT(v->args.size() == 1);
 }

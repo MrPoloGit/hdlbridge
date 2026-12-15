@@ -10,6 +10,9 @@ module pad_cell #(parameter W = 4) (
     assign from_pad = pad;
 endmodule
 
+// sim: release pad while drive
+// sim: release data while drive
+// sim: release sda while !ack_n
 module inout_ports #(parameter W = 4) (
     input clk,
     input drive,

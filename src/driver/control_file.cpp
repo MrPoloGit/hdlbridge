@@ -62,7 +62,7 @@ void parse_set(const std::string &path, int line_number, const std::vector<std::
     }
 
     control_directive directive;
-    directive.type = is_opt ? control_directive::kind::set_opt : control_directive::kind::set_style;
+    directive.type = is_opt ? control_directive::kind::SET_OPT : control_directive::kind::SET_STYLE;
     // Safe: the check above guarantees exactly one of -opt/-style is present.
     directive.name = *flag_value(tokens, is_opt ? "-opt" : "-style"); // NOLINT
 
@@ -94,7 +94,7 @@ void parse_warn_off(const std::string &path, int line_number, const std::string 
     }
 
     control_directive directive;
-    directive.type = control_directive::kind::warn_off;
+    directive.type = control_directive::kind::WARN_OFF;
     directive.name = *code;
     if (auto file_glob = flag_value(tokens, "-file")) {
         directive.file_glob = *file_glob;

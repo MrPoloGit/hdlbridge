@@ -18,60 +18,60 @@ using hb::ir::unary_op;
 
 bool is_comparison(const expr &e)
 {
-    return e.kind == expr_kind::binary &&
-           (e.bop == binary_op::eq || e.bop == binary_op::neq || e.bop == binary_op::lt ||
-            e.bop == binary_op::lte || e.bop == binary_op::gt || e.bop == binary_op::gte);
+    return e.kind == expr_kind::BINARY &&
+           (e.bop == binary_op::EQ || e.bop == binary_op::NEQ || e.bop == binary_op::LT ||
+            e.bop == binary_op::LTE || e.bop == binary_op::GT || e.bop == binary_op::GTE);
 }
 
 bool is_logic_op(const expr &e)
 {
-    return e.kind == expr_kind::binary &&
-           (e.bop == binary_op::logical_and || e.bop == binary_op::logical_or ||
-            e.bop == binary_op::logical_xor || e.bop == binary_op::logical_xnor);
+    return e.kind == expr_kind::BINARY &&
+           (e.bop == binary_op::LOGICAL_AND || e.bop == binary_op::LOGICAL_OR ||
+            e.bop == binary_op::LOGICAL_XOR || e.bop == binary_op::LOGICAL_XNOR);
 }
 
 std::string_view operator_text(binary_op op)
 {
     switch (op) {
-    case binary_op::add:
+    case binary_op::ADD:
         return "+";
-    case binary_op::sub:
+    case binary_op::SUB:
         return "-";
-    case binary_op::mul:
+    case binary_op::MUL:
         return "*";
-    case binary_op::div:
+    case binary_op::DIV:
         return "/";
-    case binary_op::rem:
+    case binary_op::REM:
         return "rem";
-    case binary_op::eq:
+    case binary_op::EQ:
         return "=";
-    case binary_op::neq:
+    case binary_op::NEQ:
         return "/=";
-    case binary_op::lt:
+    case binary_op::LT:
         return "<";
-    case binary_op::lte:
+    case binary_op::LTE:
         return "<=";
-    case binary_op::gt:
+    case binary_op::GT:
         return ">";
-    case binary_op::gte:
+    case binary_op::GTE:
         return ">=";
-    case binary_op::logical_and:
+    case binary_op::LOGICAL_AND:
         return "and";
-    case binary_op::logical_or:
+    case binary_op::LOGICAL_OR:
         return "or";
-    case binary_op::logical_xor:
+    case binary_op::LOGICAL_XOR:
         return "xor";
-    case binary_op::logical_xnor:
+    case binary_op::LOGICAL_XNOR:
         return "xnor";
-    case binary_op::logical_nand:
+    case binary_op::LOGICAL_NAND:
         return "nand";
-    case binary_op::logical_nor:
+    case binary_op::LOGICAL_NOR:
         return "nor";
-    case binary_op::pow:
+    case binary_op::POW:
         return "**";
-    case binary_op::shl:
-    case binary_op::shr:
-    case binary_op::concat:
+    case binary_op::SHL:
+    case binary_op::SHR:
+    case binary_op::CONCAT:
         break;
     }
     return "";
@@ -104,46 +104,46 @@ std::string vhdl_writer::width_text(const expr &e)
 // The type `e` comes out as when nothing asks for another.
 rep vhdl_writer::natural_rep(const expr &e) const
 {
-    if (e.kind == expr_kind::name) {
+    if (e.kind == expr_kind::NAME) {
         auto found = signals_.find(e.text);
         return found == signals_.end() ? rep::VEC : found->second.kind;
     }
     if (is_bit(e)) {
         return rep::BIT;
     }
-    if (e.kind == expr_kind::index) {
+    if (e.kind == expr_kind::INDEX) {
         return natural_rep(*e.a);
     }
-    if (e.kind == expr_kind::slice) {
+    if (e.kind == expr_kind::SLICE) {
         return natural_rep(*e.a);
     }
-    if (e.kind == expr_kind::resize) {
+    if (e.kind == expr_kind::RESIZE) {
         return e.is_signed ? rep::SGN : rep::UNS;
     }
-    if (e.kind == expr_kind::call) {
+    if (e.kind == expr_kind::CALL) {
         const hb::ir::function *f = function_named(e.text);
         return f ? rep_of(f->return_type) : rep::SGN;
     }
-    if (e.kind == expr_kind::cond) {
-        const expr &side = e.b->kind == expr_kind::bit_vector_const ? *e.c : *e.b;
+    if (e.kind == expr_kind::COND) {
+        const expr &side = e.b->kind == expr_kind::BIT_VECTOR_CONST ? *e.c : *e.b;
         return natural_rep(side);
     }
-    if (e.kind == expr_kind::unary) {
-        return e.uop == unary_op::negate ? rep::SGN : natural_rep(*e.a);
+    if (e.kind == expr_kind::UNARY) {
+        return e.uop == unary_op::NEGATE ? rep::SGN : natural_rep(*e.a);
     }
-    if (e.kind != expr_kind::binary) {
+    if (e.kind != expr_kind::BINARY) {
         return rep::VEC;
     }
-    if (e.bop == binary_op::shl || e.bop == binary_op::shr) {
-        return e.bop == binary_op::shr && e.is_signed ? rep::SGN : rep::UNS;
+    if (e.bop == binary_op::SHL || e.bop == binary_op::SHR) {
+        return e.bop == binary_op::SHR && e.is_signed ? rep::SGN : rep::UNS;
     }
     if (is_logic_op(e)) {
-        bool is_left_literal = e.a->kind == expr_kind::bit_vector_const;
+        bool is_left_literal = e.a->kind == expr_kind::BIT_VECTOR_CONST;
         rep a = natural_rep(is_left_literal ? *e.b : *e.a);
-        rep b = e.b->kind == expr_kind::bit_vector_const ? a : natural_rep(*e.b);
+        rep b = e.b->kind == expr_kind::BIT_VECTOR_CONST ? a : natural_rep(*e.b);
         return a == b ? a : rep::VEC;
     }
-    if (e.bop == binary_op::concat) {
+    if (e.bop == binary_op::CONCAT) {
         return rep::VEC;
     }
     return e.is_signed ? rep::SGN : rep::UNS;
@@ -158,7 +158,7 @@ rendered vhdl_writer::convert(rendered from, rep want, const expr &e)
         return {std::format("{}'(0 => {})", type_name(want), from.text), want, true};
     }
     if (want == rep::BIT) {
-        if (e.kind == expr_kind::name) {
+        if (e.kind == expr_kind::NAME) {
             auto found = signals_.find(e.text);
             int low = found == signals_.end() ? 0 : found->second.low;
             return {std::format("{}({})", from.text, low), rep::BIT, true};
@@ -179,22 +179,22 @@ std::string vhdl_writer::value(const expr &e, rep want)
 rendered vhdl_writer::natural(const expr &e, rep want)
 {
     switch (e.kind) {
-    case expr_kind::name:
+    case expr_kind::NAME:
         return name_value(e, want);
-    case expr_kind::bit_vector_const:
+    case expr_kind::BIT_VECTOR_CONST:
         return literal(e, want);
-    case expr_kind::unary:
+    case expr_kind::UNARY:
         return unary_value(e, want);
-    case expr_kind::binary:
+    case expr_kind::BINARY:
         return binary_value(e, want);
-    case expr_kind::resize:
+    case expr_kind::RESIZE:
         return resized(e);
-    case expr_kind::slice:
-    case expr_kind::index:
+    case expr_kind::SLICE:
+    case expr_kind::INDEX:
         return selected(e);
-    case expr_kind::replicate:
+    case expr_kind::REPLICATE:
         return replication(e, want);
-    case expr_kind::cond: {
+    case expr_kind::COND: {
         rep kind = is_bit(e) ? rep::BIT : natural_rep(e);
         std::string helper = use_helper(std::format("hb_if:{}", type_name(kind)));
         // The helper is overloaded, so a literal has to name its type.
@@ -204,20 +204,20 @@ rendered vhdl_writer::natural(const expr &e, rep want)
         return {std::format("{}({}, {}, {})", helper, condition(*e.a), side(*e.b), side(*e.c)),
                 kind, true};
     }
-    case expr_kind::call:
+    case expr_kind::CALL:
         if (const hb::ir::function *f = function_named(e.text)) {
             return {call_text(e), rep_of(f->return_type), true};
         }
         break;
-    case expr_kind::int_const:
-    case expr_kind::bit_const:
-    case expr_kind::string_const:
-    case expr_kind::fill:
-    case expr_kind::signed_cast:
-    case expr_kind::size_cast:
-    case expr_kind::field:
-    case expr_kind::record_construct:
-    case expr_kind::pattern:
+    case expr_kind::INT_CONST:
+    case expr_kind::BIT_CONST:
+    case expr_kind::STRING_CONST:
+    case expr_kind::FILL:
+    case expr_kind::SIGNED_CAST:
+    case expr_kind::SIZE_CAST:
+    case expr_kind::FIELD:
+    case expr_kind::RECORD_CONSTRUCT:
+    case expr_kind::PATTERN:
         break;
     }
     // An integer used as bits.
@@ -289,7 +289,7 @@ rendered vhdl_writer::literal(const expr &e, rep want)
 std::string vhdl_writer::small_number(const expr &e, bool is_signed) const
 {
     std::string_view bits = e.text;
-    if (e.kind != expr_kind::bit_vector_const || bits.find_first_not_of("01") != bits.npos) {
+    if (e.kind != expr_kind::BIT_VECTOR_CONST || bits.find_first_not_of("01") != bits.npos) {
         return {};
     }
     bool is_negative = is_signed && bits.front() == '1';
@@ -309,7 +309,7 @@ std::string vhdl_writer::small_number(const expr &e, bool is_signed) const
 // A string literal alone has no type, so under a unary operator it is qualified.
 rendered vhdl_writer::typed(rendered operand, const expr &e)
 {
-    if (e.kind == expr_kind::bit_vector_const && operand.kind != rep::BIT) {
+    if (e.kind == expr_kind::BIT_VECTOR_CONST && operand.kind != rep::BIT) {
         operand.text = std::format("{}'({})", type_name(operand.kind), operand.text);
     }
     return operand;
@@ -317,20 +317,20 @@ rendered vhdl_writer::typed(rendered operand, const expr &e)
 
 rendered vhdl_writer::unary_value(const expr &e, rep want)
 {
-    if (e.uop == unary_op::logical_not) {
+    if (e.uop == unary_op::LOGICAL_NOT) {
         rep kind = is_bit(e) ? rep::BIT : natural_rep(*e.a);
-        if (!is_bit(e) && e.a->kind == expr_kind::bit_vector_const) {
+        if (!is_bit(e) && e.a->kind == expr_kind::BIT_VECTOR_CONST) {
             kind = want;
         }
         rendered operand = typed(convert(natural(*e.a, kind), kind, *e.a), *e.a);
         return {"not " + operand.operand(), kind, false};
     }
-    if (e.uop == unary_op::negate) {
+    if (e.uop == unary_op::NEGATE) {
         rendered operand = typed(convert(natural(*e.a, rep::SGN), rep::SGN, *e.a), *e.a);
         return {"-" + operand.operand(), rep::SGN, false};
     }
-    std::string_view op = e.uop == unary_op::reduce_and  ? "and"
-                          : e.uop == unary_op::reduce_or ? "or"
+    std::string_view op = e.uop == unary_op::REDUCE_AND  ? "and"
+                          : e.uop == unary_op::REDUCE_OR ? "or"
                                                          : "xor";
     rep kind = natural_rep(*e.a);
     if (style_.vhdl93) { // no reduction operators
@@ -350,10 +350,10 @@ rendered vhdl_writer::binary_value(const expr &e, rep want)
     if (is_logic_op(e)) {
         return bit_operation(e, want);
     }
-    if (e.bop == binary_op::shl || e.bop == binary_op::shr) {
+    if (e.bop == binary_op::SHL || e.bop == binary_op::SHR) {
         return shift(e);
     }
-    if (e.bop == binary_op::concat) {
+    if (e.bop == binary_op::CONCAT) {
         return concatenation(e, want);
     }
     return arithmetic(e);
@@ -363,7 +363,7 @@ rendered vhdl_writer::bit_operation(const expr &e, rep want)
 {
     rep kind = is_bit(e) ? rep::BIT : natural_rep(e);
     bool are_both_literals =
-        e.a->kind == expr_kind::bit_vector_const && e.b->kind == expr_kind::bit_vector_const;
+        e.a->kind == expr_kind::BIT_VECTOR_CONST && e.b->kind == expr_kind::BIT_VECTOR_CONST;
     if (!is_bit(e) && are_both_literals) {
         kind = want;
     }
@@ -371,7 +371,7 @@ rendered vhdl_writer::bit_operation(const expr &e, rep want)
     rendered b = convert(natural(*e.b, kind), kind, *e.b);
     // 'a and b and c' needs no parentheses; mixed operators do.
     bool is_same_left = is_logic_op(*e.a) && e.a->bop == e.bop &&
-                        (e.bop == binary_op::logical_and || e.bop == binary_op::logical_or);
+                        (e.bop == binary_op::LOGICAL_AND || e.bop == binary_op::LOGICAL_OR);
     std::string left = is_same_left ? a.text : a.operand();
     return {std::format("{} {} {}", left, operator_text(e.bop), b.operand()), kind, false};
 }
@@ -382,7 +382,7 @@ rendered vhdl_writer::arithmetic(const expr &e)
     // numeric_std takes a plain integer on one side.
     std::string right = small_number(*e.b, e.is_signed);
     std::string left = right.empty() ? small_number(*e.a, e.is_signed) : std::string{};
-    if (e.bop == binary_op::mul) {
+    if (e.bop == binary_op::MUL) {
         right.clear(); // the product's width comes from both operands
         left.clear();
     }
@@ -394,7 +394,7 @@ rendered vhdl_writer::arithmetic(const expr &e)
     std::string b = right.empty() ? operand_beside(*e.b, kind, *e.a, !left.empty()) : right;
     b = b.starts_with('-') ? "(" + b + ")" : b; // no sign may follow an operator
     std::string text = std::format("{} {} {}", a, operator_text(e.bop), b);
-    if (e.bop != binary_op::mul) {
+    if (e.bop != binary_op::MUL) {
         return {text, kind, false};
     }
     if (kind == rep::UNS) {
@@ -409,7 +409,7 @@ std::string vhdl_writer::operand_beside(const expr &side, rep kind, const expr &
                                         bool is_other_number)
 {
     rendered r = convert(natural(side, kind), kind, side);
-    if (is_other_number || other.kind == expr_kind::bit_vector_const) {
+    if (is_other_number || other.kind == expr_kind::BIT_VECTOR_CONST) {
         r = typed(r, side);
     }
     return r.operand();
@@ -419,12 +419,12 @@ std::string vhdl_writer::operand_beside(const expr &side, rep kind, const expr &
 rendered vhdl_writer::comparison(const expr &e, bool is_boolean)
 {
     rep kind = e.is_signed ? rep::SGN : rep::UNS;
-    bool is_equality = e.bop == binary_op::eq || e.bop == binary_op::neq;
+    bool is_equality = e.bop == binary_op::EQ || e.bop == binary_op::NEQ;
     if (is_bit(*e.a) && is_equality) {
         kind = rep::BIT;
     } else if (is_equality) {
-        rep a = e.a->kind == expr_kind::bit_vector_const ? natural_rep(*e.b) : natural_rep(*e.a);
-        rep b = e.b->kind == expr_kind::bit_vector_const ? a : natural_rep(*e.b);
+        rep a = e.a->kind == expr_kind::BIT_VECTOR_CONST ? natural_rep(*e.b) : natural_rep(*e.a);
+        rep b = e.b->kind == expr_kind::BIT_VECTOR_CONST ? a : natural_rep(*e.b);
         if (a == rep::VEC && b == rep::VEC) {
             kind = rep::VEC;
         }
@@ -456,7 +456,7 @@ rendered vhdl_writer::comparison(const expr &e, bool is_boolean)
 
 rendered vhdl_writer::shift(const expr &e)
 {
-    bool is_left = e.bop == binary_op::shl;
+    bool is_left = e.bop == binary_op::SHL;
     rep kind = !is_left && e.is_signed ? rep::SGN : rep::UNS;
     rendered operand = typed(convert(natural(*e.a, kind), kind, *e.a), *e.a);
     std::string count = small_number(*e.b, false);
@@ -474,7 +474,7 @@ rendered vhdl_writer::concatenation(const expr &e, rep want)
     rep kind = want == rep::BIT ? rep::VEC : want;
     std::vector<const expr *> parts;
     auto flatten = [&parts](const auto &self, const expr &part) -> void {
-        if (part.kind == expr_kind::binary && part.bop == binary_op::concat) {
+        if (part.kind == expr_kind::BINARY && part.bop == binary_op::CONCAT) {
             self(self, *part.a);
             self(self, *part.b);
         } else {
@@ -516,7 +516,7 @@ rendered vhdl_writer::resized(const expr &e)
         rendered result{bits, rep::SGN, true};
         return is_bit(e) ? convert(result, rep::BIT, e) : result;
     }
-    auto found = from.kind == expr_kind::name ? signals_.find(from.text) : signals_.end();
+    auto found = from.kind == expr_kind::NAME ? signals_.find(from.text) : signals_.end();
     if (found != signals_.end() && found->second.is_integer) {
         std::string bits = std::format("to_signed({}, {})", names_.ref(from.text), width_text(e));
         rendered result{bits, rep::SGN, true};
@@ -554,7 +554,7 @@ rendered vhdl_writer::resized(const expr &e)
 // '(7 downto 0)', '(3)' or '(to_integer(i))': what follows the selected name.
 std::string vhdl_writer::select_suffix(const expr &e)
 {
-    if (e.kind == expr_kind::index) {
+    if (e.kind == expr_kind::INDEX) {
         return "(" + integer(*e.b) + ")";
     }
     std::string high = e.slice_hi_expr ? integer(*e.slice_hi_expr) : std::to_string(e.slice_hi);
@@ -569,7 +569,7 @@ rendered vhdl_writer::selected(const expr &e)
 {
     rendered base = natural(*e.a, natural_rep(*e.a));
     bool is_word = false;
-    if (e.a->kind == expr_kind::name) {
+    if (e.a->kind == expr_kind::NAME) {
         auto found = signals_.find(e.a->text);
         is_word = found != signals_.end() && found->second.is_memory;
     }
@@ -584,27 +584,27 @@ std::string vhdl_writer::condition(const expr &e)
     if (is_comparison(e)) {
         return comparison(e, true).text;
     }
-    if (e.kind == expr_kind::bit_vector_const) {
+    if (e.kind == expr_kind::BIT_VECTOR_CONST) {
         return e.text.find('1') != std::string_view::npos ? "true" : "false";
     }
     if (is_logic_op(e) && is_bit(e)) {
         auto side = [&](const expr &part) {
             std::string text = condition(part);
             bool is_compound =
-                (is_logic_op(part) && (part.bop != e.bop || e.bop == binary_op::logical_xnor)) ||
-                (part.kind == expr_kind::unary && part.uop == unary_op::logical_not);
+                (is_logic_op(part) && (part.bop != e.bop || e.bop == binary_op::LOGICAL_XNOR)) ||
+                (part.kind == expr_kind::UNARY && part.uop == unary_op::LOGICAL_NOT);
             return is_compound ? "(" + text + ")" : text;
         };
         return std::format("{} {} {}", side(*e.a), operator_text(e.bop), side(*e.b));
     }
-    if (e.kind == expr_kind::unary && e.uop == unary_op::logical_not && is_bit(e)) {
-        if (e.a->kind == expr_kind::name || e.a->kind == expr_kind::slice ||
-            e.a->kind == expr_kind::index) {
+    if (e.kind == expr_kind::UNARY && e.uop == unary_op::LOGICAL_NOT && is_bit(e)) {
+        if (e.a->kind == expr_kind::NAME || e.a->kind == expr_kind::SLICE ||
+            e.a->kind == expr_kind::INDEX) {
             return value(*e.a, rep::BIT) + " = '0'";
         }
         return "not (" + condition(*e.a) + ")";
     }
-    if (e.kind == expr_kind::unary && e.uop == unary_op::reduce_or && !style_.vhdl93) {
+    if (e.kind == expr_kind::UNARY && e.uop == unary_op::REDUCE_OR && !style_.vhdl93) {
         rep kind = natural_rep(*e.a);
         rendered operand = typed(convert(natural(*e.a, kind), kind, *e.a), *e.a);
         if (kind == rep::UNS || kind == rep::SGN) {
@@ -619,17 +619,17 @@ std::string vhdl_writer::condition(const expr &e)
 std::string vhdl_writer::integer(const expr &e)
 {
     if (e.width != 0) {
-        auto found = e.kind == expr_kind::name ? signals_.find(e.text) : signals_.end();
+        auto found = e.kind == expr_kind::NAME ? signals_.find(e.text) : signals_.end();
         if (found != signals_.end() && found->second.is_integer) {
             return names_.ref(e.text);
         }
         std::string bits = value(e, e.is_signed ? rep::SGN : rep::UNS);
         return std::format("to_integer({})", bits);
     }
-    if (e.kind == expr_kind::int_const) {
+    if (e.kind == expr_kind::INT_CONST) {
         return std::string(e.text);
     }
-    if (e.kind == expr_kind::name) {
+    if (e.kind == expr_kind::NAME) {
         auto found = signals_.find(e.text);
         if (found != signals_.end() && !found->second.is_integer) {
             std::string name = names_.ref(e.text);
@@ -639,24 +639,24 @@ std::string vhdl_writer::integer(const expr &e)
         }
         return names_.ref(e.text);
     }
-    if (e.kind == expr_kind::call) {
+    if (e.kind == expr_kind::CALL) {
         std::string_view helper = e.text == "$clog2" ? "hb_clog2" : "hb_at_least_one";
         return std::format("{}({})", use_helper(helper), integer(*e.args[0]));
     }
-    if (e.kind == expr_kind::cond) {
+    if (e.kind == expr_kind::COND) {
         return std::format("{}({}, {}, {})", use_helper("hb_if:integer"), integer_test(*e.a),
                            integer(*e.b), integer(*e.c));
     }
-    if (e.kind == expr_kind::unary && e.uop == unary_op::negate) {
+    if (e.kind == expr_kind::UNARY && e.uop == unary_op::NEGATE) {
         return "-(" + integer(*e.a) + ")";
     }
-    bool is_test = e.kind == expr_kind::unary || is_comparison(e) || is_logic_op(e);
+    bool is_test = e.kind == expr_kind::UNARY || is_comparison(e) || is_logic_op(e);
     if (is_test) {
         return std::format("{}({}, 1, 0)", use_helper("hb_if:integer"), integer_test(e));
     }
     auto side = [&](const expr &part) {
         std::string text = integer(part);
-        bool is_compound = part.kind == expr_kind::binary && part.width == 0;
+        bool is_compound = part.kind == expr_kind::BINARY && part.width == 0;
         return is_compound || text.starts_with('-') ? "(" + text + ")" : text;
     };
     return std::format("{} {} {}", side(*e.a), operator_text(e.bop), side(*e.b));
@@ -674,7 +674,7 @@ std::string vhdl_writer::integer_test(const expr &e)
         return std::format("({}) {} ({})", integer_test(*e.a), operator_text(e.bop),
                            integer_test(*e.b));
     }
-    if (e.kind == expr_kind::unary && e.uop == unary_op::logical_not) {
+    if (e.kind == expr_kind::UNARY && e.uop == unary_op::LOGICAL_NOT) {
         return "not (" + integer_test(*e.a) + ")";
     }
     return integer(e) + " /= 0";

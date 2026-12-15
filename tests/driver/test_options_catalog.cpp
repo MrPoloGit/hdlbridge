@@ -231,7 +231,7 @@ HB_TEST(options_catalog_rejects_an_unknown_style_preset)
 HB_TEST(test_options_catalog_resolves_verilog_choices_for_vhdl_output)
 {
     options opts;
-    opts.to = hb::driver::target_language::vhdl;
+    opts.to = hb::driver::target_language::VHDL;
     opts.conv_options = {{"task", "inline"}, {"wildcard-case", "if"}, {"latch", "error"}};
     opts.style_options = {{"keyword-case", "upper"}};
     std::vector<std::string> errors;
@@ -246,7 +246,7 @@ HB_TEST(test_options_catalog_resolves_verilog_choices_for_vhdl_output)
 HB_TEST(test_options_catalog_refuses_a_verilog_choice_it_cannot_act_on)
 {
     options opts;
-    opts.to = hb::driver::target_language::vhdl;
+    opts.to = hb::driver::target_language::VHDL;
     opts.conv_options = {{"sys-task", "report"}, {"inout", "split"}, {"vector-type", "slv"}};
     std::vector<std::string> errors;
     resolve_options(opts, errors);

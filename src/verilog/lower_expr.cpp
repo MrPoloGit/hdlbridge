@@ -18,11 +18,11 @@ using hb::ir::unary_op;
 bool arithmetic_operator(std::string_view text, binary_op &out)
 {
     static const std::map<std::string_view, binary_op> table = {
-        {"+", binary_op::add},           {"-", binary_op::sub},
-        {"*", binary_op::mul},           {"/", binary_op::div},
-        {"%", binary_op::rem},           {"&", binary_op::logical_and},
-        {"|", binary_op::logical_or},    {"^", binary_op::logical_xor},
-        {"^~", binary_op::logical_xnor}, {"~^", binary_op::logical_xnor},
+        {"+", binary_op::ADD},           {"-", binary_op::SUB},
+        {"*", binary_op::MUL},           {"/", binary_op::DIV},
+        {"%", binary_op::REM},           {"&", binary_op::LOGICAL_AND},
+        {"|", binary_op::LOGICAL_OR},    {"^", binary_op::LOGICAL_XOR},
+        {"^~", binary_op::LOGICAL_XNOR}, {"~^", binary_op::LOGICAL_XNOR},
     };
     auto found = table.find(text);
     if (found == table.end()) {
@@ -35,9 +35,9 @@ bool arithmetic_operator(std::string_view text, binary_op &out)
 bool comparison_operator(std::string_view text, binary_op &out)
 {
     static const std::map<std::string_view, binary_op> table = {
-        {"==", binary_op::eq},   {"===", binary_op::eq}, {"!=", binary_op::neq},
-        {"!==", binary_op::neq}, {"<", binary_op::lt},   {"<=", binary_op::lte},
-        {">", binary_op::gt},    {">=", binary_op::gte},
+        {"==", binary_op::EQ},   {"===", binary_op::EQ}, {"!=", binary_op::NEQ},
+        {"!==", binary_op::NEQ}, {"<", binary_op::LT},   {"<=", binary_op::LTE},
+        {">", binary_op::GT},    {">=", binary_op::GTE},
     };
     auto found = table.find(text);
     if (found == table.end()) {
@@ -72,16 +72,16 @@ bool is_low_closed(const expr &e)
     if (e.text == "/" || e.text == "%" || e.text == ">>" || e.text == ">>>" || e.text == "**") {
         return false;
     }
-    binary_op op = binary_op::add;
+    binary_op op = binary_op::ADD;
     return !arithmetic_operator(e.text, op) || (is_low_closed(*e.a) && is_low_closed(*e.b));
 }
 
 // Whether cutting the result of `op` to its low bits equals doing it on the low bits.
 bool keeps_low_bits(binary_op op)
 {
-    return op == binary_op::add || op == binary_op::sub || op == binary_op::mul ||
-           op == binary_op::logical_and || op == binary_op::logical_or ||
-           op == binary_op::logical_xor || op == binary_op::logical_xnor;
+    return op == binary_op::ADD || op == binary_op::SUB || op == binary_op::MUL ||
+           op == binary_op::LOGICAL_AND || op == binary_op::LOGICAL_OR ||
+           op == binary_op::LOGICAL_XOR || op == binary_op::LOGICAL_XNOR;
 }
 
 // A number that fits a VHDL integer and reads the same as one.
@@ -126,7 +126,7 @@ hb::ir::expr *lowerer::folded(binary_op op, const hb::ir::expr *a, const hb::ir:
                               const amount &width)
 {
     auto is_number = [](const hb::ir::expr *e) {
-        return e->kind == ir_kind::bit_vector_const && !e->width_expr && e->text.size() <= 64 &&
+        return e->kind == ir_kind::BIT_VECTOR_CONST && !e->width_expr && e->text.size() <= 64 &&
                e->text.find_first_not_of("01") == std::string_view::npos;
     };
     if (!is_number(a) || !is_number(b) || !width.is_constant() || width.value > 64) {
@@ -142,17 +142,17 @@ hb::ir::expr *lowerer::folded(binary_op op, const hb::ir::expr *a, const hb::ir:
     unsigned long long x = number(a->text);
     unsigned long long y = number(b->text);
     unsigned long long result = 0;
-    if (op == binary_op::add) {
+    if (op == binary_op::ADD) {
         result = x + y;
-    } else if (op == binary_op::sub) {
+    } else if (op == binary_op::SUB) {
         result = x - y;
-    } else if (op == binary_op::mul) {
+    } else if (op == binary_op::MUL) {
         result = x * y;
-    } else if (op == binary_op::logical_and) {
+    } else if (op == binary_op::LOGICAL_AND) {
         result = x & y;
-    } else if (op == binary_op::logical_or) {
+    } else if (op == binary_op::LOGICAL_OR) {
         result = x | y;
-    } else if (op == binary_op::logical_xor) {
+    } else if (op == binary_op::LOGICAL_XOR) {
         result = x ^ y;
     } else {
         return nullptr;
@@ -166,7 +166,7 @@ hb::ir::expr *lowerer::binary(binary_op op, hb::ir::expr *a, hb::ir::expr *b, co
     if (hb::ir::expr *value = folded(op, a, b, width)) {
         return value;
     }
-    hb::ir::expr *e = node(ir_kind::binary, width, is_signed);
+    hb::ir::expr *e = node(ir_kind::BINARY, width, is_signed);
     e->bop = op;
     e->a = a;
     e->b = b;
@@ -175,7 +175,7 @@ hb::ir::expr *lowerer::binary(binary_op op, hb::ir::expr *a, hb::ir::expr *b, co
 
 hb::ir::expr *lowerer::unary(unary_op op, hb::ir::expr *a, const amount &width)
 {
-    hb::ir::expr *e = node(ir_kind::unary, width, a->is_signed);
+    hb::ir::expr *e = node(ir_kind::UNARY, width, a->is_signed);
     e->uop = op;
     e->a = a;
     return e;
@@ -193,7 +193,7 @@ hb::ir::expr *lowerer::coerce(hb::ir::expr *e, const amount &width, bool is_sign
     if (from.is_same(width)) {
         return e;
     }
-    if (e->kind == ir_kind::bit_vector_const && from.is_constant() && width.is_constant()) {
+    if (e->kind == ir_kind::BIT_VECTOR_CONST && from.is_constant() && width.is_constant()) {
         auto size = static_cast<std::size_t>(width.value);
         std::string bits(e->text);
         if (bits.size() < size) {
@@ -206,7 +206,7 @@ hb::ir::expr *lowerer::coerce(hb::ir::expr *e, const amount &width, bool is_sign
     if (is_signed && from.terms != width.terms) {
         is_larger(from, width, module_.loc);
     }
-    hb::ir::expr *resized = node(ir_kind::resize, width, is_signed);
+    hb::ir::expr *resized = node(ir_kind::RESIZE, width, is_signed);
     resized->a = e;
     return resized;
 }
@@ -221,11 +221,11 @@ hb::ir::expr *lowerer::truncate(hb::ir::expr *e, const amount &width)
     if (!is_larger(from, width, module_.loc)) {
         return coerce(e, width, e->is_signed);
     }
-    if (e->kind == ir_kind::bit_vector_const && width.is_constant()) {
+    if (e->kind == ir_kind::BIT_VECTOR_CONST && width.is_constant()) {
         return literal(e->text.substr(e->text.size() - static_cast<std::size_t>(width.value)),
                        width);
     }
-    if (e->kind == ir_kind::resize) {
+    if (e->kind == ir_kind::RESIZE) {
         amount inner = width_of(e->a);
         if (inner.is_same(width)) {
             return e->a;
@@ -233,18 +233,18 @@ hb::ir::expr *lowerer::truncate(hb::ir::expr *e, const amount &width)
         return is_larger(inner, width, module_.loc) ? truncate(e->a, width)
                                                     : coerce(e->a, width, e->is_signed);
     }
-    if (e->kind == ir_kind::binary && keeps_low_bits(e->bop)) {
+    if (e->kind == ir_kind::BINARY && keeps_low_bits(e->bop)) {
         return binary(e->bop, truncate(e->a, width), truncate(e->b, width), width, e->is_signed);
     }
-    if (e->kind == ir_kind::binary && e->bop == binary_op::shl) {
+    if (e->kind == ir_kind::BINARY && e->bop == binary_op::SHL) {
         return binary(e->bop, truncate(e->a, width), e->b, width, e->is_signed);
     }
-    if (e->kind == ir_kind::unary &&
-        (e->uop == unary_op::logical_not || e->uop == unary_op::negate)) {
+    if (e->kind == ir_kind::UNARY &&
+        (e->uop == unary_op::LOGICAL_NOT || e->uop == unary_op::NEGATE)) {
         return unary(e->uop, truncate(e->a, width), width);
     }
-    if (e->kind == ir_kind::cond) {
-        hb::ir::expr *chosen = node(ir_kind::cond, width, e->is_signed);
+    if (e->kind == ir_kind::COND) {
+        hb::ir::expr *chosen = node(ir_kind::COND, width, e->is_signed);
         chosen->a = e->a;
         chosen->b = truncate(e->b, width);
         chosen->c = truncate(e->c, width);
@@ -326,7 +326,7 @@ expression_type lowerer::self_type(const expr &e)
 
 expression_type lowerer::binary_type(const expr &e)
 {
-    binary_op op = binary_op::add;
+    binary_op op = binary_op::ADD;
     if (e.text == "&&" || e.text == "||" || comparison_operator(e.text, op)) {
         return {};
     }
@@ -362,7 +362,7 @@ hb::ir::expr *lowerer::lower_expr(const expr &e, const amount &width, bool is_si
     case kind::BINARY:
         return lower_binary(e, width, is_signed);
     case kind::TERNARY: {
-        hb::ir::expr *chosen = node(ir_kind::cond, width, is_signed);
+        hb::ir::expr *chosen = node(ir_kind::COND, width, is_signed);
         chosen->a = lower_condition(*e.a);
         chosen->b = lower_expr(*e.b, width, is_signed);
         chosen->c = lower_expr(*e.c, width, is_signed);
@@ -399,7 +399,7 @@ void lowerer::order_widths(const expr &e)
         order_widths(*e.a);
         return;
     }
-    binary_op op = binary_op::add;
+    binary_op op = binary_op::ADD;
     bool is_sized_by_both =
         e.kind == kind::TERNARY || (e.kind == kind::BINARY && arithmetic_operator(e.text, op));
     if (!is_sized_by_both) {
@@ -426,7 +426,7 @@ hb::ir::expr *lowerer::lower_condition(const expr &e)
     if (width_of(value).is_same(constant_amount(1))) {
         return value;
     }
-    return unary(unary_op::reduce_or, value, constant_amount(1));
+    return unary(unary_op::REDUCE_OR, value, constant_amount(1));
 }
 
 // The right side of an assignment to something `width` wide.
@@ -458,7 +458,7 @@ std::string_view lowerer::complemented(std::string_view bits, bool is_negation)
 
 hb::ir::expr *lowerer::literal(std::string_view bits, const amount &width)
 {
-    hb::ir::expr *e = node(ir_kind::bit_vector_const, width, false);
+    hb::ir::expr *e = node(ir_kind::BIT_VECTOR_CONST, width, false);
     e->text = bits;
     return e;
 }
@@ -511,11 +511,11 @@ hb::ir::expr *lowerer::lower_name(const expr &e)
         return literal(number_bits(s->value.value, s->width.value), s->width);
     }
     if (s->tree) { // a counter worked out from a VHDL loop's index, as bits
-        hb::ir::expr *bits = node(ir_kind::resize, s->width, s->is_signed);
+        hb::ir::expr *bits = node(ir_kind::RESIZE, s->width, s->is_signed);
         bits->a = s->tree;
         return bits;
     }
-    hb::ir::expr *name = node(ir_kind::name, s->width, s->is_signed);
+    hb::ir::expr *name = node(ir_kind::NAME, s->width, s->is_signed);
     name->text = s->name;
     return name;
 }
@@ -530,37 +530,37 @@ hb::ir::expr *lowerer::lower_unary(const expr &e, const amount &width, bool is_s
         if (e.text == "-" && width.is_same(constant_amount(1))) {
             return operand;
         }
-        if (operand->kind == ir_kind::bit_vector_const && width.is_constant() &&
+        if (operand->kind == ir_kind::BIT_VECTOR_CONST && width.is_constant() &&
             operand->text.find_first_of("xz") == std::string_view::npos) {
             return literal(complemented(operand->text, e.text == "-"), width);
         }
-        return unary(e.text == "-" ? unary_op::negate : unary_op::logical_not, operand, width);
+        return unary(e.text == "-" ? unary_op::NEGATE : unary_op::LOGICAL_NOT, operand, width);
     }
     amount one = constant_amount(1);
     if (e.text == "!") {
-        return coerce(unary(unary_op::logical_not, lower_condition(*e.a), one), width, false);
+        return coerce(unary(unary_op::LOGICAL_NOT, lower_condition(*e.a), one), width, false);
     }
     bool is_inverted = e.text.starts_with('~') || e.text == "^~";
     char base = e.text.back() == '~' ? e.text.front() : e.text.back();
     hb::ir::expr *result = lower_own(*e.a);
     if (!width_of(result).is_same(one)) {
-        unary_op op = base == '&'   ? unary_op::reduce_and
-                      : base == '|' ? unary_op::reduce_or
-                                    : unary_op::reduce_xor;
+        unary_op op = base == '&'   ? unary_op::REDUCE_AND
+                      : base == '|' ? unary_op::REDUCE_OR
+                                    : unary_op::REDUCE_XOR;
         result = unary(op, result, one);
     }
     if (is_inverted) {
-        result = unary(unary_op::logical_not, result, one);
+        result = unary(unary_op::LOGICAL_NOT, result, one);
     }
     return coerce(result, width, false);
 }
 
 hb::ir::expr *lowerer::lower_binary(const expr &e, const amount &width, bool is_signed)
 {
-    binary_op op = binary_op::add;
+    binary_op op = binary_op::ADD;
     if (e.text == "&&" || e.text == "||") {
         hb::ir::expr *result =
-            binary(e.text == "&&" ? binary_op::logical_and : binary_op::logical_or,
+            binary(e.text == "&&" ? binary_op::LOGICAL_AND : binary_op::LOGICAL_OR,
                    lower_condition(*e.a), lower_condition(*e.b), constant_amount(1), false);
         return coerce(result, width, false);
     }
@@ -583,11 +583,11 @@ hb::ir::expr *lowerer::lower_arithmetic(const expr &e, binary_op op, const amoun
     hb::ir::expr *a = lower_expr(*e.a, width, is_signed);
     hb::ir::expr *b = lower_expr(*e.b, width, is_signed);
     if (width.is_same(constant_amount(1))) {
-        if (op == binary_op::add || op == binary_op::sub) {
-            op = binary_op::logical_xor;
-        } else if (op == binary_op::mul) {
-            op = binary_op::logical_and;
-        } else if (op == binary_op::div || op == binary_op::rem) {
+        if (op == binary_op::ADD || op == binary_op::SUB) {
+            op = binary_op::LOGICAL_XOR;
+        } else if (op == binary_op::MUL) {
+            op = binary_op::LOGICAL_AND;
+        } else if (op == binary_op::DIV || op == binary_op::REM) {
             error(e.loc, "dividing single bits isn't supported");
         }
     }
@@ -625,12 +625,12 @@ hb::ir::expr *lowerer::lower_shift(const expr &e, const amount &width, bool is_s
             error(e.loc, "'**' is only supported as '2 ** n'");
         }
         hb::ir::expr *one = coerce(literal("1", constant_amount(1)), width, false);
-        return binary(binary_op::shl, one, lower_own(*e.b), width, false);
+        return binary(binary_op::SHL, one, lower_own(*e.b), width, false);
     }
     bool is_left = e.text.starts_with("<<");
     bool is_arithmetic = e.text == ">>>" && is_signed;
     hb::ir::expr *value = lower_expr(*e.a, width, is_signed);
-    return binary(is_left ? binary_op::shl : binary_op::shr, value, lower_own(*e.b), width,
+    return binary(is_left ? binary_op::SHL : binary_op::SHR, value, lower_own(*e.b), width,
                   is_arithmetic);
 }
 
@@ -644,7 +644,7 @@ hb::ir::expr *lowerer::lower_concat(const expr &e)
         }
         hb::ir::expr *value = lower_own(*part);
         total = add(total, width_of(value));
-        result = result ? binary(binary_op::concat, result, value, total, false) : value;
+        result = result ? binary(binary_op::CONCAT, result, value, total, false) : value;
     }
     return result ? result : literal("0", constant_amount(1));
 }
@@ -658,7 +658,7 @@ hb::ir::expr *lowerer::lower_replicate(const expr &e)
         return part;
     }
     amount width = scale(count, width_of(part).value);
-    hb::ir::expr *result = node(ir_kind::replicate, width, false);
+    hb::ir::expr *result = node(ir_kind::REPLICATE, width, false);
     result->a = part;
     result->replicate_count = static_cast<int>(count.value);
     if (!count.is_constant()) {

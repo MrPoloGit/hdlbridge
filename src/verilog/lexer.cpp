@@ -63,7 +63,7 @@ class scanner
 
     void error(std::string message)
     {
-        diagnostics_.report(hb::common::severity::error,
+        diagnostics_.report(hb::common::severity::ERROR,
                             {std::string(file_), line_, static_cast<int>(pos_ - line_start_) + 1},
                             std::move(message));
     }
@@ -159,7 +159,7 @@ class scanner
         std::string_view body = text_.substr(start, pos_ - start);
         is_full_case_ = is_full_case_ || body.find("full_case") != std::string_view::npos;
         if (body.find("parallel_case") != std::string_view::npos) {
-            diagnostics_.report(hb::common::severity::warning, {std::string(file_), line_, 1},
+            diagnostics_.report(hb::common::severity::WARNING, {std::string(file_), line_, 1},
                                 "parallel_case is ignored: the case keeps the priority a "
                                 "simulation gives it",
                                 "ATTRIBUTE");

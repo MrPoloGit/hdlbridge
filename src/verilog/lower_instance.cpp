@@ -140,7 +140,7 @@ hb::ir::expr *lowerer::connect_input(const expr &value, const port_shape &port,
 {
     declare_implicit(value);
     hb::ir::expr *actual = assigned_value(value, port.width);
-    if (actual->kind == hb::ir::expr_kind::name) {
+    if (actual->kind == hb::ir::expr_kind::NAME) {
         return actual;
     }
     std::string_view name = unique_name(signal_name);
@@ -150,7 +150,7 @@ hb::ir::expr *lowerer::connect_input(const expr &value, const port_shape &port,
     drive.value = actual;
     drive.line = line_of(loc);
     region_->assigns.push_back(drive);
-    hb::ir::expr *result = node(hb::ir::expr_kind::name, port.width, port.is_signed);
+    hb::ir::expr *result = node(hb::ir::expr_kind::NAME, port.width, port.is_signed);
     result->text = name;
     return result;
 }
@@ -176,14 +176,14 @@ hb::ir::expr *lowerer::connect_output(const expr &value, const port_shape &port,
         targets.push_back(to);
     }
     if (targets.size() == 1 && !targets.front().select && total.is_same(port.width)) {
-        hb::ir::expr *whole = node(hb::ir::expr_kind::name, total, port.is_signed);
+        hb::ir::expr *whole = node(hb::ir::expr_kind::NAME, total, port.is_signed);
         whole->text = targets.front().signal->name;
         region_->instance_outputs.push_back(whole->text);
         return whole;
     }
     std::string_view name = unique_name(signal_name);
     add_signal(name, {port.width, port.is_signed}, loc);
-    hb::ir::expr *result = node(hb::ir::expr_kind::name, port.width, port.is_signed);
+    hb::ir::expr *result = node(hb::ir::expr_kind::NAME, port.width, port.is_signed);
     result->text = name;
     hb::ir::expr *value_of = total.value > port.width.value ? coerce(result, total, port.is_signed)
                                                             : truncate(result, total);

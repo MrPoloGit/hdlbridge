@@ -1,11 +1,8 @@
 # split_inouts.py - rewrites a Yosys JSON netlist so that EQY can compare 'inout' ports.
 # SPDX-License-Identifier: Apache-2.0
-"""The solver has no high impedance, so each inout port becomes three: `<name>__ext` (input: what
-the rest of the circuit drives), `<name>__en` and `<name>__out` (outputs: when and what the design
-drives). Inside, the net reads the design's value while it drives and `__ext` otherwise.
-
-Both sides of a proof go through this, after `flatten`, `tribuf` and `simplemap`.
-"""
+"""The solver has no high impedance: each inout port becomes `__ext` (input: the outside's value),
+`__en` and `__out` (outputs: when and what the design drives). Both sides of a proof go through
+this, after `flatten`, `tribuf` and `simplemap`."""
 
 from __future__ import annotations
 
@@ -15,7 +12,7 @@ from collections.abc import Callable
 TRISTATE = {"$tribuf": "EN", "$_TBUF_": "E"}
 
 
-def mux(a: list, b: list, select, y: list) -> dict:
+def mux(a: list, b: list, select: int | str, y: list) -> dict:
     """A `$mux` cell: y = select ? b : a."""
     return {"hide_name": 1, "type": "$mux", "parameters": {"WIDTH": format(len(y), "032b")},
             "attributes": {}, "port_directions": {"A": "input", "B": "input", "S": "input",

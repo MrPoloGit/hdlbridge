@@ -8,291 +8,291 @@ namespace hb::vhdl
 std::string_view token_kind_name(token_kind kind)
 {
     switch (kind) {
-    case token_kind::end_of_file:
+    case token_kind::END_OF_FILE:
         return "end of file";
-    case token_kind::error:
+    case token_kind::ERROR:
         return "an invalid token";
-    case token_kind::identifier:
+    case token_kind::IDENTIFIER:
         return "an identifier";
-    case token_kind::decimal_literal:
+    case token_kind::DECIMAL_LITERAL:
         return "a number";
-    case token_kind::based_literal:
+    case token_kind::BASED_LITERAL:
         return "a based number";
-    case token_kind::bit_string_literal:
+    case token_kind::BIT_STRING_LITERAL:
         return "a bit string literal";
-    case token_kind::character_literal:
+    case token_kind::CHARACTER_LITERAL:
         return "a character literal";
-    case token_kind::string_literal:
+    case token_kind::STRING_LITERAL:
         return "a string literal";
-    case token_kind::ampersand:
+    case token_kind::AMPERSAND:
         return "'&'";
-    case token_kind::apostrophe:
+    case token_kind::APOSTROPHE:
         return "'''";
-    case token_kind::left_paren:
+    case token_kind::LEFT_PAREN:
         return "'('";
-    case token_kind::right_paren:
+    case token_kind::RIGHT_PAREN:
         return "')'";
-    case token_kind::star:
+    case token_kind::STAR:
         return "'*'";
-    case token_kind::double_star:
+    case token_kind::DOUBLE_STAR:
         return "'**'";
-    case token_kind::plus:
+    case token_kind::PLUS:
         return "'+'";
-    case token_kind::comma:
+    case token_kind::COMMA:
         return "','";
-    case token_kind::minus:
+    case token_kind::MINUS:
         return "'-'";
-    case token_kind::dot:
+    case token_kind::DOT:
         return "'.'";
-    case token_kind::slash:
+    case token_kind::SLASH:
         return "'/'";
-    case token_kind::colon:
+    case token_kind::COLON:
         return "':'";
-    case token_kind::semicolon:
+    case token_kind::SEMICOLON:
         return "';'";
-    case token_kind::less:
+    case token_kind::LESS:
         return "'<'";
-    case token_kind::less_eq:
+    case token_kind::LESS_EQ:
         return "'<='";
-    case token_kind::equal:
+    case token_kind::EQUAL:
         return "'='";
-    case token_kind::greater:
+    case token_kind::GREATER:
         return "'>'";
-    case token_kind::greater_eq:
+    case token_kind::GREATER_EQ:
         return "'>='";
-    case token_kind::arrow:
+    case token_kind::ARROW:
         return "'=>'";
-    case token_kind::colon_eq:
+    case token_kind::COLON_EQ:
         return "':='";
-    case token_kind::not_equal:
+    case token_kind::NOT_EQUAL:
         return "'/='";
-    case token_kind::box:
+    case token_kind::BOX:
         return "'<>'";
-    case token_kind::bar:
+    case token_kind::BAR:
         return "'|'";
-    case token_kind::left_bracket:
+    case token_kind::LEFT_BRACKET:
         return "'['";
-    case token_kind::right_bracket:
+    case token_kind::RIGHT_BRACKET:
         return "']'";
-    case token_kind::double_lt:
+    case token_kind::DOUBLE_LT:
         return "'<<'";
-    case token_kind::double_gt:
+    case token_kind::DOUBLE_GT:
         return "'>>'";
-    case token_kind::question:
+    case token_kind::QUESTION:
         return "'?'";
-    case token_kind::question_eq:
+    case token_kind::QUESTION_EQ:
         return "'?='";
-    case token_kind::question_not_eq:
+    case token_kind::QUESTION_NOT_EQ:
         return "'?/='";
-    case token_kind::question_less:
+    case token_kind::QUESTION_LESS:
         return "'?<'";
-    case token_kind::question_less_eq:
+    case token_kind::QUESTION_LESS_EQ:
         return "'?<='";
-    case token_kind::question_greater:
+    case token_kind::QUESTION_GREATER:
         return "'?>'";
-    case token_kind::question_greater_eq:
+    case token_kind::QUESTION_GREATER_EQ:
         return "'?>='";
-    case token_kind::kw_abs:
+    case token_kind::KW_ABS:
         return "'abs'";
-    case token_kind::kw_access:
+    case token_kind::KW_ACCESS:
         return "'access'";
-    case token_kind::kw_after:
+    case token_kind::KW_AFTER:
         return "'after'";
-    case token_kind::kw_alias:
+    case token_kind::KW_ALIAS:
         return "'alias'";
-    case token_kind::kw_all:
+    case token_kind::KW_ALL:
         return "'all'";
-    case token_kind::kw_and:
+    case token_kind::KW_AND:
         return "'and'";
-    case token_kind::kw_architecture:
+    case token_kind::KW_ARCHITECTURE:
         return "'architecture'";
-    case token_kind::kw_array:
+    case token_kind::KW_ARRAY:
         return "'array'";
-    case token_kind::kw_assert:
+    case token_kind::KW_ASSERT:
         return "'assert'";
-    case token_kind::kw_attribute:
+    case token_kind::KW_ATTRIBUTE:
         return "'attribute'";
-    case token_kind::kw_begin:
+    case token_kind::KW_BEGIN:
         return "'begin'";
-    case token_kind::kw_block:
+    case token_kind::KW_BLOCK:
         return "'block'";
-    case token_kind::kw_body:
+    case token_kind::KW_BODY:
         return "'body'";
-    case token_kind::kw_buffer:
+    case token_kind::KW_BUFFER:
         return "'buffer'";
-    case token_kind::kw_bus:
+    case token_kind::KW_BUS:
         return "'bus'";
-    case token_kind::kw_case:
+    case token_kind::KW_CASE:
         return "'case'";
-    case token_kind::kw_component:
+    case token_kind::KW_COMPONENT:
         return "'component'";
-    case token_kind::kw_configuration:
+    case token_kind::KW_CONFIGURATION:
         return "'configuration'";
-    case token_kind::kw_constant:
+    case token_kind::KW_CONSTANT:
         return "'constant'";
-    case token_kind::kw_context:
+    case token_kind::KW_CONTEXT:
         return "'context'";
-    case token_kind::kw_disconnect:
+    case token_kind::KW_DISCONNECT:
         return "'disconnect'";
-    case token_kind::kw_downto:
+    case token_kind::KW_DOWNTO:
         return "'downto'";
-    case token_kind::kw_else:
+    case token_kind::KW_ELSE:
         return "'else'";
-    case token_kind::kw_elsif:
+    case token_kind::KW_ELSIF:
         return "'elsif'";
-    case token_kind::kw_end:
+    case token_kind::KW_END:
         return "'end'";
-    case token_kind::kw_entity:
+    case token_kind::KW_ENTITY:
         return "'entity'";
-    case token_kind::kw_exit:
+    case token_kind::KW_EXIT:
         return "'exit'";
-    case token_kind::kw_file:
+    case token_kind::KW_FILE:
         return "'file'";
-    case token_kind::kw_for:
+    case token_kind::KW_FOR:
         return "'for'";
-    case token_kind::kw_force:
+    case token_kind::KW_FORCE:
         return "'force'";
-    case token_kind::kw_function:
+    case token_kind::KW_FUNCTION:
         return "'function'";
-    case token_kind::kw_generate:
+    case token_kind::KW_GENERATE:
         return "'generate'";
-    case token_kind::kw_generic:
+    case token_kind::KW_GENERIC:
         return "'generic'";
-    case token_kind::kw_group:
+    case token_kind::KW_GROUP:
         return "'group'";
-    case token_kind::kw_guarded:
+    case token_kind::KW_GUARDED:
         return "'guarded'";
-    case token_kind::kw_if:
+    case token_kind::KW_IF:
         return "'if'";
-    case token_kind::kw_impure:
+    case token_kind::KW_IMPURE:
         return "'impure'";
-    case token_kind::kw_in:
+    case token_kind::KW_IN:
         return "'in'";
-    case token_kind::kw_inertial:
+    case token_kind::KW_INERTIAL:
         return "'inertial'";
-    case token_kind::kw_inout:
+    case token_kind::KW_INOUT:
         return "'inout'";
-    case token_kind::kw_is:
+    case token_kind::KW_IS:
         return "'is'";
-    case token_kind::kw_label:
+    case token_kind::KW_LABEL:
         return "'label'";
-    case token_kind::kw_library:
+    case token_kind::KW_LIBRARY:
         return "'library'";
-    case token_kind::kw_linkage:
+    case token_kind::KW_LINKAGE:
         return "'linkage'";
-    case token_kind::kw_literal:
+    case token_kind::KW_LITERAL:
         return "'literal'";
-    case token_kind::kw_loop:
+    case token_kind::KW_LOOP:
         return "'loop'";
-    case token_kind::kw_map:
+    case token_kind::KW_MAP:
         return "'map'";
-    case token_kind::kw_mod:
+    case token_kind::KW_MOD:
         return "'mod'";
-    case token_kind::kw_nand:
+    case token_kind::KW_NAND:
         return "'nand'";
-    case token_kind::kw_new:
+    case token_kind::KW_NEW:
         return "'new'";
-    case token_kind::kw_next:
+    case token_kind::KW_NEXT:
         return "'next'";
-    case token_kind::kw_nor:
+    case token_kind::KW_NOR:
         return "'nor'";
-    case token_kind::kw_not:
+    case token_kind::KW_NOT:
         return "'not'";
-    case token_kind::kw_null:
+    case token_kind::KW_NULL:
         return "'null'";
-    case token_kind::kw_of:
+    case token_kind::KW_OF:
         return "'of'";
-    case token_kind::kw_on:
+    case token_kind::KW_ON:
         return "'on'";
-    case token_kind::kw_open:
+    case token_kind::KW_OPEN:
         return "'open'";
-    case token_kind::kw_or:
+    case token_kind::KW_OR:
         return "'or'";
-    case token_kind::kw_others:
+    case token_kind::KW_OTHERS:
         return "'others'";
-    case token_kind::kw_out:
+    case token_kind::KW_OUT:
         return "'out'";
-    case token_kind::kw_package:
+    case token_kind::KW_PACKAGE:
         return "'package'";
-    case token_kind::kw_port:
+    case token_kind::KW_PORT:
         return "'port'";
-    case token_kind::kw_postponed:
+    case token_kind::KW_POSTPONED:
         return "'postponed'";
-    case token_kind::kw_procedure:
+    case token_kind::KW_PROCEDURE:
         return "'procedure'";
-    case token_kind::kw_process:
+    case token_kind::KW_PROCESS:
         return "'process'";
-    case token_kind::kw_protected:
+    case token_kind::KW_PROTECTED:
         return "'protected'";
-    case token_kind::kw_pure:
+    case token_kind::KW_PURE:
         return "'pure'";
-    case token_kind::kw_range:
+    case token_kind::KW_RANGE:
         return "'range'";
-    case token_kind::kw_record:
+    case token_kind::KW_RECORD:
         return "'record'";
-    case token_kind::kw_register:
+    case token_kind::KW_REGISTER:
         return "'register'";
-    case token_kind::kw_reject:
+    case token_kind::KW_REJECT:
         return "'reject'";
-    case token_kind::kw_release:
+    case token_kind::KW_RELEASE:
         return "'release'";
-    case token_kind::kw_rem:
+    case token_kind::KW_REM:
         return "'rem'";
-    case token_kind::kw_report:
+    case token_kind::KW_REPORT:
         return "'report'";
-    case token_kind::kw_return:
+    case token_kind::KW_RETURN:
         return "'return'";
-    case token_kind::kw_rol:
+    case token_kind::KW_ROL:
         return "'rol'";
-    case token_kind::kw_ror:
+    case token_kind::KW_ROR:
         return "'ror'";
-    case token_kind::kw_select:
+    case token_kind::KW_SELECT:
         return "'select'";
-    case token_kind::kw_severity:
+    case token_kind::KW_SEVERITY:
         return "'severity'";
-    case token_kind::kw_shared:
+    case token_kind::KW_SHARED:
         return "'shared'";
-    case token_kind::kw_signal:
+    case token_kind::KW_SIGNAL:
         return "'signal'";
-    case token_kind::kw_sla:
+    case token_kind::KW_SLA:
         return "'sla'";
-    case token_kind::kw_sll:
+    case token_kind::KW_SLL:
         return "'sll'";
-    case token_kind::kw_sra:
+    case token_kind::KW_SRA:
         return "'sra'";
-    case token_kind::kw_srl:
+    case token_kind::KW_SRL:
         return "'srl'";
-    case token_kind::kw_subtype:
+    case token_kind::KW_SUBTYPE:
         return "'subtype'";
-    case token_kind::kw_then:
+    case token_kind::KW_THEN:
         return "'then'";
-    case token_kind::kw_to:
+    case token_kind::KW_TO:
         return "'to'";
-    case token_kind::kw_transport:
+    case token_kind::KW_TRANSPORT:
         return "'transport'";
-    case token_kind::kw_type:
+    case token_kind::KW_TYPE:
         return "'type'";
-    case token_kind::kw_unaffected:
+    case token_kind::KW_UNAFFECTED:
         return "'unaffected'";
-    case token_kind::kw_units:
+    case token_kind::KW_UNITS:
         return "'units'";
-    case token_kind::kw_until:
+    case token_kind::KW_UNTIL:
         return "'until'";
-    case token_kind::kw_use:
+    case token_kind::KW_USE:
         return "'use'";
-    case token_kind::kw_variable:
+    case token_kind::KW_VARIABLE:
         return "'variable'";
-    case token_kind::kw_wait:
+    case token_kind::KW_WAIT:
         return "'wait'";
-    case token_kind::kw_when:
+    case token_kind::KW_WHEN:
         return "'when'";
-    case token_kind::kw_while:
+    case token_kind::KW_WHILE:
         return "'while'";
-    case token_kind::kw_with:
+    case token_kind::KW_WITH:
         return "'with'";
-    case token_kind::kw_xnor:
+    case token_kind::KW_XNOR:
         return "'xnor'";
-    case token_kind::kw_xor:
+    case token_kind::KW_XOR:
         return "'xor'";
     }
     return "an unknown token";

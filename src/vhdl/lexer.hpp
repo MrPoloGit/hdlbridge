@@ -31,7 +31,7 @@ class lexer
     char advance();
     void skip_trivia();
     void record_comment(int line, std::string_view text);
-    enum class synthesis_pragma : std::uint8_t { none, off, on };
+    enum class synthesis_pragma : std::uint8_t { NONE, OFF, ON };
     synthesis_pragma skip_line_comment();
     void skip_untranslated_region(int start_line, int start_column);
     void skip_block_comment(int start_line, int start_column);

@@ -33,13 +33,13 @@ bool diagnostic_engine::is_promoted(std::string_view code) const
 void diagnostic_engine::report(severity level, source_location loc, std::string message,
                                std::string_view code)
 {
-    if (level == severity::warning && is_disabled(code)) {
+    if (level == severity::WARNING && is_disabled(code)) {
         return;
     }
-    if (level == severity::warning && !no_fatal_warnings_ && (strict_ || is_promoted(code))) {
-        level = severity::error;
+    if (level == severity::WARNING && !no_fatal_warnings_ && (strict_ || is_promoted(code))) {
+        level = severity::ERROR;
     }
-    if (level == severity::error) {
+    if (level == severity::ERROR) {
         ++error_count_;
     }
     diagnostics_.push_back(
@@ -52,11 +52,11 @@ namespace
 std::string_view level_text(severity level)
 {
     switch (level) {
-    case severity::note:
+    case severity::NOTE:
         return "note";
-    case severity::warning:
+    case severity::WARNING:
         return "warning";
-    case severity::error:
+    case severity::ERROR:
         return "error";
     }
     return "error";

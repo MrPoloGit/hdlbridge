@@ -3,10 +3,11 @@
 #include "vhdl/const_eval.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <limits>
+
+#include "common/case.hpp"
 
 namespace hb::vhdl
 {
@@ -18,14 +19,7 @@ namespace
 constexpr int max_call_depth = 32;
 constexpr int max_steps = 100000;
 
-std::string lower_copy(std::string_view s)
-{
-    std::string r(s);
-    for (char &c : r) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return r;
-}
+using hb::common::to_lower;
 
 struct evaluator {
     const const_eval_context &context;
@@ -68,50 +62,50 @@ std::optional<long long> fold_binary(binary_op op, long long a, long long b)
     long long result = 0;
     bool divisible = b != 0 && !(b == -1 && a == std::numeric_limits<long long>::min());
     switch (op) {
-    case binary_op::add:
+    case binary_op::ADD:
         return __builtin_add_overflow(a, b, &result) ? std::nullopt : std::optional(result);
-    case binary_op::sub:
+    case binary_op::SUB:
         return __builtin_sub_overflow(a, b, &result) ? std::nullopt : std::optional(result);
-    case binary_op::mul:
+    case binary_op::MUL:
         return __builtin_mul_overflow(a, b, &result) ? std::nullopt : std::optional(result);
-    case binary_op::div:
+    case binary_op::DIV:
         return divisible ? std::optional(a / b) : std::nullopt;
-    case binary_op::rem:
+    case binary_op::REM:
         return divisible ? std::optional(a % b) : std::nullopt;
-    case binary_op::mod: {
+    case binary_op::MOD: {
         if (!divisible) {
             return std::nullopt;
         }
         long long r = a % b;
         return r != 0 && (r < 0) != (b < 0) ? r + b : r; // sign follows the right operand
     }
-    case binary_op::eq:
+    case binary_op::EQ:
         return a == b ? 1 : 0;
-    case binary_op::neq:
+    case binary_op::NEQ:
         return a != b ? 1 : 0;
-    case binary_op::lt:
+    case binary_op::LT:
         return a < b ? 1 : 0;
-    case binary_op::lte:
+    case binary_op::LTE:
         return a <= b ? 1 : 0;
-    case binary_op::gt:
+    case binary_op::GT:
         return a > b ? 1 : 0;
-    case binary_op::gte:
+    case binary_op::GTE:
         return a >= b ? 1 : 0;
-    case binary_op::logical_and:
+    case binary_op::LOGICAL_AND:
         return (a != 0 && b != 0) ? 1 : 0;
-    case binary_op::logical_or:
+    case binary_op::LOGICAL_OR:
         return (a != 0 || b != 0) ? 1 : 0;
-    case binary_op::logical_xor:
+    case binary_op::LOGICAL_XOR:
         return ((a != 0) != (b != 0)) ? 1 : 0;
-    case binary_op::logical_nand:
+    case binary_op::LOGICAL_NAND:
         return (a != 0 && b != 0) ? 0 : 1;
-    case binary_op::logical_nor:
+    case binary_op::LOGICAL_NOR:
         return (a != 0 || b != 0) ? 0 : 1;
-    case binary_op::logical_xnor:
+    case binary_op::LOGICAL_XNOR:
         return ((a != 0) == (b != 0)) ? 1 : 0;
-    case binary_op::pow:
+    case binary_op::POW:
         return checked_pow(a, b);
-    case binary_op::concat:
+    case binary_op::CONCAT:
         return std::nullopt;
     }
     return std::nullopt; // unreachable
@@ -119,8 +113,8 @@ std::optional<long long> fold_binary(binary_op op, long long a, long long b)
 
 std::optional<long long> evaluator::attribute(const expr &e) const
 {
-    std::string name = lower_copy(e.text);
-    std::string attr = lower_copy(e.callee);
+    std::string name = to_lower(e.text);
+    std::string attr = to_lower(e.callee);
     const std::vector<std::string> *specialized = context.unconstrained_names;
     if (!specialized ||
         std::find(specialized->begin(), specialized->end(), name) == specialized->end()) {
@@ -147,34 +141,34 @@ std::optional<long long> evaluator::fold(const expr &e, const constant_table &kn
         return std::nullopt;
     }
     switch (e.kind) {
-    case expr_kind::int_literal:
+    case expr_kind::INT_LITERAL:
         return parse_int_literal(e.text);
-    case expr_kind::name: {
-        std::string lname = lower_copy(e.text);
+    case expr_kind::NAME: {
+        std::string lname = to_lower(e.text);
         if (lname == "true" || lname == "false") {
             return lname == "true" ? 1 : 0;
         }
         auto it = known.find(lname);
         return it != known.end() ? std::optional<long long>(it->second) : std::nullopt;
     }
-    case expr_kind::attribute:
+    case expr_kind::ATTRIBUTE:
         return attribute(e);
-    case expr_kind::unary: {
+    case expr_kind::UNARY: {
         std::optional<long long> v = fold(*e.a, known);
         if (!v) {
             return std::nullopt;
         }
-        if (e.uop == unary_op::logical_not) {
+        if (e.uop == unary_op::LOGICAL_NOT) {
             return *v == 0 ? 1 : 0;
         }
-        return fold_binary(binary_op::sub, 0, *v);
+        return fold_binary(binary_op::SUB, 0, *v);
     }
-    case expr_kind::binary: {
+    case expr_kind::BINARY: {
         std::optional<long long> a = fold(*e.a, known);
         std::optional<long long> b = fold(*e.b, known);
         return a && b ? fold_binary(e.bop, *a, *b) : std::nullopt;
     }
-    case expr_kind::call:
+    case expr_kind::CALL:
         return call(e, known);
     default:
         return std::nullopt;
@@ -183,7 +177,7 @@ std::optional<long long> evaluator::fold(const expr &e, const constant_table &kn
 
 std::optional<long long> evaluator::call(const expr &e, const constant_table &known)
 {
-    std::string name = lower_copy(e.callee);
+    std::string name = to_lower(e.callee);
     if (name == "integer" && e.args.size() == 1) {
         std::optional<double> v = fold_real(*e.args[0], known);
         // VHDL rounds to nearest, ties away from zero (LRM 9.2.4), as std::llround does.
@@ -206,11 +200,11 @@ std::optional<long long> evaluator::call(const expr &e, const constant_table &kn
         if (!v) {
             return std::nullopt;
         }
-        scope[lower_copy(f.params[i].name)] = *v;
+        scope[to_lower(f.params[i].name)] = *v;
     }
     // A local without a known initial value starts out unknown, hiding any outer name.
     for (const variable_decl &v : f.locals) {
-        std::string local = lower_copy(v.name);
+        std::string local = to_lower(v.name);
         std::optional<long long> initial =
             v.default_value ? fold(*v.default_value, scope) : std::nullopt;
         scope.erase(local);
@@ -235,18 +229,18 @@ bool evaluator::run(std::span<stmt *> body, constant_table &scope, std::optional
             return false;
         }
         switch (s->kind) {
-        case stmt_kind::return_stmt:
+        case stmt_kind::RETURN_STMT:
             result = fold(*s->value, scope);
             return result.has_value();
-        case stmt_kind::assign: {
+        case stmt_kind::ASSIGN: {
             std::optional<long long> v = fold(*s->value, scope);
             if (!v || s->index || !s->field.empty() || s->target_expr) {
                 return false;
             }
-            scope[lower_copy(s->target)] = *v;
+            scope[to_lower(s->target)] = *v;
             break;
         }
-        case stmt_kind::if_stmt:
+        case stmt_kind::IF_STMT:
             for (const if_branch &branch : s->branches) {
                 if (branch.condition) {
                     std::optional<long long> c = fold(*branch.condition, scope);
@@ -263,7 +257,7 @@ bool evaluator::run(std::span<stmt *> body, constant_table &scope, std::optional
                 break;
             }
             break;
-        case stmt_kind::for_loop:
+        case stmt_kind::FOR_LOOP:
             if (!run_for(*s, scope, result)) {
                 return false;
             }
@@ -289,7 +283,7 @@ bool evaluator::run_for(const stmt &s, constant_table &scope, std::optional<long
         if (name.empty()) {
             return offset;
         }
-        auto it = scope.find(lower_copy(name));
+        auto it = scope.find(to_lower(name));
         return it != scope.end() ? std::optional<long long>(it->second + offset) : std::nullopt;
     };
     std::optional<long long> first =
@@ -299,7 +293,7 @@ bool evaluator::run_for(const stmt &s, constant_table &scope, std::optional<long
     if (!first || !second) {
         return false;
     }
-    std::string var = lower_copy(s.loop_var);
+    std::string var = to_lower(s.loop_var);
     long long step = s.loop_ascending ? 1 : -1;
     for (long long i = *first; s.loop_ascending ? i <= *second : i >= *second; i += step) {
         if (++steps > max_steps) {
@@ -321,37 +315,37 @@ bool evaluator::run_for(const stmt &s, constant_table &scope, std::optional<long
 std::optional<double> evaluator::fold_real(const expr &e, const constant_table &known)
 {
     switch (e.kind) {
-    case expr_kind::unary: {
-        if (e.uop != unary_op::negate) {
+    case expr_kind::UNARY: {
+        if (e.uop != unary_op::NEGATE) {
             return std::nullopt;
         }
         std::optional<double> v = fold_real(*e.a, known);
         return v ? std::optional<double>(-*v) : std::nullopt;
     }
-    case expr_kind::binary: {
+    case expr_kind::BINARY: {
         std::optional<double> a = fold_real(*e.a, known);
         std::optional<double> b = fold_real(*e.b, known);
         if (!a || !b) {
             return std::nullopt;
         }
         switch (e.bop) {
-        case binary_op::add:
+        case binary_op::ADD:
             return *a + *b;
-        case binary_op::sub:
+        case binary_op::SUB:
             return *a - *b;
-        case binary_op::mul:
+        case binary_op::MUL:
             return *a * *b;
-        case binary_op::div:
+        case binary_op::DIV:
             return *b != 0.0 ? std::optional<double>(*a / *b) : std::nullopt;
         default:
             return std::nullopt;
         }
     }
-    case expr_kind::call: {
+    case expr_kind::CALL: {
         if (e.args.size() != 1) {
             return std::nullopt;
         }
-        std::string callee = lower_copy(e.callee);
+        std::string callee = to_lower(e.callee);
         if (callee == "real") {
             std::optional<long long> v = fold(*e.args[0], known);
             return v ? std::optional<double>(static_cast<double>(*v)) : std::nullopt;

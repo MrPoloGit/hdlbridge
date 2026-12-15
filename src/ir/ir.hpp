@@ -98,14 +98,14 @@ struct record_type {
 };
 
 enum class port_dir : std::uint8_t {
-    input,
-    output,
-    inout,
+    INPUT,
+    OUTPUT,
+    INOUT,
 };
 
 struct port {
     std::string_view name;
-    port_dir dir = port_dir::input;
+    port_dir dir = port_dir::INPUT;
     type kind;
     int line = 0; // in the source, to place its comments
     // An output's initial value; only the Verilog front end sets it.
@@ -126,78 +126,78 @@ struct signal {
 
 // Operators, named independently of any front end's token spellings.
 enum class binary_op : std::uint8_t {
-    add,
-    sub,
-    mul,
-    div,
-    rem, // SV has only one "%"-shaped operator, matching VHDL 'rem' (sign of the left operand);
+    ADD,
+    SUB,
+    MUL,
+    DIV,
+    REM, // SV has only one "%"-shaped operator, matching VHDL 'rem' (sign of the left operand);
          // VHDL 'mod' (sign of the *right* operand) has no direct equivalent and is expanded
          // into a floor-mod correction built from 'rem' during lowering, not represented here
-    shl, // numeric_std shift_left: always logical (fills with '0'), same for signed and unsigned
-    shr, // numeric_std shift_right: emitted as SV's '>>>', which is arithmetic (sign-filling) for
+    SHL, // numeric_std shift_left: always logical (fills with '0'), same for signed and unsigned
+    SHR, // numeric_std shift_right: emitted as SV's '>>>', which is arithmetic (sign-filling) for
          // a $signed(..)-wrapped operand and plain logical otherwise -- exactly shift_right's
          // signed/unsigned distinction, with no separate operator needed for the unsigned case
-    concat,
-    eq,
-    neq,
-    lt,
-    lte,
-    gt,
-    gte,
-    logical_and,
-    logical_or,
-    logical_xor,
-    logical_nand,
-    logical_nor,
-    logical_xnor,
-    pow, // '**', kept only where a generic-dependent value must stay symbolic
+    CONCAT,
+    EQ,
+    NEQ,
+    LT,
+    LTE,
+    GT,
+    GTE,
+    LOGICAL_AND,
+    LOGICAL_OR,
+    LOGICAL_XOR,
+    LOGICAL_NAND,
+    LOGICAL_NOR,
+    LOGICAL_XNOR,
+    POW, // '**', kept only where a generic-dependent value must stay symbolic
 };
 
 enum class unary_op : std::uint8_t {
-    logical_not,
-    negate,     // unary '-'
-    reduce_and, // one bit from all of the operand's bits (Verilog '&a', '|a', '^a')
-    reduce_or,
-    reduce_xor,
+    LOGICAL_NOT,
+    NEGATE,     // unary '-'
+    REDUCE_AND, // one bit from all of the operand's bits (Verilog '&a', '|a', '^a')
+    REDUCE_OR,
+    REDUCE_XOR,
 };
 
 enum class expr_kind : std::uint8_t {
-    name,             // a reference to a port or signal
-    bit_const,        // a single mapped bit value: "0", "1", "x" or "z"
-    int_const,        // a decimal integer, as digits (no underscores)
-    bit_vector_const, // mapped bit values, MSB first, no separators, e.g. "01xz"
-    string_const,     // a VHDL string literal's own unescaped text, rendered as an SV string
+    NAME,             // a reference to a port or signal
+    BIT_CONST,        // a single mapped bit value: "0", "1", "x" or "z"
+    INT_CONST,        // a decimal integer, as digits (no underscores)
+    BIT_VECTOR_CONST, // mapped bit values, MSB first, no separators, e.g. "01xz"
+    STRING_CONST,     // a VHDL string literal's own unescaped text, rendered as an SV string
                       // literal (docs/CHECKLIST.md M4's "NEORV32 whole core")
-    fill,             // VHDL (others => a): replicate a's value across the target width
-    unary,
-    binary,
-    signed_cast, // VHDL signed(a): reinterpret a's bits as two's-complement for arithmetic,
+    FILL,             // VHDL (others => a): replicate a's value across the target width
+    UNARY,
+    BINARY,
+    SIGNED_CAST, // VHDL signed(a): reinterpret a's bits as two's-complement for arithmetic,
                  // emitted as SV's $signed(a) (unlike unsigned(..), which is a no-op passthrough:
                  // a plain, undeclared-signed SV value already behaves as unsigned)
-    size_cast,   // text'(a): a's value at the width 'text', as SV's size cast
-    replicate,   // {count{a}}: a's value repeated count times, e.g. for sign/zero extension
-    slice,       // a[hi:lo] (a[hi] when hi == lo)
-    cond,        // a ? b : c; see lower.cpp's lower_mod for why this exists
-    index,       // a[b]: an array element read, b an arbitrary expression (unlike slice, whose
+    SIZE_CAST,   // text'(a): a's value at the width 'text', as SV's size cast
+    REPLICATE,   // {count{a}}: a's value repeated count times, e.g. for sign/zero extension
+    SLICE,       // a[hi:lo] (a[hi] when hi == lo)
+    COND,        // a ? b : c; see lower.cpp's lower_mod for why this exists
+    INDEX,       // a[b]: an array element read, b an arbitrary expression (unlike slice, whose
                  // bounds are always known constants)
-    field,       // a.text: a record field read
-    call,        // text(args...): a call to a user-declared function (docs/CHECKLIST.md M4's
+    FIELD,       // a.text: a record field read
+    CALL,        // text(args...): a call to a user-declared function (docs/CHECKLIST.md M4's
                  // "subprograms") -- never a built-in operation, which always lowers straight to
                  // one of this enum's other, more specific kinds instead.
-    record_construct, // a record-typed package constant's own value (docs/CHECKLIST.md M4's
+    RECORD_CONSTRUCT, // a record-typed package constant's own value (docs/CHECKLIST.md M4's
                       // "NEORV32 whole core"); field_names[i] names args[i]'s own field.
-    pattern,          // SV's "'{..}": positional if `keys` is empty, else 'key: value' with a null
+    PATTERN,          // SV's "'{..}": positional if `keys` is empty, else 'key: value' with a null
                       // key meaning 'default
-    resize,           // a at 'width' bits: cut to the low bits, or extended by a's sign bit when
+    RESIZE,           // a at 'width' bits: cut to the low bits, or extended by a's sign bit when
                       // this node is_signed and by zeros otherwise
 };
 
 struct expr {
-    expr_kind kind = expr_kind::name;
+    expr_kind kind = expr_kind::NAME;
     std::string_view text; // name: the signal/port name; *_const: the value digits; field: the
                            // field name; call: the function name
-    unary_op uop = unary_op::logical_not;
-    binary_op bop = binary_op::add;
+    unary_op uop = unary_op::LOGICAL_NOT;
+    binary_op bop = binary_op::ADD;
     expr *a = nullptr; // unary/signed_cast: operand; binary: lhs; fill/replicate: the value; cond:
                        // condition; index: the array; field: the record
     expr *b = nullptr; // binary: rhs; cond: the value when true; index: the index expression
@@ -222,28 +222,28 @@ struct procedure;
 struct procedure;
 
 enum class stmt_kind : std::uint8_t {
-    assign,
-    if_stmt,
-    case_stmt,
-    assert_stmt, // see severity_level and stmt's own assert_* fields
-    for_loop,    // a real SV 'for', used only where the body leaves it early
-    loop_break,
-    loop_continue,
-    return_stmt,    // a function body's own 'return <expr>;' (docs/CHECKLIST.md M4's
+    ASSIGN,
+    IF_STMT,
+    CASE_STMT,
+    ASSERT_STMT, // see severity_level and stmt's own assert_* fields
+    FOR_LOOP,    // a real SV 'for', used only where the body leaves it early
+    LOOP_BREAK,
+    LOOP_CONTINUE,
+    RETURN_STMT,    // a function body's own 'return <expr>;' (docs/CHECKLIST.md M4's
                     // "subprograms"); 'value' holds the returned expression, emitted as SV's own
                     // 'return' statement unchanged.
-    procedure_call, // of a process's procedure; 'called', with 'body' its body for analysis
-    while_loop,     // 'body' while 'value' holds; only the Verilog front end makes one
+    PROCEDURE_CALL, // of a process's procedure; 'called', with 'body' its body for analysis
+    WHILE_LOOP,     // 'body' while 'value' holds; only the Verilog front end makes one
 };
 
 // VHDL's four predefined severity levels (docs/CHECKLIST.md M4), mapped
 // to SV's own severity-keyed system functions by the emitter: note ->
 // $info, warning -> $warning, error -> $error, failure -> $fatal(1, ..).
 enum class severity_level : std::uint8_t {
-    note,
-    warning,
-    error,
-    failure,
+    NOTE,
+    WARNING,
+    ERROR,
+    FAILURE,
 };
 
 struct if_branch {
@@ -262,7 +262,7 @@ struct case_choice {
 };
 
 struct stmt {
-    stmt_kind kind = stmt_kind::assign;
+    stmt_kind kind = stmt_kind::ASSIGN;
     std::string_view target; // assign: the target signal/port/variable name
     // assign: use blocking '=' even inside a clocked process, matching
     // VHDL variable semantics (the new value is visible immediately) and
@@ -276,11 +276,13 @@ struct stmt {
     expr *selector = nullptr;      // case_stmt: the selector expression
     std::span<case_choice> cases;  // case_stmt
     bool is_matching = false;      // case_stmt: '-' in a choice matches any bit (VHDL 'case?')
+    // case_stmt: the selector is an enumeration whose bits can hold more than its literals.
+    bool has_spare_codes = false;
     // assert_stmt only: 'value' above holds the condition.
     std::string_view assert_message; // already resolved to its final text (the source's own
                                      // 'report' string, or VHDL's default "Assertion violation.")
     std::span<expr *> assert_args;   // set: 'assert_message' is a format string for these
-    severity_level assert_severity = severity_level::error;
+    severity_level assert_severity = severity_level::ERROR;
     // for_loop only: 'loop_var' runs from 'loop_first' to 'loop_last' over 'body'.
     std::string_view loop_var;
     bool loop_ascending = true;
@@ -305,26 +307,26 @@ struct concurrent_assign {
 };
 
 enum class clock_edge : std::uint8_t {
-    pos,
-    neg,
+    POS,
+    NEG,
 };
 
 enum class process_kind : std::uint8_t {
-    comb,
-    latch, // unclocked, but some path leaves a signal as it was
-    ff,
+    COMB,
+    LATCH, // unclocked, but some path leaves a signal as it was
+    FF,
 };
 
 // A signal that acts on a clocked process without waiting for the clock: 'pos' is active high.
 struct async_control {
     std::string_view signal;
-    clock_edge edge = clock_edge::pos;
+    clock_edge edge = clock_edge::POS;
 };
 
 struct process {
-    process_kind kind = process_kind::comb;
+    process_kind kind = process_kind::COMB;
     std::string_view clock;            // ff only
-    clock_edge edge = clock_edge::pos; // ff only
+    clock_edge edge = clock_edge::POS; // ff only
     std::span<async_control> resets;   // ff only; the body's leading branches test these
     // Variables that must be declared inside the block: their names are taken outside it.
     std::span<signal> locals;
@@ -359,7 +361,7 @@ struct instance {
 struct param {
     std::string_view name;
     type kind;
-    port_dir dir = port_dir::input; // a procedure's may be an output; a function's never is
+    port_dir dir = port_dir::INPUT; // a procedure's may be an output; a function's never is
 };
 
 // A 'function <name> (<params>) return <type> ... end;' declaration, rendered as a separate

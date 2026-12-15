@@ -24,7 +24,7 @@ struct conversion {
     bool has_error() const
     {
         return std::any_of(diagnostics.begin(), diagnostics.end(),
-                           [](const auto &d) { return d.level == hb::common::severity::error; });
+                           [](const auto &d) { return d.level == hb::common::severity::ERROR; });
     }
     // Whether a diagnostic mentions `text`, or has it as its warning code.
     bool says(std::string_view text) const

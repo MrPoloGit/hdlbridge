@@ -87,7 +87,7 @@ void lowerer::require_defaults(const expr *e)
                              "with any other value",
                              e->text),
                  "UNROLL");
-            require(hb::ir::binary_op::eq, s->value, constant_amount(s->value.value));
+            require(hb::ir::binary_op::EQ, s->value, constant_amount(s->value.value));
         }
     }
     for (const expr *child : {e->a, e->b, e->c}) {
@@ -122,7 +122,7 @@ bool lowerer::loop_step(const stmt &s, const expr *&size, bool &is_ascending)
 hb::ir::expr *lowerer::integer_binary(hb::ir::binary_op op, hb::ir::expr *a, hb::ir::expr *b)
 {
     auto *e = arena_.make<hb::ir::expr>();
-    e->kind = hb::ir::expr_kind::binary;
+    e->kind = hb::ir::expr_kind::BINARY;
     e->bop = op;
     e->a = a;
     e->b = b;
@@ -144,23 +144,23 @@ void lowerer::count_iterations(const stmt &s, const amount &size, const amount &
         hb::ir::expr *divisor = amount_tree(size);
         if (!size.is_constant()) { // a zero step must still divide, in a branch never taken
             auto *call = arena_.make<hb::ir::expr>();
-            call->kind = hb::ir::expr_kind::call;
+            call->kind = hb::ir::expr_kind::CALL;
             call->text = "$at_least_one";
             std::vector<hb::ir::expr *> args = {divisor};
             call->args = hb::common::make_array<hb::ir::expr *>(arena_, args);
             divisor = call;
         }
-        hb::ir::expr *count = integer_binary(binary_op::div, amount_tree(add(span, size)), divisor);
-        out.last_tree = integer_binary(binary_op::sub, count, integer_constant(1));
+        hb::ir::expr *count = integer_binary(binary_op::DIV, amount_tree(add(span, size)), divisor);
+        out.last_tree = integer_binary(binary_op::SUB, count, integer_constant(1));
     }
     auto *index = arena_.make<hb::ir::expr>();
     index->text = out.index;
-    hb::ir::expr *offset = integer_binary(binary_op::mul, index, amount_tree(size));
+    hb::ir::expr *offset = integer_binary(binary_op::MUL, index, amount_tree(size));
     hb::ir::expr *tree = offset;
     if (!out.is_ascending) {
-        tree = integer_binary(binary_op::sub, amount_tree(first), offset);
+        tree = integer_binary(binary_op::SUB, amount_tree(first), offset);
     } else if (!first.is_constant() || first.value != 0) {
-        tree = integer_binary(binary_op::add, amount_tree(first), offset);
+        tree = integer_binary(binary_op::ADD, amount_tree(first), offset);
     }
     std::string key = std::format("(loop {})", out.index);
     atoms_[key] = {tree, first.value};
@@ -214,7 +214,7 @@ bool lowerer::lower_native_loop(const stmt &s, symbol &counter, std::vector<hb::
         return false;
     }
     auto *loop = arena_.make<hb::ir::stmt>();
-    loop->kind = hb::ir::stmt_kind::for_loop;
+    loop->kind = hb::ir::stmt_kind::FOR_LOOP;
     loop->line = line_of(s.loc);
     loop->loop_var = made.index;
     loop->loop_ascending = made.index != counter.name || made.is_ascending;
@@ -236,7 +236,7 @@ bool lowerer::lower_native_loop(const stmt &s, symbol &counter, std::vector<hb::
 void lowerer::lower_while(const stmt &s, std::vector<hb::ir::stmt *> &out, process_use &use)
 {
     auto *loop = arena_.make<hb::ir::stmt>();
-    loop->kind = hb::ir::stmt_kind::while_loop;
+    loop->kind = hb::ir::stmt_kind::WHILE_LOOP;
     loop->line = line_of(s.loc);
     loop->value = lower_condition(*s.value);
     loop->body = lower_body(s.then_body, use);
@@ -252,7 +252,7 @@ void lowerer::lower_repeat(const stmt &s, std::vector<hb::ir::stmt *> &out, proc
     }
     amount count = evaluate(*s.value);
     auto *loop = arena_.make<hb::ir::stmt>();
-    loop->kind = hb::ir::stmt_kind::for_loop;
+    loop->kind = hb::ir::stmt_kind::FOR_LOOP;
     loop->line = line_of(s.loc);
     loop->loop_var = unique_name("turn");
     loop->loop_first = 1;

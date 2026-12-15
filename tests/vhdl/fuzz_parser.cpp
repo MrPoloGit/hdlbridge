@@ -1,11 +1,11 @@
 // fuzz_parser.cpp - libFuzzer harness for the whole pipeline: success means no crash or hang.
 // `make fuzz` (Clang only) uses a scratch copy of tests/vhdl/corpus, which libFuzzer writes to.
 // SPDX-License-Identifier: Apache-2.0
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
 
+#include "common/case.hpp"
 #include "common/arena.hpp"
 #include "common/diagnostics.hpp"
 #include "emit/sv_emitter.hpp"
@@ -16,19 +16,7 @@
 namespace
 {
 
-bool case_insensitive_equal(std::string_view a, std::string_view b)
-{
-    if (a.size() != b.size()) {
-        return false;
-    }
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(a[i])) !=
-            std::tolower(static_cast<unsigned char>(b[i]))) {
-            return false;
-        }
-    }
-    return true;
-}
+using hb::common::case_insensitive_equal;
 
 } // namespace
 

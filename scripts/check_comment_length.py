@@ -1,30 +1,21 @@
 #!/usr/bin/env python3
-"""Check STYLE.md's "3-line comment cap" across the files it governs.
-
-STYLE.md section 1: "Comments: explain why, at most 3 lines; longer goes
-in docs/." Section 2 header: "All: 3-line comment cap." Line 3-4: "Test
-inputs, golden outputs and third-party designs are exempt."
-
-Treats a "comment" as a maximal run of consecutive comment-only lines
-(// or a single /* */ block in C++; # in hash-comment languages) and
-flags any run longer than 3. Line-based heuristics, not a real lexer --
-good enough for a style check.
-"""
+"""Checks STYLE.md's 3-line cap on comments and Python docstrings. Test inputs, golden outputs
+and third-party designs are exempt. Line-based heuristics, good enough for a style check."""
 from __future__ import annotations
 
+import ast
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-# Directories exempt per STYLE.md ("test inputs, golden outputs, third-
-# party designs"); no third-party code is checked into this repo, so only
-# the first two categories have real paths here.
+# Directories exempt per STYLE.md: test inputs, golden outputs and third-party designs.
 EXEMPT_DIR_PARTS: set[tuple[str, ...]] = {
     ("tests", "snippets"),
     ("tests", "golden", "cases"),
     ("tests", "corpus"),
     ("tests", "vhdl", "corpus"),
     ("tests", "equiv", "cases"),
+    ("submodules",),
 }
 
 SLASH_COMMENT_EXTS = {".cpp", ".hpp", ".h", ".cc"}
@@ -126,6 +117,20 @@ def check_slash_file(path: Path) -> list[tuple[int, int]]:
     return violations
 
 
+def check_docstrings(path: Path) -> list[tuple[int, int]]:
+    violations: list[tuple[int, int]] = []
+    for node in ast.walk(ast.parse(path.read_text(errors="replace"))):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if ast.get_docstring(node, clean=False) is None:
+            continue
+        first = node.body[0]
+        length = first.end_lineno - first.lineno + 1
+        if length > 3:
+            violations.append((first.lineno, length))
+    return violations
+
+
 def main() -> int:
     root = find_repo_root(Path.cwd())
     total = 0
@@ -133,6 +138,8 @@ def main() -> int:
     for path, kind in sorted(iter_target_files(root)):
         checked += 1
         violations = check_hash_file(path) if kind == "hash" else check_slash_file(path)
+        if path.suffix == ".py":
+            violations += check_docstrings(path)
         for start, length in violations:
             total += 1
             print(f"{path.relative_to(root)}:{start}: comment block is {length} lines (max 3)")

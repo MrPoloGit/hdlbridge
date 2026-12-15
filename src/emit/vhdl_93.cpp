@@ -17,7 +17,7 @@ void reads_of(const hb::ir::expr *e, name_set &out)
     if (!e) {
         return;
     }
-    if (e->kind == hb::ir::expr_kind::name) {
+    if (e->kind == hb::ir::expr_kind::NAME) {
         out.insert(e->text);
         return;
     }
@@ -32,7 +32,7 @@ void reads_of(const hb::ir::expr *e, name_set &out)
 // The indexes and bounds of a target are read; the name it selects from is not.
 void reads_of_target(const hb::ir::expr *target, name_set &out)
 {
-    for (const hb::ir::expr *at = target; at && at->kind != hb::ir::expr_kind::name; at = at->a) {
+    for (const hb::ir::expr *at = target; at && at->kind != hb::ir::expr_kind::NAME; at = at->a) {
         for (const hb::ir::expr *child : {at->b, at->slice_hi_expr, at->slice_lo_expr}) {
             reads_of(child, out);
         }
@@ -78,7 +78,7 @@ void reads_of(const hb::ir::region &r, const ir_modules &modules, name_set &out)
     for (const hb::ir::instance &i : r.instances) {
         const hb::ir::module &child = *modules.at(i.module_name);
         for (std::size_t n = 0; n < i.ports.size(); ++n) {
-            if (child.ports[n].dir == hb::ir::port_dir::input) {
+            if (child.ports[n].dir == hb::ir::port_dir::INPUT) {
                 reads_of(i.ports[n].actual, out);
             }
         }
@@ -134,7 +134,7 @@ std::string vhdl_writer::redirect_read_outputs(std::string &declared)
     reads_of(module_, modules_, read);
     std::string drivers;
     for (const hb::ir::port &p : module_.ports) {
-        if (p.dir != hb::ir::port_dir::output || !read.contains(p.name)) {
+        if (p.dir != hb::ir::port_dir::OUTPUT || !read.contains(p.name)) {
             continue;
         }
         std::string port = names_.ref(p.name);
@@ -166,7 +166,7 @@ std::string vhdl_writer::qualified_selector(const hb::ir::expr &selector, rep ki
 std::string vhdl_writer::conditional_assignment(const std::string &head, const hb::ir::expr &v,
                                                 rep kind, int level)
 {
-    if (v.kind != hb::ir::expr_kind::cond) {
+    if (v.kind != hb::ir::expr_kind::COND) {
         return std::format("{}{}{};\n", indent(level), head, assigned_text(v, kind));
     }
     std::string out = std::format("{}if {} then\n", indent(level), condition(*v.a));

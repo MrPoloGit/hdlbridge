@@ -2,7 +2,7 @@
 # builds nothing. SPDX-License-Identifier: Apache-2.0
 
 
-def bits(value):
+def bits(value: str) -> tuple[str, str]:
     return ("bits", value)
 
 
@@ -110,7 +110,7 @@ TOP_SIZES = {"OCD_NUM_HW_TRIGGERS": 4, "PMP_NUM_REGIONS": 4, "HPM_NUM_CNTS": 4, 
              "IO_PWM_NUM": 4, "IO_GPTMR_NUM": 2, "IO_UART0_RX_FIFO": 4, "IO_SPI_FIFO": 4}
 
 
-def variant(module, **changes):
+def variant(module: str, **changes: object) -> dict:
     return {**GENERICS[module], **changes}
 
 

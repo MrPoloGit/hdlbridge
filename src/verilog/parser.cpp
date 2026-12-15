@@ -87,7 +87,7 @@ location parser::here() const
 void parser::error(std::string message)
 {
     const token &t = peek();
-    diagnostics_.report(hb::common::severity::error, {std::string(t.file), t.line, t.column},
+    diagnostics_.report(hb::common::severity::ERROR, {std::string(t.file), t.line, t.column},
                         std::move(message));
 }
 

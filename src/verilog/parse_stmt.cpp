@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "verilog/parser.hpp"
 
-#include <cctype>
 #include <cstring>
 #include <format>
+
+#include "common/case.hpp"
 
 namespace hb::verilog
 {
@@ -57,14 +58,7 @@ void rename(stmt *s, std::string_view from, std::string_view to)
     }
 }
 
-std::string lowered(std::string_view text)
-{
-    std::string out(text);
-    for (char &c : out) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return out;
-}
+using hb::common::to_lower;
 
 } // namespace
 
@@ -177,13 +171,13 @@ std::string_view parser::hoisted_name(std::string_view block, std::string_view l
     if (names_.empty()) {
         for (const token &t : tokens_) {
             if (t.kind == token_kind::IDENTIFIER) {
-                names_.insert(lowered(t.text));
+                names_.insert(to_lower(t.text));
             }
         }
     }
     std::string base = std::format("{}_{}", block, local);
     std::string name = base;
-    for (int i = 2; !names_.insert(lowered(name)).second; ++i) {
+    for (int i = 2; !names_.insert(to_lower(name)).second; ++i) {
         name = std::format("{}_{}", base, i);
     }
     char *copy = arena_.allocate_bytes(name.size(), 1);

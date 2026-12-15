@@ -136,11 +136,11 @@ bool parse_conversion_option(const std::vector<raw_token> &tokens, std::size_t &
             return true;
         }
         if (*value == "sv" || *value == "systemverilog") {
-            opts.to = target_language::systemverilog;
+            opts.to = target_language::SYSTEMVERILOG;
         } else if (*value == "verilog" || *value == "v") {
-            opts.to = target_language::verilog;
+            opts.to = target_language::VERILOG;
         } else if (*value == "vhdl") {
-            opts.to = target_language::vhdl;
+            opts.to = target_language::VHDL;
         } else {
             result.errors.push_back(std::format("--to: unknown target '{}'", *value));
         }
@@ -166,9 +166,9 @@ bool parse_conversion_option(const std::vector<raw_token> &tokens, std::size_t &
             return true;
         }
         if (*value == "fpga") {
-            opts.target = target_device::fpga;
+            opts.target = target_device::FPGA;
         } else if (*value == "asic") {
-            opts.target = target_device::asic;
+            opts.target = target_device::ASIC;
         } else {
             result.errors.push_back(std::format("--target: unknown device '{}'", *value));
         }

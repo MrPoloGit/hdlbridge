@@ -57,6 +57,19 @@ Behaviour to know about, each with a warning:
 - A function reading a signal that is not an argument updates when that signal changes, as
   synthesis does; a Verilog simulation may not.
 
+## Testing on real cores
+
+[NEORV32](https://github.com/stnolting/neorv32) (VHDL) and
+[PicoRV32](https://github.com/YosysHQ/picorv32) (Verilog) are submodules under `submodules/`,
+pinned to the commits the checks expect. Their licenses are their own.
+
+```
+make neorv32     # fetches the submodule on first use
+make picorv32
+```
+
+Both need [oss-cad-suite](https://github.com/YosysHQ/oss-cad-suite-build) on `PATH` and are slow.
+
 ## License
 
 Apache-2.0.

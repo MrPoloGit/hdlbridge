@@ -56,7 +56,7 @@ std::string_view preprocessor::keep(std::string_view text)
 
 void preprocessor::error(const token &at, std::string message)
 {
-    diagnostics_.report(hb::common::severity::error, {std::string(at.file), at.line, at.column},
+    diagnostics_.report(hb::common::severity::ERROR, {std::string(at.file), at.line, at.column},
                         std::move(message));
 }
 

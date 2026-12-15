@@ -13,7 +13,7 @@ HB_TEST(args_parses_to_std_and_top_module)
 {
     auto result = parse_arguments({"--to", "sv", "--std", "08", "--top-module", "top", "top.vhd"});
     HB_EXPECT(result.ok());
-    HB_EXPECT(result.opts.to == target_language::systemverilog);
+    HB_EXPECT(result.opts.to == target_language::SYSTEMVERILOG);
     HB_EXPECT(result.opts.std_name == "08");
     HB_EXPECT(result.opts.top_module == "top");
     HB_EXPECT(result.opts.inputs.size() == 1);
@@ -81,7 +81,7 @@ HB_TEST(args_dash_f_expands_file_relative_to_cwd)
 
     auto result = parse_arguments({"-f", arg_file.string()});
     HB_EXPECT(result.ok());
-    HB_EXPECT(result.opts.to == target_language::systemverilog);
+    HB_EXPECT(result.opts.to == target_language::SYSTEMVERILOG);
     HB_EXPECT(result.opts.inputs.size() == 1);
     // -f resolves relative paths against the current directory, not the
     // argument file's directory, so "top.vhd" should NOT end up under dir.

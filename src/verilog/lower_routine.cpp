@@ -169,7 +169,7 @@ void lowerer::copy_result(const stmt &s, std::size_t index, const symbol &from,
     if (!to.signal->is_temporary) {
         use.blocking.insert(to.signal->name);
     }
-    hb::ir::expr *value = node(hb::ir::expr_kind::name, from.width, from.is_signed);
+    hb::ir::expr *value = node(hb::ir::expr_kind::NAME, from.width, from.is_signed);
     value->text = from.name;
     value = is_larger(to.width, from.width, s.loc) ? coerce(value, to.width, from.is_signed)
                                                    : truncate(value, to.width);
@@ -219,12 +219,12 @@ hb::ir::procedure *lowerer::lower_procedure(const routine &task, process_use &us
         hb::ir::param p{name, ir_type(formals[i])};
         if (task.ports[i]->dir == direction::INPUT) {
             // Verilog lets a body change its own input, which a VHDL constant can't be.
-            p.dir = is_assigned_in(body, name) ? hb::ir::port_dir::inout : hb::ir::port_dir::input;
+            p.dir = is_assigned_in(body, name) ? hb::ir::port_dir::INOUT : hb::ir::port_dir::INPUT;
         } else {
             access_order order = accesses(body, name);
             bool is_output_only = task.ports[i]->dir == direction::OUTPUT &&
                                   order.is_always_assigned && !order.reads_before_assigned;
-            p.dir = is_output_only ? hb::ir::port_dir::output : hb::ir::port_dir::inout;
+            p.dir = is_output_only ? hb::ir::port_dir::OUTPUT : hb::ir::port_dir::INOUT;
         }
         params.push_back(p);
     }
@@ -256,8 +256,8 @@ void lowerer::call_task(const stmt &s, const routine &task, std::vector<hb::ir::
         }
         // A signal the body writes is copied first: VHDL may pass a vector by reference.
         bool is_by_value =
-            made->params[i].dir == hb::ir::port_dir::input &&
-            !(value->kind == hb::ir::expr_kind::name && is_assigned_in(made->body, value->text));
+            made->params[i].dir == hb::ir::port_dir::INPUT &&
+            !(value->kind == hb::ir::expr_kind::NAME && is_assigned_in(made->body, value->text));
         if (is_by_value) {
             args.push_back(value);
             continue;
@@ -268,7 +268,7 @@ void lowerer::call_task(const stmt &s, const routine &task, std::vector<hb::ir::
             target to{&variable, nullptr, variable.width};
             out.push_back(assignment(to, value, s.loc));
         }
-        hb::ir::expr *name = node(hb::ir::expr_kind::name, variable.width, variable.is_signed);
+        hb::ir::expr *name = node(hb::ir::expr_kind::NAME, variable.width, variable.is_signed);
         name->text = variable.name;
         args.push_back(name);
         if (port.dir != direction::INPUT) {
@@ -276,7 +276,7 @@ void lowerer::call_task(const stmt &s, const routine &task, std::vector<hb::ir::
         }
     }
     auto *call = arena_.make<hb::ir::stmt>();
-    call->kind = hb::ir::stmt_kind::procedure_call;
+    call->kind = hb::ir::stmt_kind::PROCEDURE_CALL;
     call->called = made;
     call->target = made->name;
     call->call_args = hb::common::make_array<hb::ir::expr *>(arena_, args);
@@ -353,8 +353,8 @@ const hb::ir::function *lowerer::lower_function(std::string_view name, location 
     made.return_type = ir_type(result);
     lift_signals(r, body, params);
     auto *done = arena_.make<hb::ir::stmt>();
-    done->kind = hb::ir::stmt_kind::return_stmt;
-    done->value = node(hb::ir::expr_kind::name, result.width, result.is_signed);
+    done->kind = hb::ir::stmt_kind::RETURN_STMT;
+    done->value = node(hb::ir::expr_kind::NAME, result.width, result.is_signed);
     done->value->text = result.name;
     body.push_back(done);
     made.params = hb::common::make_array<hb::ir::param>(arena_, params);
@@ -418,12 +418,12 @@ hb::ir::expr *lowerer::lower_call(const expr &e)
     }
     for (std::string_view signal : lifted_[r.name]) {
         const symbol *s = find(signal);
-        hb::ir::expr *name = node(hb::ir::expr_kind::name, s->width, s->is_signed);
+        hb::ir::expr *name = node(hb::ir::expr_kind::NAME, s->width, s->is_signed);
         name->text = signal;
         args.push_back(name);
     }
     expression_type type = return_type(r);
-    hb::ir::expr *call = node(hb::ir::expr_kind::call, type.width, type.is_signed);
+    hb::ir::expr *call = node(hb::ir::expr_kind::CALL, type.width, type.is_signed);
     call->text = function->name;
     call->args = hb::common::make_array<hb::ir::expr *>(arena_, args);
     return call;

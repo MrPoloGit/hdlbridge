@@ -1,23 +1,9 @@
 #!/ usr / bin / env python3
 #run_equiv.py - cross - tool formal equivalence check for hdlbridge output.
 #SPDX - License - Identifier : Apache - 2.0
-"""For each case under tests/equiv/cases: converts design.vhd with
-hdlbridge, then asks EQY to formally prove that the original VHDL (read
-independently by GHDL) and the generated SystemVerilog (read
-independently by Yosys's slang plugin) compute the same thing -- neither
-side goes through hdlbridge's own parser, so a bug in it can't hide from
-both sides at once (docs/PLAN.md section 8).
-
-Also runs a planted-bug check per case: a deliberately wrong mutation of
-hdlbridge's own output must make the check fail, so a pass here is known
-to mean something, not just that the check is vacuous. The default
-mutation inverts a reset comparison; a case without one provides its own
-in a two-line bug.txt (the text to find, then its replacement).
-
-Needs `ghdl`, `yosys` and `eqy` on PATH (e.g. from oss-cad-suite); not
-run as part of `make test`, since those tools aren't assumed available
-everywhere. See docs/CHECKLIST.md M2.
-"""
+"""Proves each tests/equiv/cases design (read by GHDL) equivalent to hdlbridge's SystemVerilog (read
+by yosys-slang), so not through our parser, and requires a planted bug to fail the proof.
+Needs `ghdl`, `yosys` and `eqy` on PATH."""
 
 from __future__ import annotations
 
@@ -28,9 +14,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-#Each step is a no-op unless its case needs it: 'flatten' for submodules, 'memory_map' for arrays (the two sides name ROMs differently),
-#'-frelaxed' for a non-protected shared variable, which --std=08 rejects (GHDL strictness, not a bug here),
-#and '--latches' so that GHDL builds the latches a case is about instead of refusing them.
+# Each step is a no-op unless its case needs it: 'flatten' for submodules, 'memory_map' for arrays
+# (the sides name ROMs differently), '-frelaxed' for a non-protected shared variable, '--latches'
+# so GHDL builds the latches a case is about.
 EQY_TEMPLATE = """\
 [gold]
 plugin -i ghdl
@@ -66,8 +52,8 @@ def require_tools() -> None:
         sys.exit(1)
 
 
-#A case with a `ports_only` file hides every internal net name, so EQY matches ports alone: for pure pass-through hierarchies,
-#where the two sides pick different aliases of one net as cut points and EQY then treats them as independent.
+# A case's `ports_only` file hides internal names, so EQY matches ports alone: in pass-through
+# hierarchies the sides cut at different aliases of one net, which EQY treats as independent.
 HIDE_INTERNAL = "rename -hide w:* x:* %d\n"
 
 
@@ -102,8 +88,8 @@ def convert(binary: Path, vhds: list[Path], outdir: Path) -> list[Path]:
         raise RuntimeError(f"expected at least one .sv output for {vhds}, got none")
     return outputs
 
-# : The default planted-bug mutation: invert the first reset comparison. Works for every clocked-reset case so far; a case
-# : without one (e.g. purely combinational) provides its own bug.txt instead: two lines, the text to find and its replacement.
+# The default planted bug inverts the first reset comparison. A case without one (e.g. purely
+# combinational) gives its own bug.txt: the text to find, then its replacement.
 DEFAULT_BUG_FIND = "1'b1) begin"
 DEFAULT_BUG_REPLACE = "1'b0) begin"
 
@@ -121,9 +107,8 @@ def load_bug_mutation(case_dir: Path) -> tuple[str, str]:
 def run_case(binary: Path, case_dir: Path) -> list[str]:
     top = case_dir.name
     errors: list[str] = []
-#Usually just design.vhd; a case needing a separate package file (multi-file "dependency search", docs/CHECKLIST.md M4) adds more .vhd files,
-#given to hdlbridge alongside it. Each entity with a body converts to its own {name}.sv (usually one, `{top}.sv`; an instantiating case
-#gets one per entity in the hierarchy, each keeping its own name, all passed to yosys-slang).
+    # Usually just design.vhd; a multi-file case adds more .vhd files. Each entity with a body
+    # converts to its own <name>.sv (usually only `{top}.sv`), all of them passed to yosys-slang.
     design_files = sorted(case_dir.glob("design*.vhd"))
     with tempfile.TemporaryDirectory(prefix=f"hb_equiv_{top}_") as tmp_str:
         tmp = Path(tmp_str)
@@ -137,8 +122,8 @@ def run_case(binary: Path, case_dir: Path) -> list[str]:
             errors.append(f"{top}: equivalence check failed:\n{log}")
             return errors
 
-#Planted-bug check (docs/PLAN.md section 8): a deliberately wrong mutation of hdlbridge's own output must make the check fail,
-#or the check above is not trustworthy. Always applied to `{top}.sv`, the one file every case has.
+        # A deliberately wrong edit of our output must make the check fail, or a pass means nothing
+        # (docs/PLAN.md section 8). Always applied to `{top}.sv`, which every case has.
         target = tmp / f"{top}.sv"
         find, replace = load_bug_mutation(case_dir)
         good_sv = target.read_text()

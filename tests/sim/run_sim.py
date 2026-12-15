@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
 # run_sim.py - Verilog and its converted VHDL, simulated side by side on the same stimulus.
 # SPDX-License-Identifier: Apache-2.0
-"""usage: run_sim.py <hdlbridge> [case ...]
-
-Runs every case under tests/sim/cases and every tests/equiv/cases_v design: Icarus runs the
-Verilog, GHDL the VHDL, both get the same random inputs, and every output must agree. Each case's
-planted bug (bug.txt, or <name>.bug) must show. This is a test, not a proof.
-
-Comments in a design steer the testbench: `// sim: release <inout> while <input>` says when not to
-drive an inout, `// sim: ignore <output>` leaves out an output the two may rightly differ in.
-Needs `iverilog`, `vvp` and `ghdl` on PATH.
-"""
+"""usage: run_sim.py <hdlbridge> [case ...]   (needs `iverilog`, `vvp` and `ghdl` on PATH)
+Same random inputs to Icarus and GHDL; outputs must agree and planted bugs show. A test, no proof.
+`// sim: release <inout> while [!]<input>` and `// sim: ignore <output>` steer the bench."""
 
 from __future__ import annotations
 
@@ -105,7 +98,7 @@ def escaped(name: str) -> str:
 
 
 def verilog_bench(top: str, ports: list[Port], cycles: list[dict[str, str]],
-                  releases: dict[str, str], shown: list[Port]) -> str:
+                  releases: dict[str, tuple[str, str]], shown: list[Port]) -> str:
     lines = ["module tb;"]
     for port in ports:
         kind = "reg" if port.mode == "in" else "wire"
@@ -114,7 +107,8 @@ def verilog_bench(top: str, ports: list[Port], cycles: list[dict[str, str]],
         lines.append(f"  {kind} [{port.width - 1}:0] {escaped(port.plain)}{start};")
         if port.mode == "inout":
             lines.append(f"  reg [{port.width - 1}:0] {port.plain}_drive;")
-            lines.append(f"  assign {escaped(port.plain)} = {escaped(releases[port.plain])} ? "
+            negated, released = releases[port.plain]
+            lines.append(f"  assign {escaped(port.plain)} = {negated}{escaped(released)} ? "
                          f"{{{port.width}{{1'bz}}}} : {port.plain}_drive;")
     connections = ", ".join(f".{escaped(p.plain)}({escaped(p.plain)})" for p in ports)
     lines.append(f"  {top} dut({connections});")
@@ -139,7 +133,7 @@ def literal(port: Port, bits: str) -> str:
 
 
 def vhdl_bench(top: str, ports: list[Port], cycles: list[dict[str, str]],
-               releases: dict[str, str], shown: list[Port]) -> str:
+               releases: dict[str, tuple[str, str]], shown: list[Port]) -> str:
     lines = ["library ieee;", "use ieee.std_logic_1164.all;", "use ieee.numeric_std.all;",
              "use std.textio.all;", "entity tb is end entity;", "architecture bench of tb is"]
     for port in ports:
@@ -154,9 +148,11 @@ def vhdl_bench(top: str, ports: list[Port], cycles: list[dict[str, str]],
     by_name = {p.plain: p for p in ports}
     for port in ports:
         if port.mode == "inout":
-            released = by_name[releases[port.plain]].name
+            negated, released = releases[port.plain]
+            level = "'0'" if negated else "'1'"
             none = "'Z'" if port.kind == "std_logic" else "(others => 'Z')"
-            lines.append(f"  {port.name} <= {none} when {released} = '1' else {port.plain}_drive;")
+            lines.append(f"  {port.name} <= {none} when {by_name[released].name} = {level} "
+                         f"else {port.plain}_drive;")
     show = ["    write(row, string'(\"@\"));"]
     for number, port in enumerate(shown):
         if number:
@@ -197,7 +193,11 @@ def run_case(binary: Path, name: str, sources: list[Path], extra: list[str], dat
         top_file = next(f for f in files if f.stem.strip("\\") == name)
         ports = ports_of(top_file.read_text(), name)
         text = "".join(s.read_text() for s in sources)
-        releases = dict(re.findall(r"// sim: release (\w+) while (\w+)", text))
+        releases = {inout: (negated, released) for inout, negated, released in
+                    re.findall(r"// sim: release (\w+) while (!?)(\w+)", text)}
+        unreleased = [p.plain for p in ports if p.mode == "inout" and p.plain not in releases]
+        if unreleased:
+            return [f"{name}: no '// sim: release' line for inout {', '.join(unreleased)}"]
         ignored = set(re.findall(r"// sim: ignore (\w+)", text))
         shown = [p for p in ports if p.mode != "in" and p.plain not in ignored]
         cycles = stimulus(ports, seed=sum(name.encode()))
@@ -229,7 +229,7 @@ def cases() -> list[tuple[str, list[Path], list[str], list[Path], Path]]:
             continue
         options = case / "options"
         extra = options.read_text().split() if options.exists() else []
-        data = [p for p in case.iterdir() if p.suffix == ".hex"]
+        data = [p for p in case.iterdir() if p.suffix in (".hex", ".bin")]
         found.append((case.name, sorted(case.glob("design*.v")), extra, data, case / "bug.txt"))
     return found
 

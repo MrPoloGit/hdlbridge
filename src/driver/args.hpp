@@ -9,15 +9,15 @@ namespace hb::driver
 {
 
 enum class target_language {
-    none,
-    systemverilog,
-    verilog,
-    vhdl,
+    NONE,
+    SYSTEMVERILOG,
+    VERILOG,
+    VHDL,
 };
 
 enum class target_device {
-    fpga,
-    asic,
+    FPGA,
+    ASIC,
 };
 
 struct key_value {
@@ -29,10 +29,10 @@ struct key_value {
 // argument file (-f/-F); control files (.hbc) are parsed separately, see
 // control_file.hpp.
 struct options {
-    target_language to = target_language::none;
+    target_language to = target_language::NONE;
     std::string std_name;
     std::string top_module;
-    target_device target = target_device::asic;
+    target_device target = target_device::ASIC;
 
     std::vector<std::string> inputs;
     std::string output_dir;

@@ -26,7 +26,7 @@ std::string vhdl_writer::target_text(std::string_view name, const expr *select, 
         return text;
     }
     std::vector<const expr *> chain;
-    for (const expr *at = select; at && at->kind != expr_kind::name; at = at->a) {
+    for (const expr *at = select; at && at->kind != expr_kind::NAME; at = at->a) {
         chain.push_back(at);
     }
     bool is_memory = found != signals_.end() && found->second.is_memory;
@@ -46,12 +46,12 @@ std::string vhdl_writer::assigned_text(const expr &value_expr, rep want)
 {
     std::string text;
     const expr *at = &value_expr;
-    while (at->kind == expr_kind::cond) {
+    while (at->kind == expr_kind::COND) {
         text += std::format("{} when {} else ", value(*at->b, want), condition(*at->a));
         at = at->c;
     }
     // Where the target gives the type, a concatenation needs no qualification.
-    bool is_concat = at->kind == expr_kind::binary && at->bop == hb::ir::binary_op::concat;
+    bool is_concat = at->kind == expr_kind::BINARY && at->bop == hb::ir::binary_op::CONCAT;
     std::string last = value(*at, want);
     std::string prefix = std::format("{}'(", type_name(want));
     if (is_concat && want != rep::BIT && last.starts_with(prefix) && text.empty()) {
@@ -79,29 +79,29 @@ std::string vhdl_writer::statements(std::span<hb::ir::stmt *const> body, int lev
 
 std::string vhdl_writer::statement(const hb::ir::stmt &s, int level)
 {
-    if (s.kind == hb::ir::stmt_kind::if_stmt) {
+    if (s.kind == hb::ir::stmt_kind::IF_STMT) {
         return if_text(s, level);
     }
-    if (s.kind == hb::ir::stmt_kind::case_stmt) {
+    if (s.kind == hb::ir::stmt_kind::CASE_STMT) {
         return case_text(s, level);
     }
-    if (s.kind == hb::ir::stmt_kind::for_loop) {
+    if (s.kind == hb::ir::stmt_kind::FOR_LOOP) {
         return loop_text(s, level);
     }
-    if (s.kind == hb::ir::stmt_kind::while_loop) {
+    if (s.kind == hb::ir::stmt_kind::WHILE_LOOP) {
         return std::format("{}{}while {} loop{}\n", lead(s.line, level), indent(level),
                            condition(*s.value), trail(s.line)) +
                statements(s.body, level + 1) + indent(level) + "end loop;\n";
     }
-    if (s.kind == hb::ir::stmt_kind::procedure_call) {
+    if (s.kind == hb::ir::stmt_kind::PROCEDURE_CALL) {
         return call_statement(s, level);
     }
-    if (s.kind == hb::ir::stmt_kind::return_stmt) {
+    if (s.kind == hb::ir::stmt_kind::RETURN_STMT) {
         return std::format("{}return {};\n", indent(level), value(*s.value, returned_));
     }
     rep kind = rep::VEC;
     std::string target = target_text(s.target, s.target_expr, kind);
-    if (style_.vhdl93 && s.value->kind == expr_kind::cond) {
+    if (style_.vhdl93 && s.value->kind == expr_kind::COND) {
         std::string head = std::format("{} {} ", target, s.is_variable ? ":=" : "<=");
         return lead(s.line, level) + conditional_assignment(head, *s.value, kind, level);
     }
@@ -132,7 +132,7 @@ std::string vhdl_writer::case_text(const hb::ir::stmt &s, int level)
     rep kind = is_bit(*s.selector) ? rep::BIT : rep::VEC;
     for (const hb::ir::case_choice &choice : s.cases) {
         for (const expr *v : choice.values) {
-            if (v->kind == expr_kind::name) {
+            if (v->kind == expr_kind::NAME) {
                 kind = natural_rep(*v);
             }
         }
@@ -214,8 +214,8 @@ std::string vhdl_writer::procedure_text(const hb::ir::procedure &made, int level
     std::string before = "\n" + indent(level + 1);
     for (const hb::ir::param &p : made.params) {
         declare_variable(p.name, p.kind);
-        std::string_view mode = p.dir == hb::ir::port_dir::input    ? "constant {} : in {}"
-                                : p.dir == hb::ir::port_dir::output ? "variable {} : out {}"
+        std::string_view mode = p.dir == hb::ir::port_dir::INPUT    ? "constant {} : in {}"
+                                : p.dir == hb::ir::port_dir::OUTPUT ? "variable {} : out {}"
                                                                     : "variable {} : inout {}";
         std::string name = names_.ref(p.name);
         std::string type = signal_type_text(p.kind);
@@ -252,7 +252,7 @@ std::string vhdl_writer::process_text(const hb::ir::process &p, int level)
     for (const hb::ir::procedure *made : p.procedures) {
         names_.declare(made->name);
     }
-    bool is_clocked = p.kind == hb::ir::process_kind::ff;
+    bool is_clocked = p.kind == hb::ir::process_kind::FF;
     std::string sensitivity = style_.vhdl93 && !is_clocked ? sensitivity_list(p) : "all";
     if (is_clocked) {
         sensitivity = names_.ref(p.clock);
@@ -276,7 +276,7 @@ std::string vhdl_writer::process_text(const hb::ir::process &p, int level)
         out += waits ? indent(level + 1) + "wait;\n" : "";
         return out + indent(level) + "end process;\n";
     }
-    const char *edge = p.edge == hb::ir::clock_edge::pos ? "rising_edge" : "falling_edge";
+    const char *edge = p.edge == hb::ir::clock_edge::POS ? "rising_edge" : "falling_edge";
     std::string clock = names_.ref(p.clock);
     if (signals_[p.clock].kind != rep::BIT) {
         clock += std::format("({})", signals_[p.clock].low);

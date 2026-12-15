@@ -1,0 +1,2 @@
+assign Y = Pick;
+assign Y = A;

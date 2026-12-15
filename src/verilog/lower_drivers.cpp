@@ -20,14 +20,14 @@ struct bits {
 bits driven_by(const hb::ir::expr *target)
 {
     bits out;
-    for (const hb::ir::expr *at = target; at && at->kind != hb::ir::expr_kind::name; at = at->a) {
-        if (at->a && at->a->kind != hb::ir::expr_kind::name) {
+    for (const hb::ir::expr *at = target; at && at->kind != hb::ir::expr_kind::NAME; at = at->a) {
+        if (at->a && at->a->kind != hb::ir::expr_kind::NAME) {
             continue; // bits of a memory word: the word is what is driven
         }
-        if (at->kind == hb::ir::expr_kind::slice && !at->slice_hi_expr) {
+        if (at->kind == hb::ir::expr_kind::SLICE && !at->slice_hi_expr) {
             out = {at->slice_lo, at->slice_hi};
-        } else if (at->kind == hb::ir::expr_kind::index &&
-                   at->b->kind == hb::ir::expr_kind::int_const) {
+        } else if (at->kind == hb::ir::expr_kind::INDEX &&
+                   at->b->kind == hb::ir::expr_kind::INT_CONST) {
             out.low = out.high = std::stoll(std::string(at->b->text));
         }
     }
@@ -41,7 +41,7 @@ using driver_map = std::map<std::string_view, std::vector<std::pair<int, bits>>>
 void collect(std::span<hb::ir::stmt *const> body, int driver, bool is_generated, driver_map &out)
 {
     for (const hb::ir::stmt *s : body) {
-        bool is_drive = s->kind == hb::ir::stmt_kind::assign && !s->is_variable;
+        bool is_drive = s->kind == hb::ir::stmt_kind::ASSIGN && !s->is_variable;
         if (is_drive && (!is_generated || !s->target_expr)) {
             out[s->target].emplace_back(driver, driven_by(s->target_expr));
         }

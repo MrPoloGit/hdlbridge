@@ -29,7 +29,7 @@ HB_TEST(control_file_parses_set_opt_with_scope)
     HB_EXPECT(result.ok());
     HB_EXPECT(result.directives.size() == 1);
     const control_directive &d = result.directives.front();
-    HB_EXPECT(d.type == control_directive::kind::set_opt);
+    HB_EXPECT(d.type == control_directive::kind::SET_OPT);
     HB_EXPECT(d.name == "record");
     HB_EXPECT(d.value == "flatten");
     HB_EXPECT(d.unit == "bus_bridge");
@@ -43,7 +43,7 @@ HB_TEST(control_file_parses_set_style_with_file_glob)
     auto result = parse_control_file(path.string());
     HB_EXPECT(result.ok());
     const control_directive &d = result.directives.front();
-    HB_EXPECT(d.type == control_directive::kind::set_style);
+    HB_EXPECT(d.type == control_directive::kind::SET_STYLE);
     HB_EXPECT(d.name == "indent");
     HB_EXPECT(d.value == "2");
     HB_EXPECT(d.file_glob == "rtl/legacy/*.vhd");
@@ -57,7 +57,7 @@ HB_TEST(control_file_parses_warn_off_with_line_range)
     auto result = parse_control_file(path.string());
     HB_EXPECT(result.ok());
     const control_directive &d = result.directives.front();
-    HB_EXPECT(d.type == control_directive::kind::warn_off);
+    HB_EXPECT(d.type == control_directive::kind::WARN_OFF);
     HB_EXPECT(d.name == "WIDTH");
     HB_EXPECT(d.line_range == "40-62");
     std::filesystem::remove(path);
@@ -68,7 +68,7 @@ HB_TEST(control_file_lint_off_is_an_alias_for_warn_off)
     std::filesystem::path path = write_hbc("lint_off -rule LATCH\n");
     auto result = parse_control_file(path.string());
     HB_EXPECT(result.ok());
-    HB_EXPECT(result.directives.front().type == control_directive::kind::warn_off);
+    HB_EXPECT(result.directives.front().type == control_directive::kind::WARN_OFF);
     HB_EXPECT(result.directives.front().name == "LATCH");
     std::filesystem::remove(path);
 }

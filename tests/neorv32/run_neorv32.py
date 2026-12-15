@@ -1,21 +1,9 @@
 #!/usr/bin/env python3
 # run_neorv32.py - converts NEORV32's core and tops, elaborates and compares them with the VHDL.
 # SPDX-License-Identifier: Apache-2.0
-"""usage: run_neorv32.py <hdlbridge> <neorv32-checkout> [--jobs N] [--memory GIB] [--opt K=V] [module ...]
-
-Needs `ghdl` and `yosys` with the ghdl and slang plugins (e.g. oss-cad-suite), and `verilator`
-for the simulated checks. Nothing is downloaded. The checkout must be at the pinned commit
-f462f142824ee2f31bfaaa174073801bc013a29b of https://github.com/stnolting/neorv32.
-
-Each module gets one verdict:
-  PROVEN   equivalent by induction, and a short bounded check agrees
-  BOUNDED  no difference within N cycles of reset; NOT a proof
-  DIFFERS  a counterexample exists
-  SIMULATED  matches the VHDL over a simulated run; NOT a proof (the random generator, whose
-             latches can't be synthesized, and the SoC and tops too large to prove)
-  NOTRUN   a tool could not run it
-The exit status is non-zero for a conversion or elaboration failure, or any DIFFERS.
-"""
+"""usage: run_neorv32.py <hdlbridge> <checkout> [--jobs N] [--memory GIB] [--opt K=V] [module ...]
+Checkout: github.com/stnolting/neorv32 at f462f142824ee2f31bfaaa174073801bc013a29b. Only PROVEN is a
+proof (BOUNDED, SIMULATED aren't). Needs `ghdl`, `yosys` (ghdl, slang plugins) and `verilator`."""
 
 from __future__ import annotations
 
@@ -30,6 +18,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import ModuleType
 
 import svtext
 import soc_sim
@@ -59,7 +48,7 @@ WRAPPERS = {
 
 
 class Design:
-    def __init__(self, checkout: Path, sv: Path, extra: list[str] = []):
+    def __init__(self, checkout: Path, sv: Path, extra: list[str] = []) -> None:
         rtl = checkout / "rtl"
         lines = (rtl / "file_list_core.f").read_text().split()
         self.vhdl = [line.replace("$NEORV32_HOME", str(checkout)) for line in lines]
@@ -106,13 +95,13 @@ def errors(output: str) -> str:
     return " ".join(re.findall(r"(?:ERROR|error:).*", output)[:2])[:200] or output[-200:]
 
 
-def vhdl_value(value) -> str:
+def vhdl_value(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     return value[1] if isinstance(value, tuple) else str(value)
 
 
-def sv_value(value) -> str:
+def sv_value(value: object) -> str:
     if isinstance(value, bool):
         return "1" if value else "0"
     if not isinstance(value, tuple):
@@ -169,10 +158,8 @@ def wrapper(design: Design, top: str, ports: dict, params: dict) -> str | None:
 
 
 def match_names(work: Path) -> None:
-    """Gives the converted module's signals GHDL's names, so that induction can pair them up.
-
-    Drops the wrapper's 'dut.', and spells an unrolled generate's 'x_0_inst.' as 'x[0].inst.'.
-    """
+    """Gives the converted signals GHDL's names, so that induction can pair them up: drops 'dut.',
+    and spells an unrolled generate's 'x_0_inst.' as 'x[0].inst.'."""
     def names(side: str) -> set[str]:
         return set(json.loads((work / f"{side}.json").read_text())["modules"][side]["netnames"])
 
@@ -192,11 +179,8 @@ def match_names(work: Path) -> None:
 
 
 def prove(work: Path, both: str, ports: set[str]) -> bool:
-    """Induction over signals matched by name. A matched name can stand for different bits on the
-    two sides and block it, so failing internal names are unmatched and the proof retried.
-
-    Unmatching only removes a shortcut. Ports are what is compared, so they are never unmatched.
-    """
+    """Induction over signals matched by name. A failing internal name is unmatched and retried, as
+    it can stand for different bits: that only drops a shortcut. Ports are never unmatched."""
     unmatched: set[str] = set()
     for attempt in range(5):
         (work / "unmatched.txt").write_text("".join(f"{n}\n" for n in sorted(unmatched)))
@@ -347,7 +331,8 @@ def self_test(checkout: Path, sv: Path, scratch: Path) -> bool:
     return caught
 
 
-def simulate(bench, binary: Path, checkout: Path, scratch: Path, *top) -> tuple[str, str]:
+def simulate(bench: ModuleType, binary: Path, checkout: Path, scratch: Path,
+             *top: str) -> tuple[str, str]:
     """For what the formal tools can't take: the same stimulus on both sides."""
     work = Path(tempfile.mkdtemp(prefix="sim_", dir=scratch))
     verdict, note = bench.compare(binary.resolve(), checkout, work, *top)

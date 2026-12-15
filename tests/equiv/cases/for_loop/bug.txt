@@ -1,2 +1,2 @@
-index_size_f(n) >= 4
-index_size_f(n) > 4
+index_size_f(int'(n)) >= 4
+index_size_f(int'(n)) > 4

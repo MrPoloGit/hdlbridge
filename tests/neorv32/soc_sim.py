@@ -1,9 +1,8 @@
 # soc_sim.py - boots NEORV32's bootloader on the whole SoC, from the VHDL (GHDL) and from the
 # converted SystemVerilog (Verilator), comparing every output. SPDX-License-Identifier: Apache-2.0
-"""The fully featured SoC is too large for the formal tools. Here both sides get the same clock,
-reset and serial input, with every option on (bar the random generator, whose oscillator can't be
-simulated) and the CPUs' trace ports compared. A match is evidence over what the bootloader
-exercises, not a proof."""
+"""The full SoC is too large for the formal tools: both sides get the same clock, reset and serial
+input, all options on but the random generator (its oscillator can't be simulated). Matching CPU
+traces are evidence over what the bootloader runs, not a proof."""
 
 from __future__ import annotations
 

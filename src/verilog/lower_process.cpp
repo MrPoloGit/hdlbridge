@@ -71,7 +71,7 @@ bool lowerer::lower_clocked(const item &it, hb::ir::process &p, process_use &use
         }
         bool is_high = reset->edge == edge_kind::POSEDGE;
         resets.push_back({find(reset->signal->text)->name,
-                          is_high ? hb::ir::clock_edge::pos : hb::ir::clock_edge::neg});
+                          is_high ? hb::ir::clock_edge::POS : hb::ir::clock_edge::NEG});
         waiting.erase(reset);
         hb::ir::if_branch branch;
         branch.condition = lower_condition(*body->value);
@@ -80,10 +80,10 @@ bool lowerer::lower_clocked(const item &it, hb::ir::process &p, process_use &use
         branches.push_back(branch);
         body = body->else_body;
     }
-    p.kind = hb::ir::process_kind::ff;
+    p.kind = hb::ir::process_kind::FF;
     p.clock = find(waiting.front().signal->text)->name;
-    p.edge = waiting.front().edge == edge_kind::POSEDGE ? hb::ir::clock_edge::pos
-                                                        : hb::ir::clock_edge::neg;
+    p.edge = waiting.front().edge == edge_kind::POSEDGE ? hb::ir::clock_edge::POS
+                                                        : hb::ir::clock_edge::NEG;
     if (branches.empty()) {
         p.body = lower_body(body, use);
         return true;
@@ -93,7 +93,7 @@ bool lowerer::lower_clocked(const item &it, hb::ir::process &p, process_use &use
     clocked.line = body ? line_of(body->loc) : 0;
     branches.push_back(clocked);
     auto *chain = arena_.make<hb::ir::stmt>();
-    chain->kind = hb::ir::stmt_kind::if_stmt;
+    chain->kind = hb::ir::stmt_kind::IF_STMT;
     chain->branches = hb::common::make_array<hb::ir::if_branch>(arena_, branches);
     std::vector<hb::ir::stmt *> only = {chain};
     p.body = hb::common::make_array<hb::ir::stmt *>(arena_, only);
@@ -119,12 +119,12 @@ void lowerer::forget_temporaries(std::set<std::string_view> &names) const
 
 void lowerer::lower_combinational(const item &it, hb::ir::process &p, process_use &use)
 {
-    p.kind = hb::ir::process_kind::comb;
+    p.kind = hb::ir::process_kind::COMB;
     p.body = lower_body(it.body, use);
     std::set<std::string_view> latched = latched_signals(p.body);
     forget_temporaries(latched);
     if (!latched.empty()) {
-        p.kind = hb::ir::process_kind::latch;
+        p.kind = hb::ir::process_kind::LATCH;
         std::string names;
         for (std::string_view name : latched) {
             names += std::format("{}'{}'", names.empty() ? "" : ", ", name);
@@ -184,7 +184,7 @@ void lowerer::use_variables(hb::ir::process &p, const process_use &use)
             variable.init_values = hb::common::make_array<hb::ir::expr *>(arena_, values);
         }
         process_locals_.push_back(variable);
-        bool is_clocked = p.kind == hb::ir::process_kind::ff;
+        bool is_clocked = p.kind == hb::ir::process_kind::FF;
         bool needs_start =
             !is_clocked && (order.reads_before_assigned || !order.is_always_assigned);
         rename_to_variable(arena_, p.body, name, variable.name);

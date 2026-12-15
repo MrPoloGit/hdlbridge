@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <format>
 
+#include "common/case.hpp"
 #include "common/source_manager.hpp"
 #include "verilog/loop.hpp"
 
@@ -53,7 +54,7 @@ std::string word_bits(const std::string &word, unsigned digit_width, std::size_t
 {
     std::string bits;
     for (char c : word) {
-        char lower = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        char lower = hb::common::to_lower(c);
         if (lower == 'x' || lower == 'z') {
             bits.append(digit_width, lower);
             continue;
@@ -87,8 +88,8 @@ std::vector<hb::ir::expr *> &lowerer::memory_values(const symbol &memory)
         words.resize(static_cast<std::size_t>(depth), nullptr);
     }
     if (!memory.first.is_constant() || !memory.last.is_constant()) {
-        require(hb::ir::binary_op::eq, memory.first, constant_amount(memory.first.value));
-        require(hb::ir::binary_op::eq, memory.last, constant_amount(memory.last.value));
+        require(hb::ir::binary_op::EQ, memory.first, constant_amount(memory.first.value));
+        require(hb::ir::binary_op::EQ, memory.last, constant_amount(memory.last.value));
     }
     return words;
 }

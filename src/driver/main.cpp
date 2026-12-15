@@ -1,7 +1,6 @@
 // main.cpp - entry point: parses arguments and runs the pipeline.
 // SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
-#include <cctype>
 #include <filesystem>
 #include <format>
 #include <iostream>
@@ -12,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/case.hpp"
 #include "common/arena.hpp"
 #include "common/diagnostics.hpp"
 #include "common/platform/write_atomic.hpp"
@@ -43,19 +43,7 @@ void print_help()
 
 void print_version() { std::cout << "hdlbridge 0.0.0 (VHDL to SystemVerilog, Verilog to VHDL)\n"; }
 
-bool case_insensitive_equal(std::string_view a, std::string_view b)
-{
-    if (a.size() != b.size()) {
-        return false;
-    }
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(a[i])) !=
-            std::tolower(static_cast<unsigned char>(b[i]))) {
-            return false;
-        }
-    }
-    return true;
-}
+using hb::common::case_insensitive_equal;
 
 // The input language follows the target: '--to vhdl' reads Verilog, everything else VHDL.
 std::optional<hb::vhdl::design_file>
@@ -74,14 +62,7 @@ parse_input(const std::string &path, hb::common::source_manager &sources, hb::co
 
 // Case-insensitive lookup key: every package/constant registry below is
 // keyed this way, matching VHDL's own case-insensitive identifiers.
-std::string to_lower(std::string_view s)
-{
-    std::string r(s);
-    for (char &c : r) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return r;
-}
+using hb::common::to_lower;
 
 // The architecture for `entity`: the *last* one naming it (plan.md section 5 default binding).
 // Errors: `--arch` naming another, or `--opt multi-arch=error` with several and no --arch.
@@ -107,7 +88,7 @@ resolve_architecture(const hb::vhdl::design_file &file, const hb::vhdl::entity_d
     if (override_it != arch_overrides.end()) {
         if (!case_insensitive_equal(last->name, override_it->second)) {
             diagnostics.report(
-                hb::common::severity::error, {source_path, last->line, last->column},
+                hb::common::severity::ERROR, {source_path, last->line, last->column},
                 std::format("--arch {}={}: only the last-declared architecture ('{}') is ever "
                             "converted (this project's 'multi-arch: last' default, docs/PLAN.md "
                             "section 5), so selecting any other one isn't supported",
@@ -118,7 +99,7 @@ resolve_architecture(const hb::vhdl::design_file &file, const hb::vhdl::entity_d
     }
     if (matches.size() > 1 && multi_arch_error) {
         diagnostics.report(
-            hb::common::severity::error, {source_path, entity.line, entity.column},
+            hb::common::severity::ERROR, {source_path, entity.line, entity.column},
             std::format("entity '{}' has {} architectures and '--opt multi-arch=error' was "
                         "given; pick one explicitly with '--arch {}=<name>'",
                         entity.name, matches.size(), entity.name));
@@ -153,7 +134,7 @@ build_package_registry(const std::vector<std::pair<std::string, hb::vhdl::design
         for (const hb::vhdl::package_decl *p : file.packages) {
             std::string key = to_lower(p->name);
             if (!decls.emplace(key, p).second) {
-                diagnostics.report(hb::common::severity::error, {path, p->line, p->column},
+                diagnostics.report(hb::common::severity::ERROR, {path, p->line, p->column},
                                    std::format("package '{}' is declared more than once", p->name));
                 continue;
             }
@@ -205,7 +186,7 @@ void merge_used_packages(std::span<const hb::vhdl::use_ref> uses,
     for (const hb::vhdl::use_ref &u : uses) {
         auto it = registry.find(to_lower(u.package_name));
         if (it == registry.end()) {
-            diagnostics.report(hb::common::severity::error, {path, u.line, u.column},
+            diagnostics.report(hb::common::severity::ERROR, {path, u.line, u.column},
                                std::format("use of undeclared package '{}'", u.package_name));
             continue;
         }
@@ -293,7 +274,7 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
     // what was dropped, so a "successful" conversion here would risk silently wrong hardware.
     bool file_has_errors = false;
     for (const hb::common::diagnostic &d : diagnostics.diagnostics()) {
-        if (d.level == hb::common::severity::error && d.loc.file == source_path) {
+        if (d.level == hb::common::severity::ERROR && d.loc.file == source_path) {
             file_has_errors = true;
             break;
         }
@@ -317,7 +298,7 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
         }
         if (split_clocked) {
             for (const std::string &why : hb::ir::split_clocked_processes(*m, arena)) {
-                diagnostics.report(hb::common::severity::warning, {source_path, 0, 0}, why,
+                diagnostics.report(hb::common::severity::WARNING, {source_path, 0, 0}, why,
                                    "SPLIT");
             }
         }
@@ -334,7 +315,7 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
         // as 'warning' since promotion only looks at that level.
         for (std::size_t i = name_map_before; i < name_map.size(); ++i) {
             diagnostics.report(
-                hb::common::severity::warning, {source_path, 0, 0},
+                hb::common::severity::WARNING, {source_path, 0, 0},
                 std::format("'{}' is renamed to '{}' in the generated SV (see --name-map)",
                             name_map[i].original, name_map[i].renamed),
                 "RENAME");
@@ -408,7 +389,7 @@ std::string format_name_map(const std::vector<hb::emit::name_mapping> &name_map)
 
 std::string_view target_text(hb::driver::target_device target)
 {
-    return target == hb::driver::target_device::fpga ? "fpga" : "asic";
+    return target == hb::driver::target_device::FPGA ? "fpga" : "asic";
 }
 
 // Minimal, deterministic JSON for `--report`, same spirit as `format_name_map`: what the run was
@@ -423,13 +404,13 @@ std::string format_report(const hb::driver::options &opts,
     std::size_t notes = 0;
     for (const hb::common::diagnostic &d : diagnostics.diagnostics()) {
         switch (d.level) {
-        case hb::common::severity::error:
+        case hb::common::severity::ERROR:
             ++errors;
             break;
-        case hb::common::severity::warning:
+        case hb::common::severity::WARNING:
             ++warnings;
             break;
-        case hb::common::severity::note:
+        case hb::common::severity::NOTE:
             ++notes;
             break;
         }
@@ -479,13 +460,13 @@ int main(int argc, char **argv)
         std::cerr << "hdlbridge: error: no input files\n";
         return exit_usage_error;
     }
-    if (!result.opts.lint_only && result.opts.to == hb::driver::target_language::none) {
+    if (!result.opts.lint_only && result.opts.to == hb::driver::target_language::NONE) {
         std::cerr << "hdlbridge: error: --to is required (unless --lint-only is given)\n";
         return exit_usage_error;
     }
-    bool is_to_vhdl = result.opts.to == hb::driver::target_language::vhdl;
+    bool is_to_vhdl = result.opts.to == hb::driver::target_language::VHDL;
     if (!result.opts.lint_only && !is_to_vhdl &&
-        result.opts.to != hb::driver::target_language::systemverilog) {
+        result.opts.to != hb::driver::target_language::SYSTEMVERILOG) {
         std::cerr << "hdlbridge: error: only --to sv and --to vhdl are implemented so far\n";
         return exit_usage_error;
     }
@@ -510,7 +491,7 @@ int main(int argc, char **argv)
         arch_overrides[to_lower(kv.key)] = kv.value;
     }
     hb::vhdl::lower_options lower_opts;
-    lower_opts.asic_target = result.opts.target == hb::driver::target_device::asic;
+    lower_opts.asic_target = result.opts.target == hb::driver::target_device::ASIC;
     lower_opts.drop_asserts = settings.drop_asserts;
     lower_opts.drop_init_values = settings.drop_init_values;
     hb::emit::style_options style_opts;

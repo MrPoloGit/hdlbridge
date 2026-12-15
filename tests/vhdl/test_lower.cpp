@@ -247,11 +247,11 @@ HB_TEST(lower_classifies_clocked_process_as_ff_and_drops_the_edge_check)
     HB_EXPECT(m != nullptr);
     HB_EXPECT(m->processes.size() == 1);
     const hb::ir::process &proc = m->processes[0];
-    HB_EXPECT(proc.kind == process_kind::ff);
+    HB_EXPECT(proc.kind == process_kind::FF);
     HB_EXPECT(proc.clock == "clk");
-    HB_EXPECT(proc.edge == hb::ir::clock_edge::pos);
+    HB_EXPECT(proc.edge == hb::ir::clock_edge::POS);
     HB_EXPECT(proc.body.size() == 1);
-    HB_EXPECT(proc.body[0]->kind == stmt_kind::if_stmt);
+    HB_EXPECT(proc.body[0]->kind == stmt_kind::IF_STMT);
     // The clock check itself is dropped: the always_ff trigger already
     // means "this is a clock edge", so only the reset condition remains,
     // with the former clock branch's body as the implicit else.
@@ -267,7 +267,7 @@ HB_TEST(lower_classifies_process_without_clock_edge_as_comb)
         read_vhdl_snippet("lower/lower_classifies_process_without_clock_edge_as_comb.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(m->processes[0].kind == process_kind::comb);
+    HB_EXPECT(m->processes[0].kind == process_kind::COMB);
 }
 
 // HDLConvert audit case: 'process(all)' (VHDL-2008) lowers as an
@@ -283,7 +283,7 @@ HB_TEST(lower_classifies_a_process_all_as_combinational)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     HB_EXPECT(m->processes.size() == 1);
-    HB_EXPECT(m->processes[0].kind == process_kind::comb);
+    HB_EXPECT(m->processes[0].kind == process_kind::COMB);
 }
 
 // HDLConvert audit case: an attribute other than 'event (only
@@ -319,7 +319,7 @@ HB_TEST(lower_maps_nine_value_literals_to_four_value)
         read_vhdl_snippet("lower/lower_maps_nine_value_literals_to_four_value.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(m->assigns[0].value->kind == expr_kind::bit_const);
+    HB_EXPECT(m->assigns[0].value->kind == expr_kind::BIT_CONST);
     HB_EXPECT(m->assigns[0].value->text == "1");
 }
 
@@ -331,8 +331,8 @@ HB_TEST(lower_transparently_passes_through_unsigned_cast)
         read_vhdl_snippet("lower/lower_transparently_passes_through_unsigned_cast.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(m->assigns[0].value->kind == expr_kind::binary);
-    HB_EXPECT(m->assigns[0].value->a->kind == expr_kind::name);
+    HB_EXPECT(m->assigns[0].value->kind == expr_kind::BINARY);
+    HB_EXPECT(m->assigns[0].value->a->kind == expr_kind::NAME);
     HB_EXPECT(m->assigns[0].value->a->text == "a");
 }
 
@@ -348,9 +348,9 @@ HB_TEST(lower_wraps_signed_cast_in_signed_cast_node)
     // std_logic_vector(..) is still a transparent passthrough; signed(..)
     // is not (unlike unsigned(..), an undeclared-signed SV value already
     // behaves as unsigned, so $signed(..) is needed for real effect).
-    HB_EXPECT(m->assigns[0].value->kind == expr_kind::binary);
-    HB_EXPECT(m->assigns[0].value->a->kind == expr_kind::signed_cast);
-    HB_EXPECT(m->assigns[0].value->a->a->kind == expr_kind::name);
+    HB_EXPECT(m->assigns[0].value->kind == expr_kind::BINARY);
+    HB_EXPECT(m->assigns[0].value->a->kind == expr_kind::SIGNED_CAST);
+    HB_EXPECT(m->assigns[0].value->a->a->kind == expr_kind::NAME);
     HB_EXPECT(m->assigns[0].value->a->a->text == "a");
 }
 
@@ -362,7 +362,7 @@ HB_TEST(lower_maps_vector_literal_to_bit_vector_const)
         read_vhdl_snippet("lower/lower_maps_vector_literal_to_bit_vector_const.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(m->assigns[0].value->kind == expr_kind::bit_vector_const);
+    HB_EXPECT(m->assigns[0].value->kind == expr_kind::BIT_VECTOR_CONST);
     HB_EXPECT(m->assigns[0].value->text == "0110");
 }
 
@@ -386,7 +386,7 @@ HB_TEST(lower_builds_case_statement)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::stmt &s = *m->processes[0].body[0];
-    HB_EXPECT(s.kind == stmt_kind::case_stmt);
+    HB_EXPECT(s.kind == stmt_kind::CASE_STMT);
     HB_EXPECT(s.cases.size() == 2);
     HB_EXPECT(s.cases[0].values.size() == 2);
     HB_EXPECT(!s.cases[0].is_others);
@@ -403,9 +403,9 @@ HB_TEST(lower_recognizes_wait_until_as_a_clocked_process)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::process &proc = m->processes[0];
-    HB_EXPECT(proc.kind == process_kind::ff);
+    HB_EXPECT(proc.kind == process_kind::FF);
     HB_EXPECT(proc.clock == "clk");
-    HB_EXPECT(proc.edge == hb::ir::clock_edge::pos);
+    HB_EXPECT(proc.edge == hb::ir::clock_edge::POS);
     HB_EXPECT(proc.body.size() == 1); // the 'wait until' itself is dropped
 }
 
@@ -430,9 +430,9 @@ HB_TEST(lower_variable_always_uses_blocking_assignment_even_in_ff_process)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::process &proc = m->processes[0];
-    HB_EXPECT(proc.kind == process_kind::ff);
+    HB_EXPECT(proc.kind == process_kind::FF);
     const hb::ir::stmt &count_assign = *proc.body[0];
-    HB_EXPECT(count_assign.kind == stmt_kind::assign);
+    HB_EXPECT(count_assign.kind == stmt_kind::ASSIGN);
     HB_EXPECT(count_assign.is_variable);
     const hb::ir::stmt &q_assign = *proc.body[1];
     HB_EXPECT(!q_assign.is_variable);
@@ -467,13 +467,13 @@ HB_TEST(lower_inserts_read_after_write_shadow_for_a_comb_process)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::process &proc = m->processes[0];
-    HB_EXPECT(proc.kind == process_kind::comb);
+    HB_EXPECT(proc.kind == process_kind::COMB);
     // A shadow-snapshot statement is inserted before the body: it must
     // run first so it captures 's' before the body's own write to it.
     HB_EXPECT(proc.body.size() == 3);
     const hb::ir::stmt &snapshot = *proc.body[0];
     HB_EXPECT(snapshot.is_variable); // blocking: visible immediately
-    HB_EXPECT(snapshot.value->kind == expr_kind::name);
+    HB_EXPECT(snapshot.value->kind == expr_kind::NAME);
     HB_EXPECT(snapshot.value->text == "s");
     // The body's read of 's' resolves to the shadow, not the real signal.
     const hb::ir::stmt &y_assign = *proc.body[2];
@@ -503,9 +503,9 @@ HB_TEST(lower_maps_multiplying_and_rem_operators)
     std::string vhdl_src = read_vhdl_snippet("lower/lower_maps_multiplying_and_rem_operators.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(m->assigns[0].value->bop == binary_op::mul);
-    HB_EXPECT(m->assigns[1].value->bop == binary_op::div);
-    HB_EXPECT(m->assigns[2].value->bop == binary_op::rem);
+    HB_EXPECT(m->assigns[0].value->bop == binary_op::MUL);
+    HB_EXPECT(m->assigns[1].value->bop == binary_op::DIV);
+    HB_EXPECT(m->assigns[2].value->bop == binary_op::REM);
 }
 
 HB_TEST(lower_builds_unary_negate_node)
@@ -515,8 +515,8 @@ HB_TEST(lower_builds_unary_negate_node)
     std::string vhdl_src = read_vhdl_snippet("lower/lower_builds_unary_negate_node.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(m->assigns[0].value->kind == expr_kind::unary);
-    HB_EXPECT(m->assigns[0].value->uop == hb::ir::unary_op::negate);
+    HB_EXPECT(m->assigns[0].value->kind == expr_kind::UNARY);
+    HB_EXPECT(m->assigns[0].value->uop == hb::ir::unary_op::NEGATE);
 }
 
 HB_TEST(lower_mod_builds_a_sign_aware_conditional_correction)
@@ -531,9 +531,9 @@ HB_TEST(lower_mod_builds_a_sign_aware_conditional_correction)
     // only under infinite precision and overflows in fixed-width hardware when a and b share a sign
     // (see lower.cpp's lower_mod; tests/equiv/cases/arith has the formal proof).
     const hb::ir::expr &result = *m->assigns[0].value;
-    HB_EXPECT(result.kind == expr_kind::cond);
-    HB_EXPECT(result.b->bop == binary_op::add); // the "needs correction" branch: r + b
-    HB_EXPECT(result.c->bop == binary_op::rem); // the "no correction needed" branch: r
+    HB_EXPECT(result.kind == expr_kind::COND);
+    HB_EXPECT(result.b->bop == binary_op::ADD); // the "needs correction" branch: r + b
+    HB_EXPECT(result.c->bop == binary_op::REM); // the "no correction needed" branch: r
 }
 
 HB_TEST(lower_resize_zero_extends_an_unsigned_name)
@@ -545,11 +545,11 @@ HB_TEST(lower_resize_zero_extends_an_unsigned_name)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::ir::expr &result = *m->assigns[0].value;
-    HB_EXPECT(result.kind == expr_kind::binary);
-    HB_EXPECT(result.bop == binary_op::concat);
-    HB_EXPECT(result.a->kind == expr_kind::replicate);
+    HB_EXPECT(result.kind == expr_kind::BINARY);
+    HB_EXPECT(result.bop == binary_op::CONCAT);
+    HB_EXPECT(result.a->kind == expr_kind::REPLICATE);
     HB_EXPECT(result.a->replicate_count == 4);
-    HB_EXPECT(result.a->a->kind == expr_kind::bit_const);
+    HB_EXPECT(result.a->a->kind == expr_kind::BIT_CONST);
     HB_EXPECT(result.a->a->text == "0");
 }
 
@@ -561,11 +561,11 @@ HB_TEST(lower_resize_sign_extends_a_signed_name)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::ir::expr &result = *m->assigns[0].value;
-    HB_EXPECT(result.kind == expr_kind::binary);
-    HB_EXPECT(result.bop == binary_op::concat);
-    HB_EXPECT(result.a->kind == expr_kind::replicate);
+    HB_EXPECT(result.kind == expr_kind::BINARY);
+    HB_EXPECT(result.bop == binary_op::CONCAT);
+    HB_EXPECT(result.a->kind == expr_kind::REPLICATE);
     HB_EXPECT(result.a->replicate_count == 4);
-    HB_EXPECT(result.a->a->kind == expr_kind::slice); // the sign bit, replicated
+    HB_EXPECT(result.a->a->kind == expr_kind::SLICE); // the sign bit, replicated
     HB_EXPECT(result.a->a->slice_hi == 3);
     HB_EXPECT(result.a->a->slice_lo == 3);
 }
@@ -578,7 +578,7 @@ HB_TEST(lower_resize_truncates_an_unsigned_name)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::ir::expr &result = *m->assigns[0].value;
-    HB_EXPECT(result.kind == expr_kind::slice);
+    HB_EXPECT(result.kind == expr_kind::SLICE);
     HB_EXPECT(result.slice_hi == 3);
     HB_EXPECT(result.slice_lo == 0);
 }
@@ -592,12 +592,12 @@ HB_TEST(lower_resize_truncates_a_signed_name_keeping_the_original_sign_bit)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::ir::expr &result = *m->assigns[0].value;
-    HB_EXPECT(result.kind == expr_kind::binary);
-    HB_EXPECT(result.bop == binary_op::concat);
-    HB_EXPECT(result.a->kind == expr_kind::slice); // the original sign bit
+    HB_EXPECT(result.kind == expr_kind::BINARY);
+    HB_EXPECT(result.bop == binary_op::CONCAT);
+    HB_EXPECT(result.a->kind == expr_kind::SLICE); // the original sign bit
     HB_EXPECT(result.a->slice_hi == 7);
     HB_EXPECT(result.a->slice_lo == 7);
-    HB_EXPECT(result.b->kind == expr_kind::slice); // the low new_width-1 bits
+    HB_EXPECT(result.b->kind == expr_kind::SLICE); // the low new_width-1 bits
     HB_EXPECT(result.b->slice_hi == 2);
     HB_EXPECT(result.b->slice_lo == 0);
 }
@@ -631,8 +631,8 @@ HB_TEST(lower_shift_left_maps_to_shl_and_accepts_any_count_expression)
         "lower/lower_shift_left_maps_to_shl_and_accepts_any_count_expression.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(m->assigns[0].value->bop == binary_op::shl);
-    HB_EXPECT(m->assigns[0].value->b->kind == expr_kind::int_const);
+    HB_EXPECT(m->assigns[0].value->bop == binary_op::SHL);
+    HB_EXPECT(m->assigns[0].value->b->kind == expr_kind::INT_CONST);
 }
 
 HB_TEST(lower_shift_right_maps_to_shr_regardless_of_signedness)
@@ -645,9 +645,9 @@ HB_TEST(lower_shift_right_maps_to_shr_regardless_of_signedness)
     HB_EXPECT(!diagnostics.has_errors());
     // Both lower to the same IR op ('>>>'): SV itself only makes it an
     // arithmetic (sign-filling) shift when the operand is $signed(..).
-    HB_EXPECT(m->assigns[0].value->bop == binary_op::shr);
-    HB_EXPECT(m->assigns[1].value->bop == binary_op::shr);
-    HB_EXPECT(m->assigns[1].value->a->kind == expr_kind::signed_cast);
+    HB_EXPECT(m->assigns[0].value->bop == binary_op::SHR);
+    HB_EXPECT(m->assigns[1].value->bop == binary_op::SHR);
+    HB_EXPECT(m->assigns[1].value->a->kind == expr_kind::SIGNED_CAST);
 }
 
 HB_TEST(lower_rotate_left_builds_a_concat_of_two_slices)
@@ -659,12 +659,12 @@ HB_TEST(lower_rotate_left_builds_a_concat_of_two_slices)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::ir::expr &result = *m->assigns[0].value;
-    HB_EXPECT(result.kind == expr_kind::binary);
-    HB_EXPECT(result.bop == binary_op::concat);
-    HB_EXPECT(result.a->kind == expr_kind::slice);
+    HB_EXPECT(result.kind == expr_kind::BINARY);
+    HB_EXPECT(result.bop == binary_op::CONCAT);
+    HB_EXPECT(result.a->kind == expr_kind::SLICE);
     HB_EXPECT(result.a->slice_hi == 4); // the low (8-3) bits move to the top
     HB_EXPECT(result.a->slice_lo == 0);
-    HB_EXPECT(result.b->kind == expr_kind::slice);
+    HB_EXPECT(result.b->kind == expr_kind::SLICE);
     HB_EXPECT(result.b->slice_hi == 7); // the top 3 bits move to the bottom
     HB_EXPECT(result.b->slice_lo == 5);
 }
@@ -676,7 +676,7 @@ HB_TEST(lower_rotate_by_zero_is_a_no_op)
     std::string vhdl_src = read_vhdl_snippet("lower/lower_rotate_by_zero_is_a_no_op.vhd");
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(m->assigns[0].value->kind == expr_kind::name);
+    HB_EXPECT(m->assigns[0].value->kind == expr_kind::NAME);
     HB_EXPECT(m->assigns[0].value->text == "a");
 }
 
@@ -688,7 +688,7 @@ HB_TEST(lower_builds_a_rotate_by_a_run_time_count)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::size_cast);
+    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::SIZE_CAST);
 }
 
 HB_TEST(lower_abs_builds_a_sign_bit_conditional)
@@ -699,12 +699,12 @@ HB_TEST(lower_abs_builds_a_sign_bit_conditional)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     const hb::ir::expr &result = *m->assigns[0].value;
-    HB_EXPECT(result.kind == expr_kind::cond);
-    HB_EXPECT(result.a->kind == expr_kind::slice);
+    HB_EXPECT(result.kind == expr_kind::COND);
+    HB_EXPECT(result.a->kind == expr_kind::SLICE);
     HB_EXPECT(result.a->slice_hi == 7);
     HB_EXPECT(result.a->slice_lo == 7);
-    HB_EXPECT(result.b->kind == expr_kind::unary);
-    HB_EXPECT(result.b->uop == hb::ir::unary_op::negate);
+    HB_EXPECT(result.b->kind == expr_kind::UNARY);
+    HB_EXPECT(result.b->uop == hb::ir::unary_op::NEGATE);
 }
 
 HB_TEST(lower_abs_rejects_an_unsigned_argument)
@@ -755,8 +755,8 @@ HB_TEST(lower_resolves_a_bare_constant_name_in_an_expression)
     // the (transparent) std_logic_vector(..) cast around the resolved
     // constant.
     const hb::ir::expr &cmp = *m->processes[0].body[0]->branches[0].condition;
-    HB_EXPECT(cmp.bop == binary_op::eq);
-    HB_EXPECT(cmp.b->kind == expr_kind::int_const);
+    HB_EXPECT(cmp.bop == binary_op::EQ);
+    HB_EXPECT(cmp.b->kind == expr_kind::INT_CONST);
     HB_EXPECT(cmp.b->text == "42");
 }
 
@@ -962,10 +962,10 @@ HB_TEST(lower_resolves_an_enum_literal_used_as_a_case_choice_and_assigned_value)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::stmt &case_stmt = *m->processes[0].body[0];
-    HB_EXPECT(case_stmt.kind == stmt_kind::case_stmt);
-    HB_EXPECT(case_stmt.cases[0].values[0]->kind == expr_kind::name);
+    HB_EXPECT(case_stmt.kind == stmt_kind::CASE_STMT);
+    HB_EXPECT(case_stmt.cases[0].values[0]->kind == expr_kind::NAME);
     HB_EXPECT(case_stmt.cases[0].values[0]->text == "IDLE");
-    HB_EXPECT(case_stmt.cases[0].body[0]->value->kind == expr_kind::name);
+    HB_EXPECT(case_stmt.cases[0].body[0]->value->kind == expr_kind::NAME);
     HB_EXPECT(case_stmt.cases[0].body[0]->value->text == "RUN");
 }
 
@@ -1011,9 +1011,9 @@ HB_TEST(lower_resolves_an_enum_literal_in_a_comparison)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::expr &cmp = *m->processes[0].body[0]->branches[0].condition;
-    HB_EXPECT(cmp.bop == binary_op::eq);
+    HB_EXPECT(cmp.bop == binary_op::EQ);
     HB_EXPECT(cmp.a->text == "state");
-    HB_EXPECT(cmp.b->kind == expr_kind::name);
+    HB_EXPECT(cmp.b->kind == expr_kind::NAME);
     HB_EXPECT(cmp.b->text == "RUN");
 }
 
@@ -1027,9 +1027,9 @@ HB_TEST(lower_builds_a_cond_chain_for_a_conditional_signal_assignment)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::expr &top = *m->assigns[0].value;
-    HB_EXPECT(top.kind == expr_kind::cond);
+    HB_EXPECT(top.kind == expr_kind::COND);
     HB_EXPECT(top.b->text == "a");
-    HB_EXPECT(top.c->kind == expr_kind::cond);
+    HB_EXPECT(top.c->kind == expr_kind::COND);
     HB_EXPECT(top.c->b->text == "b");
     HB_EXPECT(top.c->c->text == "c");
 }
@@ -1058,7 +1058,7 @@ HB_TEST(lower_builds_a_memory_s_positional_initial_value)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     HB_EXPECT(m->signals[0].init_values.size() == 4);
-    HB_EXPECT(m->signals[0].init_values[0]->kind == expr_kind::bit_vector_const);
+    HB_EXPECT(m->signals[0].init_values[0]->kind == expr_kind::BIT_VECTOR_CONST);
     HB_EXPECT(m->signals[0].init_values[0]->text == "00000001");
     HB_EXPECT(m->signals[0].init_values[3]->text == "00001000");
 }
@@ -1209,7 +1209,7 @@ HB_TEST(lower_warns_about_a_memory_s_initial_value_on_an_asic_target)
     HB_EXPECT(m != nullptr);
     bool found = false;
     for (const hb::common::diagnostic &d : diagnostics.diagnostics()) {
-        found = found || (d.level == hb::common::severity::warning && d.code == "INITVAL");
+        found = found || (d.level == hb::common::severity::WARNING && d.code == "INITVAL");
     }
     HB_EXPECT(found);
 }
@@ -1285,7 +1285,7 @@ HB_TEST(lower_a_shared_variable_s_read_after_write_is_never_shadowed)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::stmt &read_stmt = *m->processes[0].body[1];
-    HB_EXPECT(read_stmt.value->kind == expr_kind::name);
+    HB_EXPECT(read_stmt.value->kind == expr_kind::NAME);
     HB_EXPECT(read_stmt.value->text == "tmp"); // not a '__rw'-suffixed shadow name
 }
 
@@ -1299,8 +1299,8 @@ HB_TEST(lower_builds_an_index_node_for_an_array_read)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::expr &value = *m->assigns[0].value;
-    HB_EXPECT(value.kind == expr_kind::index);
-    HB_EXPECT(value.a->kind == expr_kind::name);
+    HB_EXPECT(value.kind == expr_kind::INDEX);
+    HB_EXPECT(value.a->kind == expr_kind::NAME);
     HB_EXPECT(value.a->text == "mem");
     HB_EXPECT(value.b->text == "addr"); // to_integer(unsigned(..)) is transparent
 }
@@ -1341,7 +1341,7 @@ HB_TEST(lower_builds_an_index_node_for_a_vector_bit_select)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    HB_EXPECT(m->assigns[0].value->kind == expr_kind::index);
+    HB_EXPECT(m->assigns[0].value->kind == expr_kind::INDEX);
     HB_EXPECT(m->assigns[0].value->a->text == "vec");
 }
 
@@ -1433,8 +1433,8 @@ HB_TEST(lower_builds_a_field_node_for_a_record_read)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::expr &value = *m->assigns[0].value;
-    HB_EXPECT(value.kind == expr_kind::field);
-    HB_EXPECT(value.a->kind == expr_kind::name);
+    HB_EXPECT(value.kind == expr_kind::FIELD);
+    HB_EXPECT(value.a->kind == expr_kind::NAME);
     HB_EXPECT(value.a->text == "ctrl");
     HB_EXPECT(value.text == "data");
 }
@@ -1571,7 +1571,7 @@ HB_TEST(lower_resolves_a_plain_generic_reference_in_an_expression)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::expr &cond = *m->assigns[0].value->a;
-    HB_EXPECT(cond.b->kind == expr_kind::name); // not folded to a literal number
+    HB_EXPECT(cond.b->kind == expr_kind::NAME); // not folded to a literal number
     HB_EXPECT(cond.b->text == "WIDTH");
 }
 
@@ -2136,9 +2136,9 @@ HB_TEST(lower_builds_a_sequential_assert_with_the_default_message_and_severity)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     const hb::ir::stmt &s = *m->processes[0].body[0];
-    HB_EXPECT(s.kind == stmt_kind::assert_stmt);
+    HB_EXPECT(s.kind == stmt_kind::ASSERT_STMT);
     HB_EXPECT(s.assert_message == "Assertion violation.");
-    HB_EXPECT(s.assert_severity == severity_level::error);
+    HB_EXPECT(s.assert_severity == severity_level::ERROR);
 }
 
 HB_TEST(lower_builds_a_sequential_assert_with_its_own_message_and_severity)
@@ -2151,7 +2151,7 @@ HB_TEST(lower_builds_a_sequential_assert_with_its_own_message_and_severity)
     HB_EXPECT(!diagnostics.has_errors());
     const hb::ir::stmt &s = *m->processes[0].body[0];
     HB_EXPECT(s.assert_message == "a must be high");
-    HB_EXPECT(s.assert_severity == severity_level::warning);
+    HB_EXPECT(s.assert_severity == severity_level::WARNING);
 }
 
 HB_TEST(lower_builds_a_synthetic_comb_process_for_a_concurrent_assert)
@@ -2164,11 +2164,11 @@ HB_TEST(lower_builds_a_synthetic_comb_process_for_a_concurrent_assert)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     HB_EXPECT(m->processes.size() == 1);
-    HB_EXPECT(m->processes[0].kind == process_kind::comb);
+    HB_EXPECT(m->processes[0].kind == process_kind::COMB);
     HB_EXPECT(m->processes[0].body.size() == 1);
     const hb::ir::stmt &s = *m->processes[0].body[0];
-    HB_EXPECT(s.kind == stmt_kind::assert_stmt);
-    HB_EXPECT(s.assert_severity == severity_level::failure);
+    HB_EXPECT(s.kind == stmt_kind::ASSERT_STMT);
+    HB_EXPECT(s.assert_severity == severity_level::FAILURE);
 }
 
 HB_TEST(lower_builds_a_concurrent_assert_inside_a_block)
@@ -2181,7 +2181,7 @@ HB_TEST(lower_builds_a_concurrent_assert_inside_a_block)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     HB_EXPECT(m->processes.size() == 1);
-    HB_EXPECT(m->processes[0].body[0]->kind == stmt_kind::assert_stmt);
+    HB_EXPECT(m->processes[0].body[0]->kind == stmt_kind::ASSERT_STMT);
 }
 
 HB_TEST(lower_drops_a_sequential_assert_when_asked_to)
@@ -2231,11 +2231,11 @@ HB_TEST(lower_builds_a_function_with_params_a_local_and_a_return)
     HB_EXPECT(fn.locals.size() == 1);
     HB_EXPECT(fn.locals[0].name == "r");
     HB_EXPECT(fn.body.size() == 2);
-    HB_EXPECT(fn.body[1]->kind == stmt_kind::return_stmt);
+    HB_EXPECT(fn.body[1]->kind == stmt_kind::RETURN_STMT);
     // The call site resolves to a generic 'call' node naming the
     // function.
     const hb::ir::expr &call = *m->assigns[0].value;
-    HB_EXPECT(call.kind == expr_kind::call);
+    HB_EXPECT(call.kind == expr_kind::CALL);
     HB_EXPECT(call.text == "my_max");
     HB_EXPECT(call.args.size() == 2);
 }
@@ -2304,7 +2304,7 @@ HB_TEST(lower_builds_a_package_record_type_and_constant)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     HB_EXPECT(m->record_types.empty()); // it belongs to the package's own SV package
-    HB_EXPECT(m->assigns[0].value->kind == expr_kind::record_construct);
+    HB_EXPECT(m->assigns[0].value->kind == expr_kind::RECORD_CONSTRUCT);
     HB_EXPECT(m->assigns[0].value->field_names.size() == 2);
 }
 
@@ -2364,9 +2364,9 @@ HB_TEST(lower_builds_a_function_with_a_boolean_param_and_return)
     HB_EXPECT(fn.return_type.width == 1);
     // The call site's own 'true' argument lowers to a plain bit constant.
     const hb::ir::expr &cond = *m->assigns[0].value;
-    HB_EXPECT(cond.kind == expr_kind::cond);
-    HB_EXPECT(cond.a->kind == expr_kind::call);
-    HB_EXPECT(cond.a->args[1]->kind == expr_kind::bit_const);
+    HB_EXPECT(cond.kind == expr_kind::COND);
+    HB_EXPECT(cond.a->kind == expr_kind::CALL);
+    HB_EXPECT(cond.a->args[1]->kind == expr_kind::BIT_CONST);
     HB_EXPECT(cond.a->args[1]->text == "1");
 }
 
@@ -2402,11 +2402,11 @@ HB_TEST(lower_fully_unrolls_a_sequential_for_loop)
     const hb::ir::function &fn = m->functions[0];
     // 4 unrolled iterations' own 'if', plus the loop's trailing 'return 4;'.
     HB_EXPECT(fn.body.size() == 5);
-    HB_EXPECT(fn.body[0]->kind == stmt_kind::if_stmt);
+    HB_EXPECT(fn.body[0]->kind == stmt_kind::IF_STMT);
     HB_EXPECT(fn.body[0]->branches[0].condition->a->text == "1"); // 2**0
     HB_EXPECT(fn.body[0]->branches[0].body[0]->value->text == "0");
     HB_EXPECT(fn.body[3]->branches[0].condition->a->text == "8"); // 2**3
-    HB_EXPECT(fn.body[4]->kind == stmt_kind::return_stmt);
+    HB_EXPECT(fn.body[4]->kind == stmt_kind::RETURN_STMT);
     HB_EXPECT(fn.body[4]->value->text == "4");
 }
 
@@ -2439,7 +2439,7 @@ HB_TEST(lower_specializes_an_unconstrained_function_per_call_site_width)
     HB_EXPECT(m->functions[1].name == "or_reduce_f_4");
     HB_EXPECT(m->functions[1].params[0].kind.width == 4);
     const hb::ir::expr &call8 = *m->assigns[0].value;
-    HB_EXPECT(call8.kind == expr_kind::call);
+    HB_EXPECT(call8.kind == expr_kind::CALL);
     HB_EXPECT(call8.text == "or_reduce_f_8");
     const hb::ir::expr &call4 = *m->assigns[1].value;
     HB_EXPECT(call4.text == "or_reduce_f_4");
@@ -2523,7 +2523,7 @@ HB_TEST(lower_reads_a_constant_bounded_slice_as_a_value)
     HB_EXPECT(m != nullptr);
     HB_EXPECT(m->assigns.size() == 1);
     const hb::ir::expr *value = m->assigns[0].value;
-    HB_EXPECT(value->kind == hb::ir::expr_kind::slice);
+    HB_EXPECT(value->kind == hb::ir::expr_kind::SLICE);
     HB_EXPECT(value->slice_hi == 7);
     HB_EXPECT(value->slice_lo == 4);
 }
@@ -2550,15 +2550,15 @@ HB_TEST(lower_declares_a_character_and_string_typed_function)
     HB_EXPECT(fn.locals[0].kind.width == 16); // 'string(1 to 16)', pre-sized
     // 'hex_v := "..";' (assign), then the 'if'.
     HB_EXPECT(fn.body.size() == 2);
-    HB_EXPECT(fn.body[0]->value->kind == hb::ir::expr_kind::string_const);
+    HB_EXPECT(fn.body[0]->value->kind == hb::ir::expr_kind::STRING_CONST);
     HB_EXPECT(fn.body[0]->value->text == "0123456789abcdef");
     const hb::ir::stmt &if_stmt = *fn.body[1];
-    HB_EXPECT(if_stmt.kind == hb::ir::stmt_kind::if_stmt);
+    HB_EXPECT(if_stmt.kind == hb::ir::stmt_kind::IF_STMT);
     const hb::ir::expr *then_return = if_stmt.branches[0].body[0]->value;
-    HB_EXPECT(then_return->kind == hb::ir::expr_kind::int_const);
+    HB_EXPECT(then_return->kind == hb::ir::expr_kind::INT_CONST);
     HB_EXPECT(then_return->text == "63"); // '?' is ASCII 63, not a std_ulogic value
     const hb::ir::expr *else_return = if_stmt.branches[1].body[0]->value;
-    HB_EXPECT(else_return->kind == hb::ir::expr_kind::index);
+    HB_EXPECT(else_return->kind == hb::ir::expr_kind::INDEX);
 }
 
 // NEORV32's 'sel_string_f': both parameters and the return type are unconstrained 'string's. Unlike
@@ -2585,9 +2585,9 @@ HB_TEST(lower_accepts_unconstrained_string_parameters_and_returns)
     HB_EXPECT(m->signals[0].kind.width == 2); // 'string(1 to 2)'
     HB_EXPECT(m->assigns.size() == 2);
     const hb::ir::expr *call = m->assigns[0].value;
-    HB_EXPECT(call->kind == hb::ir::expr_kind::call);
+    HB_EXPECT(call->kind == hb::ir::expr_kind::CALL);
     HB_EXPECT(call->args.size() == 3);
-    HB_EXPECT(call->args[1]->kind == hb::ir::expr_kind::string_const);
+    HB_EXPECT(call->args[1]->kind == hb::ir::expr_kind::STRING_CONST);
     HB_EXPECT(call->args[1]->text == "ab");
     HB_EXPECT(call->args[2]->text == "cd");
 }
@@ -2621,7 +2621,7 @@ HB_TEST(lower_specializes_a_function_using_a_parenthesized_length_bound_and_a_sl
     // 'return v;'.
     HB_EXPECT(specialized->body.size() == 3);
     const hb::ir::expr *first_arg = specialized->body[0]->value->args[0];
-    HB_EXPECT(first_arg->kind == hb::ir::expr_kind::slice);
+    HB_EXPECT(first_arg->kind == hb::ir::expr_kind::SLICE);
     HB_EXPECT(first_arg->slice_hi == 7);
     HB_EXPECT(first_arg->slice_lo == 4);
     const hb::ir::expr *second_arg = specialized->body[1]->value->args[0];
@@ -2689,7 +2689,7 @@ HB_TEST(lower_specializes_a_function_sized_by_a_plain_parameter_value)
     HB_EXPECT(fn.name == "replicate_f_8");
     HB_EXPECT(fn.return_type.width == 8);
     HB_EXPECT(fn.locals[0].kind.width == 8);
-    HB_EXPECT(fn.body[0]->value->kind == hb::ir::expr_kind::replicate);
+    HB_EXPECT(fn.body[0]->value->kind == hb::ir::expr_kind::REPLICATE);
     HB_EXPECT(fn.body[0]->value->replicate_count == 8);
 }
 
@@ -2729,7 +2729,7 @@ HB_TEST(lower_emits_local_constants_as_localparams)
     HB_EXPECT(m != nullptr);
     HB_EXPECT(m->localparams.size() == 2);
     HB_EXPECT(m->localparams[0].name == "aw_c");
-    HB_EXPECT(m->localparams[0].value->kind == hb::ir::expr_kind::call);
+    HB_EXPECT(m->localparams[0].value->kind == hb::ir::expr_kind::CALL);
     HB_EXPECT(m->localparams[0].function_index == 1); // after clog_f
     HB_EXPECT(m->signals[0].kind.width == 4);
     HB_EXPECT(m->signals[0].kind.width_expr == "aw_c-1");
@@ -2788,17 +2788,17 @@ HB_TEST(lower_builds_chained_field_index_and_slice_reads)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::index);
-    HB_EXPECT(m->assigns[0].value->a->kind == hb::ir::expr_kind::field);
-    HB_EXPECT(m->assigns[1].value->kind == hb::ir::expr_kind::slice);
-    HB_EXPECT(m->assigns[1].value->a->kind == hb::ir::expr_kind::field);
+    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::INDEX);
+    HB_EXPECT(m->assigns[0].value->a->kind == hb::ir::expr_kind::FIELD);
+    HB_EXPECT(m->assigns[1].value->kind == hb::ir::expr_kind::SLICE);
+    HB_EXPECT(m->assigns[1].value->a->kind == hb::ir::expr_kind::FIELD);
     // {sign replicated, value}: the sign bit is req.data's bit 5.
     const hb::ir::expr *sign = m->assigns[2].value->a->a;
-    HB_EXPECT(sign->kind == hb::ir::expr_kind::slice);
-    HB_EXPECT(sign->a->kind == hb::ir::expr_kind::field);
+    HB_EXPECT(sign->kind == hb::ir::expr_kind::SLICE);
+    HB_EXPECT(sign->a->kind == hb::ir::expr_kind::FIELD);
     HB_EXPECT(sign->slice_hi == 5);
-    HB_EXPECT(m->assigns[3].value->kind == hb::ir::expr_kind::index);
-    HB_EXPECT(m->assigns[3].value->a->kind == hb::ir::expr_kind::index);
+    HB_EXPECT(m->assigns[3].value->kind == hb::ir::expr_kind::INDEX);
+    HB_EXPECT(m->assigns[3].value->a->kind == hb::ir::expr_kind::INDEX);
     HB_EXPECT(fails_to_lower("lower/lower_rejects_a_slice_of_a_slice.vhd"));
 }
 
@@ -2811,10 +2811,10 @@ HB_TEST(lower_builds_an_asynchronous_reset)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    HB_EXPECT(m->processes[0].kind == hb::ir::process_kind::ff);
+    HB_EXPECT(m->processes[0].kind == hb::ir::process_kind::FF);
     HB_EXPECT(m->processes[0].resets.size() == 1);
     HB_EXPECT(m->processes[0].resets[0].signal == "rst");
-    HB_EXPECT(m->processes[0].resets[0].edge == hb::ir::clock_edge::neg);
+    HB_EXPECT(m->processes[0].resets[0].edge == hb::ir::clock_edge::NEG);
     HB_EXPECT(fails_to_lower("lower/lower_rejects_a_compound_asynchronous_condition.vhd"));
     HB_EXPECT(fails_to_lower("lower/lower_rejects_a_clock_missing_from_the_sensitivity_list.vhd"));
 }
@@ -2830,7 +2830,7 @@ HB_TEST(lower_builds_composed_assignment_targets)
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
     HB_EXPECT(m->assigns[0].target_expr != nullptr);
-    HB_EXPECT(m->assigns[0].target_expr->kind == hb::ir::expr_kind::slice);
+    HB_EXPECT(m->assigns[0].target_expr->kind == hb::ir::expr_kind::SLICE);
     HB_EXPECT(m->processes[0].body[0]->target_expr != nullptr);
     HB_EXPECT(fails_to_lower("lower/lower_rejects_a_part_of_a_constant_as_a_target.vhd"));
 }
@@ -2844,7 +2844,7 @@ HB_TEST(lower_fills_a_generic_width_with_a_run_time_bit)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::pattern);
+    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::PATTERN);
 }
 
 // With no value to unroll with, the loop stays one, over a genvar.
@@ -2876,11 +2876,11 @@ HB_TEST(lower_maps_conversions_and_vector_attributes)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::size_cast);
+    HB_EXPECT(m->assigns[0].value->kind == hb::ir::expr_kind::SIZE_CAST);
     HB_EXPECT(m->assigns[0].value->text == "4");
-    HB_EXPECT(m->assigns[1].value->kind == hb::ir::expr_kind::index);
+    HB_EXPECT(m->assigns[1].value->kind == hb::ir::expr_kind::INDEX);
     HB_EXPECT(m->assigns[2].value->slice_hi == 6);
-    HB_EXPECT(m->assigns[3].value->kind == hb::ir::expr_kind::signed_cast);
+    HB_EXPECT(m->assigns[3].value->kind == hb::ir::expr_kind::SIGNED_CAST);
     // A 'to' vector would come out with its bits reversed, so it is refused.
     HB_EXPECT(fails_to_lower("lower/lower_rejects_an_ascending_vector.vhd"));
 }

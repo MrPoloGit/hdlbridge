@@ -2,21 +2,8 @@
 # run_picorv32.py - converts PicoRV32, proves its modules and runs a program on both cores.
 # SPDX-License-Identifier: Apache-2.0
 """usage: run_picorv32.py <hdlbridge> <picorv32-checkout> [--no-proof]
-
-The checkout must be at commit ef203c2b0a3fb793280f5114941416c425c5b461 of
-https://github.com/YosysHQ/picorv32. Nothing is downloaded. Needs `ghdl`, `yosys`, `eqy`,
-`iverilog`, `vvp` and `verilator` on PATH.
-
-Each module is proven equivalent with its default parameters, to the Verilog without its
-`parallel_case` attributes. The VHDL takes the first item that matches, as a simulation does.
-With the attribute a synthesizer may do anything when two match, and Yosys then differs on
-states the core never reaches, which the proof can't know. Then a program runs on the core,
-Verilog in Icarus and VHDL in GHDL, under several sets of parameters, and every memory transfer
-with its cycle number must agree. That second part is a test, not a proof.
-
-The program also runs in Verilator with each `parallel_case` turned into `unique0 case`, which
-stops if two items match: a test of what dropping the attribute assumes, over these runs only.
-"""
+Proves each module equivalent, then tests by simulation, `parallel_case` overlaps included.
+Needs `ghdl`, `yosys`, `eqy`, `iverilog`, `vvp`, `verilator`, and the checkout at COMMIT."""
 
 from __future__ import annotations
 
@@ -192,6 +179,8 @@ def check_checkout(checkout: Path) -> None:
         raise SystemExit(2)
 
 
+# The VHDL takes the first matching item, as a simulation does. With the attribute Yosys may do
+# anything on an overlap, in states the proof can't rule out; check_overlaps() looks for one.
 def without_parallel_case(source: str) -> str:
     """The Verilog as a simulation reads it: no promise that only one case item matches."""
     source = re.sub(r"\(\*\s*parallel_case\s*\*\)", "", source)

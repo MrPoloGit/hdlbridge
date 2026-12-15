@@ -68,9 +68,9 @@ hb::ir::expr *lowerer::lower_index(const expr &e, const amount &low, const amoun
 hb::ir::expr *lowerer::lower_word(const expr &e, symbol &memory)
 {
     bool is_ascending = memory.first.value <= memory.last.value;
-    hb::ir::expr *name = node(ir_kind::name, memory.width, memory.is_signed);
+    hb::ir::expr *name = node(ir_kind::NAME, memory.width, memory.is_signed);
     name->text = memory.name;
-    hb::ir::expr *word = node(ir_kind::index, memory.width, memory.is_signed);
+    hb::ir::expr *word = node(ir_kind::INDEX, memory.width, memory.is_signed);
     word->a = name;
     word->b = lower_index(*e.b, is_ascending ? memory.first : memory.last,
                           is_ascending ? memory.last : memory.first);
@@ -108,7 +108,7 @@ hb::ir::expr *lowerer::lower_select(const expr &e)
     }
     hb::ir::expr *at = lower_index(*e.b, s->lsb, s->msb);
     bool is_fixed = is_constant_expression(*e.b) && evaluate(*e.b).is_constant();
-    hb::ir::expr *bit = node(is_fixed ? ir_kind::slice : ir_kind::index, constant_amount(1), false);
+    hb::ir::expr *bit = node(is_fixed ? ir_kind::SLICE : ir_kind::INDEX, constant_amount(1), false);
     bit->a = base;
     if (is_fixed) {
         bit->slice_hi = static_cast<int>(evaluate(*e.b).value);
@@ -127,7 +127,7 @@ hb::ir::expr *lowerer::lower_part(const expr &e, hb::ir::expr *base, const symbo
         error(e.loc, "this part-select runs the wrong way for the signal's range");
         return base;
     }
-    hb::ir::expr *part = node(ir_kind::slice, width, false);
+    hb::ir::expr *part = node(ir_kind::SLICE, width, false);
     part->a = base;
     bool is_range = e.kind == expr_kind::PART_SELECT;
     bool is_down = e.kind == expr_kind::DOWN_SELECT;
@@ -154,8 +154,8 @@ hb::ir::expr *lowerer::lower_part(const expr &e, hb::ir::expr *base, const symbo
     hb::ir::expr *start = lower_own(*e.b);
     warn(e.loc, "a VHDL simulation stops if this moving part-select leaves the signal", "INDEX");
     auto *other = arena_.make<hb::ir::expr>(); // start + span, as an integer
-    other->kind = ir_kind::binary;
-    other->bop = is_down ? hb::ir::binary_op::sub : hb::ir::binary_op::add;
+    other->kind = ir_kind::BINARY;
+    other->bop = is_down ? hb::ir::binary_op::SUB : hb::ir::binary_op::ADD;
     other->a = start;
     other->b = integer_constant(span.value);
     part->slice_hi_expr = is_down ? start : other;
@@ -194,7 +194,7 @@ bool lowerer::lower_target(const expr &e, target &out)
     }
     out.select = lower_select(e);
     out.width = width_of(out.select);
-    return out.select->kind == ir_kind::slice || out.select->kind == ir_kind::index;
+    return out.select->kind == ir_kind::SLICE || out.select->kind == ir_kind::INDEX;
 }
 
 } // namespace hb::verilog

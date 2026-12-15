@@ -16,13 +16,13 @@ using hb::ir::expr_kind;
 
 bool is_arithmetic(const expr &e)
 {
-    if (e.kind == expr_kind::unary) {
-        return e.uop == hb::ir::unary_op::negate;
+    if (e.kind == expr_kind::UNARY) {
+        return e.uop == hb::ir::unary_op::NEGATE;
     }
-    return e.kind == expr_kind::binary &&
-           (e.bop == binary_op::add || e.bop == binary_op::sub || e.bop == binary_op::mul ||
-            e.bop == binary_op::div || e.bop == binary_op::rem || e.bop == binary_op::shl ||
-            e.bop == binary_op::shr);
+    return e.kind == expr_kind::BINARY &&
+           (e.bop == binary_op::ADD || e.bop == binary_op::SUB || e.bop == binary_op::MUL ||
+            e.bop == binary_op::DIV || e.bop == binary_op::REM || e.bop == binary_op::SHL ||
+            e.bop == binary_op::SHR);
 }
 
 class numbers
@@ -34,11 +34,11 @@ class numbers
         if (!e) {
             return;
         }
-        if (e->kind == expr_kind::name) {
+        if (e->kind == expr_kind::NAME) {
             names_.insert(e->text);
-        } else if (e->kind == expr_kind::resize || e->kind == expr_kind::slice) {
+        } else if (e->kind == expr_kind::RESIZE || e->kind == expr_kind::SLICE) {
             used(e->a);
-        } else if (e->kind == expr_kind::cond) {
+        } else if (e->kind == expr_kind::COND) {
             used(e->b);
             used(e->c);
         }
@@ -50,20 +50,20 @@ class numbers
             return;
         }
         bool orders =
-            e->kind == expr_kind::binary && (e->bop == binary_op::lt || e->bop == binary_op::lte ||
-                                             e->bop == binary_op::gt || e->bop == binary_op::gte);
+            e->kind == expr_kind::BINARY && (e->bop == binary_op::LT || e->bop == binary_op::LTE ||
+                                             e->bop == binary_op::GT || e->bop == binary_op::GTE);
         if (is_arithmetic(*e) || orders) {
             used(e->a);
-            if (e->kind == expr_kind::binary && e->bop != binary_op::shl &&
-                e->bop != binary_op::shr) {
+            if (e->kind == expr_kind::BINARY && e->bop != binary_op::SHL &&
+                e->bop != binary_op::SHR) {
                 used(e->b);
             }
         }
-        if (e->kind == expr_kind::binary &&
-            (e->bop == binary_op::shl || e->bop == binary_op::shr)) {
+        if (e->kind == expr_kind::BINARY &&
+            (e->bop == binary_op::SHL || e->bop == binary_op::SHR)) {
             used(e->b);
         }
-        if (e->kind == expr_kind::index) {
+        if (e->kind == expr_kind::INDEX) {
             used(e->b);
         }
         for (const expr *child : {e->a, e->b, e->c, e->slice_hi_expr, e->slice_lo_expr}) {
@@ -87,7 +87,7 @@ class numbers
     void scan(std::span<hb::ir::stmt *const> body)
     {
         for (const hb::ir::stmt *s : body) {
-            if (s->kind == hb::ir::stmt_kind::assign) {
+            if (s->kind == hb::ir::stmt_kind::ASSIGN) {
                 assigned(s->target, s->target_expr, s->value);
             }
             scan(s->selector);
@@ -108,7 +108,7 @@ class numbers
     // A copy between a numeric signal and its variable or temporary makes both numeric.
     void spread(std::string_view target, const expr *select, const expr *value)
     {
-        if (!select && value && value->kind == expr_kind::name) {
+        if (!select && value && value->kind == expr_kind::NAME) {
             if (names_.contains(value->text)) {
                 names_.insert(target);
             } else if (names_.contains(target)) {
@@ -120,7 +120,7 @@ class numbers
     void spread(std::span<hb::ir::stmt *const> body)
     {
         for (const hb::ir::stmt *s : body) {
-            if (s->kind == hb::ir::stmt_kind::assign) {
+            if (s->kind == hb::ir::stmt_kind::ASSIGN) {
                 spread(s->target, s->target_expr, s->value);
             }
             // An argument and its parameter must have one type, where the argument is a name.

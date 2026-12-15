@@ -8,6 +8,8 @@
 #include <unordered_set>
 #include <utility>
 
+#include "common/case.hpp"
+
 namespace hb::emit
 {
 
@@ -53,7 +55,7 @@ std::string comment_text(std::string_view text)
     std::string_view rest = text.substr(std::min(text.find_first_not_of(" \t"), text.size()));
     std::string start;
     for (char c : rest.substr(0, 12)) {
-        start += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        start += hb::common::to_lower(c);
     }
     for (std::string_view tool :
          {"verilator", "synopsys", "synthesis", "pragma", "cadence", "ambit", "exemplar",
@@ -97,21 +99,12 @@ struct emitter {
         return escaped;
     }
 
-    static std::string lower(std::string_view name)
-    {
-        std::string r(name);
-        for (char &c : r) {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
-        return r;
-    }
-
-    void declare(std::string_view name) { declared[lower(name)] = name; }
+    void declare(std::string_view name) { declared[hb::common::to_lower(name)] = name; }
 
     // A reference to a signal-like object, spelled as declared: SV is case-sensitive, VHDL isn't.
     std::string ref(std::string_view name)
     {
-        auto it = declared.find(lower(name));
+        auto it = declared.find(hb::common::to_lower(name));
         return resolve(it != declared.end() ? it->second : name);
     }
 
@@ -235,11 +228,11 @@ std::string string_pre_size_initializer(const hb::ir::type &t)
 std::string_view port_dir_text(hb::ir::port_dir dir)
 {
     switch (dir) {
-    case hb::ir::port_dir::input:
+    case hb::ir::port_dir::INPUT:
         return "input";
-    case hb::ir::port_dir::output:
+    case hb::ir::port_dir::OUTPUT:
         return "output";
-    case hb::ir::port_dir::inout:
+    case hb::ir::port_dir::INOUT:
         return "inout";
     }
     return "input"; // unreachable
@@ -359,46 +352,46 @@ std::string emit_port(emitter &ctx, const hb::ir::port &p)
 std::string_view binary_op_text(hb::ir::binary_op op)
 {
     switch (op) {
-    case hb::ir::binary_op::add:
+    case hb::ir::binary_op::ADD:
         return "+";
-    case hb::ir::binary_op::sub:
+    case hb::ir::binary_op::SUB:
         return "-";
-    case hb::ir::binary_op::mul:
+    case hb::ir::binary_op::MUL:
         return "*";
-    case hb::ir::binary_op::div:
+    case hb::ir::binary_op::DIV:
         return "/";
-    case hb::ir::binary_op::rem:
+    case hb::ir::binary_op::REM:
         return "%";
-    case hb::ir::binary_op::shl:
+    case hb::ir::binary_op::SHL:
         return "<<";
-    case hb::ir::binary_op::shr:
+    case hb::ir::binary_op::SHR:
         return ">>>";
-    case hb::ir::binary_op::concat:
+    case hb::ir::binary_op::CONCAT:
         return ""; // emitted specially, see emit_expr
-    case hb::ir::binary_op::eq:
+    case hb::ir::binary_op::EQ:
         return "==";
-    case hb::ir::binary_op::neq:
+    case hb::ir::binary_op::NEQ:
         return "!=";
-    case hb::ir::binary_op::lt:
+    case hb::ir::binary_op::LT:
         return "<";
-    case hb::ir::binary_op::lte:
+    case hb::ir::binary_op::LTE:
         return "<=";
-    case hb::ir::binary_op::gt:
+    case hb::ir::binary_op::GT:
         return ">";
-    case hb::ir::binary_op::gte:
+    case hb::ir::binary_op::GTE:
         return ">=";
-    case hb::ir::binary_op::logical_and:
+    case hb::ir::binary_op::LOGICAL_AND:
         return "&";
-    case hb::ir::binary_op::logical_or:
+    case hb::ir::binary_op::LOGICAL_OR:
         return "|";
-    case hb::ir::binary_op::logical_xor:
+    case hb::ir::binary_op::LOGICAL_XOR:
         return "^";
-    case hb::ir::binary_op::logical_nand:
-    case hb::ir::binary_op::logical_nor:
+    case hb::ir::binary_op::LOGICAL_NAND:
+    case hb::ir::binary_op::LOGICAL_NOR:
         return ""; // both emitted specially, see emit_binary_bare
-    case hb::ir::binary_op::logical_xnor:
+    case hb::ir::binary_op::LOGICAL_XNOR:
         return "^~";
-    case hb::ir::binary_op::pow:
+    case hb::ir::binary_op::POW:
         return "**";
     }
     return ""; // unreachable
@@ -422,13 +415,13 @@ void append_item(std::string &list, const std::string &item)
 // already supplies the parens.
 std::string emit_binary_bare(emitter &ctx, const hb::ir::expr &e)
 {
-    if (e.bop == hb::ir::binary_op::concat) {
+    if (e.bop == hb::ir::binary_op::CONCAT) {
         return std::format("{{{}, {}}}", emit_expr(ctx, *e.a), emit_expr(ctx, *e.b));
     }
-    if (e.bop == hb::ir::binary_op::logical_nand) {
+    if (e.bop == hb::ir::binary_op::LOGICAL_NAND) {
         return std::format("~({} & {})", emit_expr(ctx, *e.a), emit_expr(ctx, *e.b));
     }
-    if (e.bop == hb::ir::binary_op::logical_nor) {
+    if (e.bop == hb::ir::binary_op::LOGICAL_NOR) {
         return std::format("~({} | {})", emit_expr(ctx, *e.a), emit_expr(ctx, *e.b));
     }
     return std::format("{} {} {}", emit_expr(ctx, *e.a), binary_op_text(e.bop),
@@ -438,41 +431,41 @@ std::string emit_binary_bare(emitter &ctx, const hb::ir::expr &e)
 std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
 {
     switch (e.kind) {
-    case hb::ir::expr_kind::name:
+    case hb::ir::expr_kind::NAME:
         return ctx.ref(e.text);
-    case hb::ir::expr_kind::bit_const:
+    case hb::ir::expr_kind::BIT_CONST:
         return std::format("1'b{}", e.text);
-    case hb::ir::expr_kind::int_const:
+    case hb::ir::expr_kind::INT_CONST:
         return std::string(e.text);
-    case hb::ir::expr_kind::bit_vector_const:
+    case hb::ir::expr_kind::BIT_VECTOR_CONST:
         return std::format("{}'b{}", e.text.size(), e.text);
-    case hb::ir::expr_kind::string_const:
+    case hb::ir::expr_kind::STRING_CONST:
         return std::format("\"{}\"", escape_string(e.text));
-    case hb::ir::expr_kind::fill:
+    case hb::ir::expr_kind::FILL:
         // e.a is guaranteed to be bit_const by IR lowering; SV's unsized
         // fill literal ('0, '1, 'x, 'z) replicates it to the target's
         // width.
         return std::format("'{}", e.a->text);
-    case hb::ir::expr_kind::unary:
+    case hb::ir::expr_kind::UNARY:
         switch (e.uop) {
-        case hb::ir::unary_op::logical_not:
+        case hb::ir::unary_op::LOGICAL_NOT:
             return std::format("(~{})", emit_expr(ctx, *e.a));
-        case hb::ir::unary_op::negate:
+        case hb::ir::unary_op::NEGATE:
             return std::format("(-{})", emit_expr(ctx, *e.a));
-        case hb::ir::unary_op::reduce_and:
+        case hb::ir::unary_op::REDUCE_AND:
             return std::format("(&{})", emit_expr(ctx, *e.a));
-        case hb::ir::unary_op::reduce_or:
+        case hb::ir::unary_op::REDUCE_OR:
             return std::format("(|{})", emit_expr(ctx, *e.a));
-        case hb::ir::unary_op::reduce_xor:
+        case hb::ir::unary_op::REDUCE_XOR:
             return std::format("(^{})", emit_expr(ctx, *e.a));
         }
         return ""; // unreachable
-    case hb::ir::expr_kind::binary:
-        return e.bop == hb::ir::binary_op::concat ? emit_binary_bare(ctx, e)
+    case hb::ir::expr_kind::BINARY:
+        return e.bop == hb::ir::binary_op::CONCAT ? emit_binary_bare(ctx, e)
                                                   : "(" + emit_binary_bare(ctx, e) + ")";
-    case hb::ir::expr_kind::signed_cast:
+    case hb::ir::expr_kind::SIGNED_CAST:
         return std::format("$signed({})", emit_expr(ctx, *e.a));
-    case hb::ir::expr_kind::size_cast: {
+    case hb::ir::expr_kind::SIZE_CAST: {
         bool plain = e.text == "int" ||
                      (!e.text.empty() && e.text.find_first_not_of("0123456789") == e.text.npos);
         std::string width = e.b     ? "(" + emit_expr(ctx, *e.b) + ")"
@@ -480,11 +473,11 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
                                     : "(" + std::string(e.text) + ")";
         return std::format("{}'({})", width, emit_expr(ctx, *e.a));
     }
-    case hb::ir::expr_kind::resize:
+    case hb::ir::expr_kind::RESIZE:
         return std::format("{}'({})", e.width, emit_expr(ctx, *e.a));
-    case hb::ir::expr_kind::replicate:
+    case hb::ir::expr_kind::REPLICATE:
         return std::format("{{{}{{{}}}}}", e.replicate_count, emit_expr(ctx, *e.a));
-    case hb::ir::expr_kind::slice:
+    case hb::ir::expr_kind::SLICE:
         if (e.slice_hi_expr) {
             return std::format("{}[{}:{}]", emit_expr(ctx, *e.a), emit_expr(ctx, *e.slice_hi_expr),
                                emit_expr(ctx, *e.slice_lo_expr));
@@ -492,14 +485,14 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
         return e.slice_hi == e.slice_lo
                    ? std::format("{}[{}]", emit_expr(ctx, *e.a), e.slice_hi)
                    : std::format("{}[{}:{}]", emit_expr(ctx, *e.a), e.slice_hi, e.slice_lo);
-    case hb::ir::expr_kind::cond:
+    case hb::ir::expr_kind::COND:
         return std::format("({} ? {} : {})", emit_expr(ctx, *e.a), emit_expr(ctx, *e.b),
                            emit_expr(ctx, *e.c));
-    case hb::ir::expr_kind::index:
+    case hb::ir::expr_kind::INDEX:
         return std::format("{}[{}]", emit_expr(ctx, *e.a), emit_expr(ctx, *e.b));
-    case hb::ir::expr_kind::field:
+    case hb::ir::expr_kind::FIELD:
         return std::format("{}.{}", emit_expr(ctx, *e.a), ctx.resolve(e.text));
-    case hb::ir::expr_kind::call: {
+    case hb::ir::expr_kind::CALL: {
         std::string args;
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             args += emit_expr(ctx, *e.args[i]);
@@ -507,7 +500,7 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
         }
         return std::format("{}({})", ctx.ref(e.text), args);
     }
-    case hb::ir::expr_kind::pattern: {
+    case hb::ir::expr_kind::PATTERN: {
         std::string items;
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             std::string key;
@@ -518,7 +511,7 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
         }
         return "'{" + items + "}";
     }
-    case hb::ir::expr_kind::record_construct: {
+    case hb::ir::expr_kind::RECORD_CONSTRUCT: {
         std::string fields;
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             fields += std::format("{}: {}", e.field_names[i], emit_expr(ctx, *e.args[i]));
@@ -534,7 +527,7 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
 // the enclosing parens, so a binary condition doesn't need its own.
 std::string emit_condition(emitter &ctx, const hb::ir::expr &e)
 {
-    if (e.kind == hb::ir::expr_kind::binary && e.bop != hb::ir::binary_op::concat) {
+    if (e.kind == hb::ir::expr_kind::BINARY && e.bop != hb::ir::binary_op::CONCAT) {
         return emit_binary_bare(ctx, e);
     }
     return emit_expr(ctx, e);
@@ -576,7 +569,8 @@ void emit_case(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool seque
         std::string lead = ctx.lead(c.line, level + 1);
         std::string trail = ctx.trail(c.line);
         std::size_t start = out.size();
-        if (c.is_others) {
+        bool is_fallback = s.has_spare_codes && !sequential && &c == &s.cases.back();
+        if (c.is_others || is_fallback) {
             out += ctx.indent(level + 1) + "default: begin\n";
         } else {
             std::string labels;
@@ -592,6 +586,9 @@ void emit_case(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool seque
         emit_stmts(ctx, out, c.body, sequential, level + 2);
         out += ctx.indent(level + 1) + "end\n";
     }
+    if (s.has_spare_codes && sequential) {
+        out += ctx.indent(level + 1) + "default: begin\n" + ctx.indent(level + 1) + "end\n";
+    }
     out += ctx.indent(level) + "endcase\n";
 }
 
@@ -599,7 +596,7 @@ void emit_stmt_text(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool 
                     int level)
 {
     switch (s.kind) {
-    case hb::ir::stmt_kind::assign: {
+    case hb::ir::stmt_kind::ASSIGN: {
         // A variable is always blocking, matching VHDL's immediate-update
         // semantics for it, regardless of which kind of process it is in.
         bool nonblocking = sequential && !s.is_variable;
@@ -613,26 +610,26 @@ void emit_stmt_text(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool 
                emit_expr(ctx, *s.value) + ";\n";
         return;
     }
-    case hb::ir::stmt_kind::if_stmt:
+    case hb::ir::stmt_kind::IF_STMT:
         emit_if(ctx, out, s, sequential, level);
         return;
-    case hb::ir::stmt_kind::case_stmt:
+    case hb::ir::stmt_kind::CASE_STMT:
         emit_case(ctx, out, s, sequential, level);
         return;
-    case hb::ir::stmt_kind::assert_stmt: {
+    case hb::ir::stmt_kind::ASSERT_STMT: {
         const char *fn = "$error";
         bool is_fatal = false;
         switch (s.assert_severity) {
-        case hb::ir::severity_level::note:
+        case hb::ir::severity_level::NOTE:
             fn = "$info";
             break;
-        case hb::ir::severity_level::warning:
+        case hb::ir::severity_level::WARNING:
             fn = "$warning";
             break;
-        case hb::ir::severity_level::error:
+        case hb::ir::severity_level::ERROR:
             fn = "$error";
             break;
-        case hb::ir::severity_level::failure:
+        case hb::ir::severity_level::FAILURE:
             fn = "$fatal";
             is_fatal = true;
             break;
@@ -645,13 +642,13 @@ void emit_stmt_text(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool 
                "(" + (is_fatal ? "1, " : "") + message + ");\n";
         return;
     }
-    case hb::ir::stmt_kind::loop_break:
+    case hb::ir::stmt_kind::LOOP_BREAK:
         out += ctx.indent(level) + "break;\n";
         return;
-    case hb::ir::stmt_kind::loop_continue:
+    case hb::ir::stmt_kind::LOOP_CONTINUE:
         out += ctx.indent(level) + "continue;\n";
         return;
-    case hb::ir::stmt_kind::for_loop: {
+    case hb::ir::stmt_kind::FOR_LOOP: {
         std::string var = ctx.resolve(s.loop_var);
         std::string first =
             s.loop_first_expr ? emit_expr(ctx, *s.loop_first_expr) : std::to_string(s.loop_first);
@@ -660,15 +657,18 @@ void emit_stmt_text(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool 
         out += ctx.indent(level) + std::format("for (int {} = {}; {} {} {}; {}{}) begin\n", var,
                                                first, var, s.loop_ascending ? "<=" : ">=", last,
                                                var, s.loop_ascending ? "++" : "--");
+        auto outer = ctx.declared;
+        ctx.declare(s.loop_var);
         emit_stmts(ctx, out, s.body, sequential, level + 1);
+        ctx.declared = std::move(outer);
         out += ctx.indent(level) + "end\n";
         return;
     }
-    case hb::ir::stmt_kind::return_stmt:
+    case hb::ir::stmt_kind::RETURN_STMT:
         out += ctx.indent(level) + "return " + emit_expr(ctx, *s.value) + ";\n";
         return;
-    case hb::ir::stmt_kind::procedure_call: // only the Verilog front end makes these
-    case hb::ir::stmt_kind::while_loop:
+    case hb::ir::stmt_kind::PROCEDURE_CALL: // only the Verilog front end makes these
+    case hb::ir::stmt_kind::WHILE_LOOP:
         return;
     }
 }
@@ -745,6 +745,9 @@ std::string emit_generate(emitter &ctx, const hb::ir::generate &g)
         out += head + "begin : " + label + "\n";
 
         auto outer = ctx.declared;
+        if (!g.genvar.empty()) {
+            ctx.declare(g.genvar);
+        }
         std::string body;
         for (const hb::ir::localparam &p : arm.body.localparams) {
             ctx.declare(p.name);
@@ -780,7 +783,7 @@ std::string emit_region(emitter &ctx, const hb::ir::region &r)
         if (!s.init_values.empty()) {
             // SV's own unpacked-array literal initializer (docs/
             // CHECKLIST.md M4's "memory init"): '= '{v0, v1, ..}'.
-            bool whole = s.init_values[0]->kind == hb::ir::expr_kind::pattern;
+            bool whole = s.init_values[0]->kind == hb::ir::expr_kind::PATTERN;
             out += whole ? " = " : " = '{";
             std::string values;
             for (const hb::ir::expr *value : s.init_values) {
@@ -806,17 +809,17 @@ std::string emit_region(emitter &ctx, const hb::ir::region &r)
         lead += ctx.lead(p.clock_line, 1);
         std::string trail = ctx.trail(p.line);
         std::size_t start = out.size();
-        if (p.kind != hb::ir::process_kind::ff) {
-            bool latch = p.kind == hb::ir::process_kind::latch;
+        if (p.kind != hb::ir::process_kind::FF) {
+            bool latch = p.kind == hb::ir::process_kind::LATCH;
             out += ctx.indent(1) + (latch ? "always_latch begin\n" : "always_comb begin\n");
             emit_locals(ctx, out, p.locals);
             emit_stmts(ctx, out, p.body, false, 2);
             out += ctx.indent(1) + "end\n\n";
         } else {
-            std::string_view edge = p.edge == hb::ir::clock_edge::pos ? "posedge" : "negedge";
+            std::string_view edge = p.edge == hb::ir::clock_edge::POS ? "posedge" : "negedge";
             std::string events = std::format("{} {}", edge, ctx.ref(p.clock));
             for (const hb::ir::async_control &reset : p.resets) {
-                events += reset.edge == hb::ir::clock_edge::pos ? " or posedge " : " or negedge ";
+                events += reset.edge == hb::ir::clock_edge::POS ? " or posedge " : " or negedge ";
                 events += ctx.ref(reset.signal);
             }
             out += ctx.indent(1) + std::format("always_ff @({}) begin\n", events);

@@ -10,9 +10,9 @@ namespace hb::common
 {
 
 enum class severity {
-    note,
-    warning,
-    error,
+    NOTE,
+    WARNING,
+    ERROR,
 };
 
 struct source_location {

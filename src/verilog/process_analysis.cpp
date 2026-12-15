@@ -23,7 +23,7 @@ template <typename Expr, typename Visit> void for_each_name(Expr *e, const Visit
     if (!e) {
         return;
     }
-    if (e->kind == expr_kind::name) {
+    if (e->kind == expr_kind::NAME) {
         visit(*e);
         return;
     }
@@ -38,7 +38,7 @@ template <typename Expr, typename Visit> void for_each_name(Expr *e, const Visit
 // The index and bound expressions of a target, which are read; its base name is not.
 template <typename Visit> void for_each_read_of_target(const expr *target, const Visit &visit)
 {
-    for (const expr *at = target; at && at->kind != expr_kind::name; at = at->a) {
+    for (const expr *at = target; at && at->kind != expr_kind::NAME; at = at->a) {
         for (expr *child : {at->b, at->slice_hi_expr, at->slice_lo_expr}) {
             for_each_name(child, visit);
         }
@@ -67,8 +67,8 @@ template <typename Visit> void for_each_body(const stmt &s, const Visit &visit)
     for (const hb::ir::case_choice &choice : s.cases) {
         visit(choice.body);
     }
-    if (s.kind == stmt_kind::for_loop || s.kind == stmt_kind::while_loop ||
-        s.kind == stmt_kind::procedure_call) {
+    if (s.kind == stmt_kind::FOR_LOOP || s.kind == stmt_kind::WHILE_LOOP ||
+        s.kind == stmt_kind::PROCEDURE_CALL) {
         visit(s.body);
     }
 }
@@ -78,10 +78,10 @@ template <typename Visit> void for_each_body(const stmt &s, const Visit &visit)
 // Whether an 'if' or 'case' always runs one of its bodies.
 bool is_exhaustive(const stmt &s)
 {
-    if (s.kind == stmt_kind::for_loop || s.kind == stmt_kind::procedure_call) {
+    if (s.kind == stmt_kind::FOR_LOOP || s.kind == stmt_kind::PROCEDURE_CALL) {
         return true; // a loop is taken to run at least once
     }
-    if (s.kind == stmt_kind::if_stmt) {
+    if (s.kind == stmt_kind::IF_STMT) {
         return !s.branches.empty() && !s.branches.back().condition;
     }
     std::size_t values = 0;
@@ -117,7 +117,7 @@ void walk(std::span<stmt *const> body, std::string_view name, walk_state &state,
                 order.reads_before_assigned = order.reads_before_assigned || !state.is_assigned;
             }
         });
-        if (s->kind == stmt_kind::assign) {
+        if (s->kind == stmt_kind::ASSIGN) {
             if (s->target == name) {
                 state.is_written = true;
                 state.is_assigned = state.is_assigned || !s->target_expr;
@@ -128,10 +128,10 @@ void walk(std::span<stmt *const> body, std::string_view name, walk_state &state,
         for_each_body(*s, [&](std::span<stmt *const> inner) {
             walk_state branch = state;
             walk(inner, name, branch, order);
-            if (s->kind == stmt_kind::for_loop || s->kind == stmt_kind::while_loop) {
+            if (s->kind == stmt_kind::FOR_LOOP || s->kind == stmt_kind::WHILE_LOOP) {
                 walk(inner, name, branch, order); // what one turn writes, the next may read
             }
-            if (s->kind == stmt_kind::while_loop) { // and so may the next test
+            if (s->kind == stmt_kind::WHILE_LOOP) { // and so may the next test
                 for_each_read(*s, [&](const expr &read) {
                     order.reads_after_write =
                         order.reads_after_write || (read.text == name && branch.is_written);
@@ -149,10 +149,10 @@ void walk(std::span<stmt *const> body, std::string_view name, walk_state &state,
 std::string target_key(const stmt &s)
 {
     std::string key(s.target);
-    for (const expr *at = s.target_expr; at && at->kind != expr_kind::name; at = at->a) {
-        if (at->kind == expr_kind::slice && !at->slice_hi_expr) {
+    for (const expr *at = s.target_expr; at && at->kind != expr_kind::NAME; at = at->a) {
+        if (at->kind == expr_kind::SLICE && !at->slice_hi_expr) {
             key += std::format("[{}:{}]", at->slice_hi, at->slice_lo);
-        } else if (at->kind == expr_kind::index && at->b->kind == expr_kind::int_const) {
+        } else if (at->kind == expr_kind::INDEX && at->b->kind == expr_kind::INT_CONST) {
             key += std::format("[{}]", at->b->text);
         } else {
             key += "[?]";
@@ -170,7 +170,7 @@ std::set<std::string> assignments(std::span<stmt *const> body, assigned_keys &al
 {
     std::set<std::string> always;
     for (const stmt *s : body) {
-        if (s->kind == stmt_kind::assign) {
+        if (s->kind == stmt_kind::ASSIGN) {
             std::string key = target_key(*s);
             all.sometimes.emplace(key, s->target);
             always.insert(std::move(key));
@@ -228,7 +228,7 @@ std::span<stmt *> appended(hb::common::arena &arena, std::span<stmt *> body, stm
 bool is_assigned_in(std::span<stmt *const> body, std::string_view name)
 {
     return std::any_of(body.begin(), body.end(), [&](const stmt *s) {
-        if (s->kind == stmt_kind::assign) {
+        if (s->kind == stmt_kind::ASSIGN) {
             return s->target == name;
         }
         bool found = false;
@@ -289,7 +289,7 @@ void rename_to_variable(hb::common::arena &arena, std::span<stmt *> body, std::s
             rename_to_variable(arena, choice.body, name, variable);
         }
         rename_to_variable(arena, s->body, name, variable);
-        if (s->kind == stmt_kind::assign && s->target == name) {
+        if (s->kind == stmt_kind::ASSIGN && s->target == name) {
             s->target = variable;
             s->is_variable = true;
         }

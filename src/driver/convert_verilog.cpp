@@ -24,7 +24,7 @@ std::set<std::string> files_with_errors(const hb::common::diagnostic_engine &dia
 {
     std::set<std::string> files;
     for (const hb::common::diagnostic &d : diagnostics.diagnostics()) {
-        if (d.level == hb::common::severity::error) {
+        if (d.level == hb::common::severity::ERROR) {
             files.insert(d.loc.file);
         }
     }
@@ -95,7 +95,7 @@ bool read_inputs(const options &opts, const resolved_settings &settings, hb::com
     for (const std::string &input : opts.inputs) {
         hb::common::comment_table *table = settings.strip_comments ? nullptr : &comments[input];
         if (!preprocessor.add_file(input, table, tokens)) {
-            diagnostics.report(hb::common::severity::error, {input, 0, 0}, "cannot open file");
+            diagnostics.report(hb::common::severity::ERROR, {input, 0, 0}, "cannot open file");
             all_loaded = false;
         }
     }
@@ -109,7 +109,7 @@ bool select_top(const std::string &top, const hb::verilog::module_map &modules,
 {
     auto found = modules.find(top);
     if (found == modules.end()) {
-        diagnostics.report(hb::common::severity::error, {"hdlbridge", 0, 0},
+        diagnostics.report(hb::common::severity::ERROR, {"hdlbridge", 0, 0},
                            std::format("--top-module {}: no such module", top));
         return false;
     }
@@ -146,7 +146,7 @@ bool apply_generics(const options &opts, const hb::verilog::module_map &modules,
                     hb::common::arena &arena, hb::common::diagnostic_engine &diagnostics)
 {
     auto refuse = [&](std::string message) {
-        diagnostics.report(hb::common::severity::error, {"hdlbridge", 0, 0}, std::move(message));
+        diagnostics.report(hb::common::severity::ERROR, {"hdlbridge", 0, 0}, std::move(message));
         return false;
     };
     if (opts.generics.empty()) {
@@ -189,7 +189,7 @@ void emit_modules(const std::vector<hb::verilog::module_decl *> &parsed,
         }
         std::string file(m->loc.file);
         if (m->name.find_first_of("/\\") != std::string_view::npos) {
-            diagnostics.report(hb::common::severity::error, {file, m->loc.line, m->loc.column},
+            diagnostics.report(hb::common::severity::ERROR, {file, m->loc.line, m->loc.column},
                                std::format("module '{}' can't be used as a file name", m->name));
             continue;
         }
@@ -199,7 +199,7 @@ void emit_modules(const std::vector<hb::verilog::module_decl *> &parsed,
                                                comments ? &(*comments)[file] : nullptr);
         for (std::size_t i = names_before; i < name_map.size(); ++i) {
             diagnostics.report(
-                hb::common::severity::warning, {file, 0, 0},
+                hb::common::severity::WARNING, {file, 0, 0},
                 std::format("'{}' is renamed to '{}' in the generated VHDL (see --name-map)",
                             name_map[i].original, name_map[i].renamed),
                 "RENAME");
@@ -219,7 +219,7 @@ bool convert_verilog(const options &opts, const resolved_settings &settings,
                      std::vector<hb::emit::name_mapping> &name_map)
 {
     if (std::string refused = refused_option(opts, settings); !refused.empty()) {
-        diagnostics.report(hb::common::severity::error, {"hdlbridge", 0, 0}, refused);
+        diagnostics.report(hb::common::severity::ERROR, {"hdlbridge", 0, 0}, refused);
         return true;
     }
     hb::verilog::lower_options lower_options = settings.verilog;
@@ -236,7 +236,7 @@ bool convert_verilog(const options &opts, const resolved_settings &settings,
     hb::verilog::module_map modules;
     for (const hb::verilog::module_decl *m : parsed) {
         if (!modules.emplace(m->name, m).second) {
-            diagnostics.report(hb::common::severity::error,
+            diagnostics.report(hb::common::severity::ERROR,
                                {std::string(m->loc.file), m->loc.line, m->loc.column},
                                std::format("module '{}' is declared more than once", m->name));
         }

@@ -13,11 +13,11 @@ namespace hb::vhdl
 struct expr; // constant_decl holds a pointer to one; see expr's own definition below
 
 enum class port_mode : std::uint8_t {
-    in_mode,
-    out_mode,
-    inout_mode,
-    buffer_mode,
-    linkage_mode,
+    IN_MODE,
+    OUT_MODE,
+    INOUT_MODE,
+    BUFFER_MODE,
+    LINKAGE_MODE,
 };
 
 // A type mark plus its constraint, if any. `constraint_text` is the raw source text, for
@@ -95,7 +95,7 @@ struct use_ref {
 
 struct port_decl {
     std::string_view name;
-    port_mode mode = port_mode::in_mode;
+    port_mode mode = port_mode::IN_MODE;
     subtype_indication type;
     expr *default_value = nullptr; // the ':= <value>', if written
 };
@@ -206,72 +206,72 @@ struct package_body {
 // relational/logical operators, and a short allow-list of functions/attributes
 // (rising_edge, 'event). Everything else errors during IR lowering.
 enum class expr_kind : std::uint8_t {
-    name,
-    bit_literal,
-    int_literal,
-    vector_literal, // a quoted literal like "0101", for a std_logic_vector/bit_vector value
-    others_fill,
-    unary,
-    binary,
-    call,
-    attribute,
-    cond,  // 'b when a else c', a concurrent conditional signal assignment's waveform chain;
+    NAME,
+    BIT_LITERAL,
+    INT_LITERAL,
+    VECTOR_LITERAL, // a quoted literal like "0101", for a std_logic_vector/bit_vector value
+    OTHERS_FILL,
+    UNARY,
+    BINARY,
+    CALL,
+    ATTRIBUTE,
+    COND,  // 'b when a else c', a concurrent conditional signal assignment's waveform chain;
            // see parser.cpp's parse_conditional_waveform_rest. 'c' is the next 'when'/'else' link,
            // or the chain's final (when-less) default value.
-    field, // 'a.text': a record field read, 'a' the record-valued prefix
-    indexed,          // '<prefix>(i)' where the prefix is not a bare name (that is 'call');
+    FIELD, // 'a.text': a record field read, 'a' the record-valued prefix
+    INDEXED,          // '<prefix>(i)' where the prefix is not a bare name (that is 'call');
                       // 'a' is the prefix, 'args' holds the index
-    array_aggregate,  // '(v0, v1, ..., vn)', a positional list of two or more element values
+    ARRAY_AGGREGATE,  // '(v0, v1, ..., vn)', a positional list of two or more element values
                       // (never 'others'), parsed only at parse_initial_value's call site, not
                       // the general expression grammar. 'args' holds the elements in order.
-    others_choice,    // the 'others' in an array aggregate's `choices`
-    record_aggregate, // '(f1 => v1, f2 => v2, ...)', a record-typed constant's own value
+    OTHERS_CHOICE,    // the 'others' in an array aggregate's `choices`
+    RECORD_AGGREGATE, // '(f1 => v1, f2 => v2, ...)', a record-typed constant's own value
                       // (docs/CHECKLIST.md M4's "NEORV32 whole core"). 'field_names[i]' names
                       // 'args[i]''s own field, in source order; see parse_initial_value.
-    slice_read,       // '<base>(<hi> downto|to <lo>)' read as a value, distinct from the
+    SLICE_READ,       // '<base>(<hi> downto|to <lo>)' read as a value, distinct from the
                       // same shape as an assignment target (stmt::index) or a single dynamic
                       // index/call (also 'call'-shaped). 'a' is the prefix, 'b'/'c' the
                       // two bounds (see `slice_ascending`).
 };
 
 enum class unary_op : std::uint8_t {
-    logical_not,
-    negate, // unary '-'; see parse_additive_expression
+    LOGICAL_NOT,
+    NEGATE, // unary '-'; see parse_additive_expression
 };
 
 enum class binary_op : std::uint8_t {
-    add,
-    sub,
-    mul,
-    div,
-    mod,
-    rem,
-    concat,
-    eq,
-    neq,
-    lt,
-    lte,
-    gt,
-    gte,
-    logical_and,
-    logical_or,
-    logical_xor,
-    logical_nand,
-    logical_nor,
-    logical_xnor,
+    ADD,
+    SUB,
+    MUL,
+    DIV,
+    MOD,
+    REM,
+    CONCAT,
+    EQ,
+    NEQ,
+    LT,
+    LTE,
+    GT,
+    GTE,
+    LOGICAL_AND,
+    LOGICAL_OR,
+    LOGICAL_XOR,
+    LOGICAL_NAND,
+    LOGICAL_NOR,
+    LOGICAL_XNOR,
     // '**' (exponentiation): lowered only when both sides fold to a compile-time constant (literal,
     // generic or loop variable); there is no synthesizable SV operator for a runtime power, so
     // anything else is a clear error (see lower.cpp's lower_expr).
-    pow,
+    POW,
 };
 
 struct expr {
-    expr_kind kind = expr_kind::name;
+    expr_kind kind = expr_kind::NAME;
     int line = 0; // for "undeclared name"/"unknown function" diagnostics
     int column = 0;
     std::string_view text; // name: the identifier; bit_literal/vector_literal: the raw spelling
-    unary_op uop = unary_op::logical_not;
-    binary_op bop = binary_op::add;
+    unary_op uop = unary_op::LOGICAL_NOT;
+    binary_op bop = binary_op::ADD;
     expr *a = nullptr;            // unary/attribute: operand; binary: lhs; others_fill: fill value;
                                   // cond: the 'when' condition; slice_read: the base name
     expr *b = nullptr;            // binary: rhs; cond: the value when the condition holds;
@@ -290,33 +290,33 @@ struct expr {
 struct stmt; // if_branch/case_choice hold pointers to stmt, so a full definition isn't needed yet
 
 enum class stmt_kind : std::uint8_t {
-    assign,
-    if_stmt,
-    case_stmt,
-    wait_until,  // 'wait until <condition>;'; see parse_wait_statement
-    assert_stmt, // 'assert <condition> [report <message>] [severity <level>];'. Only a
+    ASSIGN,
+    IF_STMT,
+    CASE_STMT,
+    WAIT_UNTIL,  // 'wait until <condition>;'; see parse_wait_statement
+    ASSERT_STMT, // 'assert <condition> [report <message>] [severity <level>];'. Only a
                  // plain, literal 'report' string is supported, to avoid colliding with how
                  // a bare quoted literal (vector_literal) is read elsewhere in this grammar.
-    return_stmt, // 'return <expr>;', a function body's only way to produce its result
+    RETURN_STMT, // 'return <expr>;', a function body's only way to produce its result
                  // (docs/CHECKLIST.md M4's "subprograms"); see parse_return_statement. A bare
                  // 'return;' with no value, only meaningful in a procedure, isn't supported --
                  // procedures aren't either (see function_decl's own doc comment).
-    for_loop,    // 'for <var> in <bound> to|downto <bound> loop ... end loop;', a *sequential*
+    FOR_LOOP,    // 'for <var> in <bound> to|downto <bound> loop ... end loop;', a *sequential*
                  // loop; always fully unrolled, like for_generate_decl. 'exit'/'next' aren't
                  // supported: the body reuses the ordinary statement dispatcher, which can't
                  // parse either, so each is a clear error rather than silently wrong unrolling.
-    exit_loop,   // 'exit [when <condition>];', the condition in 'value'
-    next_loop,   // 'next [when <condition>];', likewise
+    EXIT_LOOP,   // 'exit [when <condition>];', the condition in 'value'
+    NEXT_LOOP,   // 'next [when <condition>];', likewise
 };
 
 // VHDL's four predefined 'severity_level' literals (from 'std.standard', always visible), used by
 // 'assert'/'report' (docs/CHECKLIST.md M4). Matched case-insensitively as plain identifiers, not as
 // a general expression, since a literal severity is how real code always writes it.
 enum class severity_level : std::uint8_t {
-    note,
-    warning,
-    error,
-    failure,
+    NOTE,
+    WARNING,
+    ERROR,
+    FAILURE,
 };
 
 struct if_branch {
@@ -335,7 +335,7 @@ struct case_choice {
 };
 
 struct stmt {
-    stmt_kind kind = stmt_kind::assign;
+    stmt_kind kind = stmt_kind::ASSIGN;
     int line = 0; // of the assignment target, for "undeclared" diagnostics
     int column = 0;
     std::string_view target;     // assign: the target signal or variable name
@@ -354,7 +354,7 @@ struct stmt {
                                      // message, "Assertion violation.", applies instead)
     bool assert_has_message = false;
     expr *assert_report = nullptr; // the 'report' expression, when it isn't one plain literal
-    severity_level assert_severity = severity_level::error; // VHDL's own default severity
+    severity_level assert_severity = severity_level::ERROR; // VHDL's own default severity
     // for_loop only: same bound shape as for_generate_decl's own (a
     // literal or a package-constant name with an optional "+ N"/"- N"
     // offset); `body` is the loop's own sequential statements.
@@ -403,7 +403,7 @@ struct concurrent_assert {
     std::string_view assert_message;
     bool assert_has_message = false;
     expr *assert_report = nullptr;
-    severity_level assert_severity = severity_level::error;
+    severity_level assert_severity = severity_level::ERROR;
     int line = 0;
     int column = 0;
 };

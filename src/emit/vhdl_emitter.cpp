@@ -268,8 +268,8 @@ std::string vhdl_writer::entity_text()
         out += indent(1) + "port (\n";
         for (std::size_t i = 0; i < module_.ports.size(); ++i) {
             const hb::ir::port &p = module_.ports[i];
-            const char *mode = p.dir == hb::ir::port_dir::input    ? "in"
-                               : p.dir == hb::ir::port_dir::output ? "out"
+            const char *mode = p.dir == hb::ir::port_dir::INPUT    ? "in"
+                               : p.dir == hb::ir::port_dir::OUTPUT ? "out"
                                                                    : "inout";
             std::string init = p.init ? " := " + value(*p.init, rep_of(p.kind)) : "";
             out += std::format("{}{}{} : {} {}{}{}{}\n", lead(p.line, 2), indent(2),
@@ -398,10 +398,10 @@ std::string vhdl_writer::instance_text(const hb::ir::instance &i, int level)
                 actual += std::format("({})", signals_[c.actual->text].low);
             } else if (inner != rep::BIT && outer == rep::BIT) {
                 formal += std::format("({})", p.kind.low);
-            } else if (inner != outer && p.dir == hb::ir::port_dir::inout) {
+            } else if (inner != outer && p.dir == hb::ir::port_dir::INOUT) {
                 formal = std::format("{}({})", type_name(outer), formal); // converted both ways
                 actual = std::format("{}({})", type_name(inner), actual);
-            } else if (inner != outer && p.dir == hb::ir::port_dir::input) {
+            } else if (inner != outer && p.dir == hb::ir::port_dir::INPUT) {
                 actual = std::format("{}({})", type_name(inner), actual);
             } else if (inner != outer) {
                 formal = std::format("{}({})", type_name(outer), formal);

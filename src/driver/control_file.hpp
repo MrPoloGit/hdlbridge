@@ -12,12 +12,12 @@ namespace hb::driver
 // (-unit/-file/-lines) is recorded but not yet applied by any milestone.
 struct control_directive {
     enum class kind {
-        set_opt,
-        set_style,
-        warn_off,
+        SET_OPT,
+        SET_STYLE,
+        WARN_OFF,
     };
 
-    kind type = kind::set_opt;
+    kind type = kind::SET_OPT;
     std::string name;  // option/style key, or diagnostic code
     std::string value; // option/style value; empty for warn_off
 

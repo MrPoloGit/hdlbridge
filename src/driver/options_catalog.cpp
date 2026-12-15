@@ -326,7 +326,7 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         bool is_verilog_row =
             std::any_of(vsv_input_catalog().begin(), vsv_input_catalog().end(),
                         [&](const catalog_entry &row) { return row.key == kv.key; });
-        if (is_verilog_row && opts.to == target_language::vhdl &&
+        if (is_verilog_row && opts.to == target_language::VHDL &&
             resolve_verilog(kv.key, kv.value, out.verilog)) {
             continue;
         }
@@ -411,7 +411,7 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         if (!validate(style_candidates, "--style", kv.key, kv.value, errors, &entry)) {
             continue;
         }
-        if (kv.key == "keyword-case" && opts.to == target_language::vhdl) {
+        if (kv.key == "keyword-case" && opts.to == target_language::VHDL) {
             out.upper_keywords = kv.value == "upper";
             continue;
         }

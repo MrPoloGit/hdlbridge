@@ -35,7 +35,8 @@ format-check:
 	find src tests \( -name '*.cpp' -o -name '*.hpp' \) -exec $(CLANG_FORMAT) --dry-run --Werror {} +
 
 lint: configure
-	find src -name '*.cpp' -exec $(CLANG_TIDY) -p $(BUILD_DIR) --extra-arg=--gcc-install-dir=$(GCC_DIR) {} +
+	find src -name '*.cpp' -exec $(CLANG_TIDY) -p $(BUILD_DIR) \
+		--extra-arg=--gcc-install-dir=$(GCC_DIR) {} +
 
 fuzz:
 	CC=clang CXX=clang++ cmake -S . -B $(FUZZ_DIR) -G $(GENERATOR) -DCMAKE_BUILD_TYPE=Debug
@@ -68,14 +69,20 @@ sim: build
 corpus: build
 	python3 tests/corpus/run_corpus.py $(BUILD_DIR)/src/driver/hdlbridge
 
+# The cores the converter is tried on, pinned as submodules and fetched when first needed.
+NEORV32 ?= submodules/neorv32
+PICORV32 ?= submodules/picorv32
+
+submodules/%/README.md:
+	git submodule update --init --depth 1 submodules/$*
+
 # NEORV32 whole core: convert, elaborate and compare with the VHDL (docs/NEORV32_GAPS.md).
-# Takes a checkout of the pinned commit, e.g. `make neorv32 NEORV32=~/neorv32`; slow.
-neorv32: build
+# Slow. Another checkout of the pinned commit: `make neorv32 NEORV32=~/neorv32`.
+neorv32: build $(NEORV32)/README.md
 	python3 tests/neorv32/run_neorv32.py $(BUILD_DIR)/src/driver/hdlbridge $(NEORV32)
 
-# PicoRV32: convert, prove each module and run a program on both cores. Takes a checkout of
-# the pinned commit, e.g. `make picorv32 PICORV32=~/picorv32`; slow.
-picorv32: build
+# PicoRV32: convert, prove each module and run a program on both cores. Slow.
+picorv32: build $(PICORV32)/README.md
 	python3 tests/picorv32/run_picorv32.py $(BUILD_DIR)/src/driver/hdlbridge $(PICORV32)
 
 clean:

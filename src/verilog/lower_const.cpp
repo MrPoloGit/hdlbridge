@@ -86,11 +86,11 @@ bool operator_of(std::string_view text, hb::ir::binary_op &out)
 {
     using hb::ir::binary_op;
     static const std::map<std::string_view, binary_op> table = {
-        {"+", binary_op::add},          {"-", binary_op::sub},         {"*", binary_op::mul},
-        {"/", binary_op::div},          {"%", binary_op::rem},         {"**", binary_op::pow},
-        {"==", binary_op::eq},          {"!=", binary_op::neq},        {"<", binary_op::lt},
-        {"<=", binary_op::lte},         {">", binary_op::gt},          {">=", binary_op::gte},
-        {"&&", binary_op::logical_and}, {"||", binary_op::logical_or},
+        {"+", binary_op::ADD},          {"-", binary_op::SUB},         {"*", binary_op::MUL},
+        {"/", binary_op::DIV},          {"%", binary_op::REM},         {"**", binary_op::POW},
+        {"==", binary_op::EQ},          {"!=", binary_op::NEQ},        {"<", binary_op::LT},
+        {"<=", binary_op::LTE},         {">", binary_op::GT},          {">=", binary_op::GTE},
+        {"&&", binary_op::LOGICAL_AND}, {"||", binary_op::LOGICAL_OR},
     };
     auto found = table.find(text);
     if (found == table.end()) {
@@ -147,8 +147,8 @@ amount lowerer::evaluate(const expr &e)
             return constant_amount(1);
         }
         if (long long limit = std::exchange(s->wraps_at, 0); limit != 0) {
-            require(hb::ir::binary_op::lt, s->value, constant_amount(limit));
-            require(hb::ir::binary_op::gte, s->value, constant_amount(s->is_signed ? -limit : 0));
+            require(hb::ir::binary_op::LT, s->value, constant_amount(limit));
+            require(hb::ir::binary_op::GTE, s->value, constant_amount(s->is_signed ? -limit : 0));
         }
         return s->value;
     }
@@ -276,7 +276,7 @@ std::string lowerer::expression_key(const expr &e) const
 hb::ir::expr *lowerer::integer_constant(long long value)
 {
     auto *e = arena_.make<hb::ir::expr>();
-    e->kind = hb::ir::expr_kind::int_const;
+    e->kind = hb::ir::expr_kind::INT_CONST;
     e->text = keep(std::to_string(value));
     return e;
 }
@@ -310,7 +310,7 @@ hb::ir::expr *lowerer::integer_tree(const expr &e)
     }
     if (e.kind == expr_kind::TERNARY) {
         auto *cond = arena_.make<hb::ir::expr>();
-        cond->kind = hb::ir::expr_kind::cond;
+        cond->kind = hb::ir::expr_kind::COND;
         cond->a = integer_tree(*e.a);
         cond->b = integer_tree(*e.b);
         cond->c = integer_tree(*e.c);
@@ -318,7 +318,7 @@ hb::ir::expr *lowerer::integer_tree(const expr &e)
     }
     if (e.kind == expr_kind::SYSTEM_CALL && e.args.size() == 1 && e.text == "clog2") {
         auto *call = arena_.make<hb::ir::expr>();
-        call->kind = hb::ir::expr_kind::call;
+        call->kind = hb::ir::expr_kind::CALL;
         call->text = "$clog2";
         std::vector<hb::ir::expr *> args = {integer_tree(*e.args[0])};
         call->args = hb::common::make_array<hb::ir::expr *>(arena_, args);
@@ -335,15 +335,15 @@ hb::ir::expr *lowerer::integer_operator(const expr &e)
         if (e.text == "+") {
             return integer_tree(*e.a);
         }
-        result->kind = hb::ir::expr_kind::unary;
-        result->uop = e.text == "-" ? hb::ir::unary_op::negate : hb::ir::unary_op::logical_not;
+        result->kind = hb::ir::expr_kind::UNARY;
+        result->uop = e.text == "-" ? hb::ir::unary_op::NEGATE : hb::ir::unary_op::LOGICAL_NOT;
         if (e.text != "-" && e.text != "!") {
             error(e.loc, std::format("'{}' of a parameter isn't supported here", e.text));
         }
         result->a = integer_tree(*e.a);
         return result;
     }
-    result->kind = hb::ir::expr_kind::binary;
+    result->kind = hb::ir::expr_kind::BINARY;
     if (!operator_of(e.text, result->bop)) {
         error(e.loc, std::format("'{}' of a parameter isn't supported here", e.text));
     }
@@ -369,8 +369,8 @@ hb::ir::expr *lowerer::term_tree(const std::string &key, long long magnitude, lo
         return term;
     }
     auto *product = arena_.make<hb::ir::expr>();
-    product->kind = hb::ir::expr_kind::binary;
-    product->bop = hb::ir::binary_op::mul;
+    product->kind = hb::ir::expr_kind::BINARY;
+    product->bop = hb::ir::binary_op::MUL;
     product->a = term;
     product->b = integer_constant(magnitude);
     return product;
@@ -385,7 +385,7 @@ hb::ir::expr *lowerer::amount_tree(const amount &a)
     std::vector<hb::ir::expr *> subtracted;
     auto join = [&](hb::ir::binary_op op, hb::ir::expr *right) {
         auto *e = arena_.make<hb::ir::expr>();
-        e->kind = hb::ir::expr_kind::binary;
+        e->kind = hb::ir::expr_kind::BINARY;
         e->bop = op;
         e->a = sum;
         e->b = right;
@@ -398,7 +398,7 @@ hb::ir::expr *lowerer::amount_tree(const amount &a)
         if (factor < 0) {
             subtracted.push_back(term);
         } else if (sum) {
-            join(hb::ir::binary_op::add, term);
+            join(hb::ir::binary_op::ADD, term);
         } else {
             sum = term;
         }
@@ -406,11 +406,11 @@ hb::ir::expr *lowerer::amount_tree(const amount &a)
     if (!sum) {
         sum = integer_constant(rest);
     } else if (rest != 0) {
-        join(rest < 0 ? hb::ir::binary_op::sub : hb::ir::binary_op::add,
+        join(rest < 0 ? hb::ir::binary_op::SUB : hb::ir::binary_op::ADD,
              integer_constant(rest < 0 ? -rest : rest));
     }
     for (hb::ir::expr *term : subtracted) {
-        join(hb::ir::binary_op::sub, term);
+        join(hb::ir::binary_op::SUB, term);
     }
     return sum;
 }
@@ -419,7 +419,7 @@ hb::ir::expr *lowerer::amount_tree(const amount &a)
 void lowerer::require(hb::ir::binary_op op, const amount &a, const amount &b)
 {
     auto *e = arena_.make<hb::ir::expr>();
-    e->kind = hb::ir::expr_kind::binary;
+    e->kind = hb::ir::expr_kind::BINARY;
     e->bop = op;
     e->a = amount_tree(a);
     e->b = amount_tree(b);
@@ -447,7 +447,7 @@ bool lowerer::is_larger(const amount &a, const amount &b, location loc)
          "which of two widths is larger depends on the parameters; elaboration will fail if it "
          "turns out differently from the defaults",
          "WIDTH");
-    require(result ? hb::ir::binary_op::gte : hb::ir::binary_op::lte, a, b);
+    require(result ? hb::ir::binary_op::GTE : hb::ir::binary_op::LTE, a, b);
     return result;
 }
 
