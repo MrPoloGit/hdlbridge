@@ -1,4 +1,4 @@
-// parser.hpp - recursive-descent parser for the synthesizable part of Verilog-2005.
+// parser.hpp - recursive-descent parser for the synthesizable part of Verilog and SystemVerilog.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
@@ -25,6 +25,8 @@ class parser
            hb::common::diagnostic_engine &diagnostics);
 
     std::vector<module_decl *> parse_source();
+    // The SystemVerilog packages met by parse_source, in order.
+    const std::vector<package_decl *> &packages() const { return packages_; }
     // The whole stream as one expression, as '-G' gives it; nullptr after an error.
     expr *parse_value();
 
@@ -39,6 +41,8 @@ class parser
     void error(std::string message);
     void skip_statement();
 
+    bool is_sv() const { return peek().is_sv; }
+    void accept_label(); // SV's ': name' after 'end' and its kin
     module_decl *parse_module();
     void parse_header_parameters(std::vector<item> &items);
     void parse_port_list(std::vector<item> &items, std::vector<std::string_view> &order);
@@ -56,10 +60,36 @@ class parser
     void parse_case_generate(std::vector<item> &items);
     generate_block *parse_generate_block();
     void parse_routine(std::vector<item> &items);
+    stmt *parse_sv_body(std::string_view closing, std::vector<decl *> &ports,
+                        std::vector<decl *> &locals);
     void parse_routine_ports(std::vector<decl *> &ports);
     void parse_routine_declaration(std::vector<decl *> &ports, std::vector<decl *> &locals);
     std::span<connection> parse_connections();
     range parse_range();
+
+    // parse_sv.cpp: packages, types and declarations.
+    package_decl *parse_package();
+    void parse_import(std::vector<item> &items);
+    void parse_typedef(std::vector<item> &items);
+    bool parse_sv_item(std::vector<item> &items);
+    bool at_data_type() const; // a declaration starts here
+    // A typedef's name, followed by what is declared. Before '(' that would be an instance,
+    // except where only a declaration can stand.
+    bool at_named_type(bool can_be_instance = true) const;
+    type_ref *parse_type(bool can_be_instance = true);
+    void parse_struct(type_ref &type);
+    void parse_enum(type_ref &type);
+    range parse_dimension();
+    expr *make_number(long long value, location loc);
+    decl parse_sv_prefix();
+    void parse_sv_declaration(std::vector<item> &items);
+    // 'starts' takes the assignments of starting values; without it they are refused.
+    void parse_sv_locals(std::vector<decl *> &locals, std::vector<stmt *> *starts = nullptr);
+    void skip_assertion();
+    expr *parse_pattern();
+    expr *parse_inside(expr *value);
+    stmt *parse_sv_statement(); // null if what follows is not SystemVerilog's own
+    stmt *parse_update(expr *target, location loc);
 
     stmt *parse_statement();
     stmt *parse_block();
@@ -78,6 +108,7 @@ class parser
     expr *parse_binary(int min_precedence);
     expr *parse_unary();
     expr *parse_primary();
+    expr *parse_operand();
     expr *parse_name();
     expr *parse_string();
     expr *parse_concatenation();
@@ -93,7 +124,8 @@ class parser
     bool has_no_implicit_nets_ = false;
     int depth_ = 0;                    // of nested expressions and statements
     std::vector<decl *> block_locals_; // waiting for the item or routine that holds them
-    std::set<std::string> names_;      // every identifier, lower-case, once one is made up
+    std::vector<package_decl *> packages_;
+    std::set<std::string> names_; // every identifier, lower-case, once one is made up
 };
 
 } // namespace hb::verilog

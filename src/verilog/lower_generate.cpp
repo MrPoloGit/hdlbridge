@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "verilog/lowerer.hpp"
 
+#include <algorithm>
+
+#include "common/case.hpp"
+
 #include <format>
 
 #include "verilog/loop.hpp"
@@ -23,7 +27,7 @@ const item *chained_if(const generate_block *other)
 } // namespace
 
 // A block's own declarations get names of their own and belong to its region.
-region_parts lowerer::lower_block(const generate_block &block)
+region_parts lowerer::lower_block(const generate_block &block, bool stays_a_block)
 {
     region_parts parts;
     region_parts *outer = region_;
@@ -43,7 +47,14 @@ region_parts lowerer::lower_block(const generate_block &block)
             s.loc = d.loc;
             s.is_signed = d.is_signed;
             declare_range(s, d);
-            s.name = unique_name(d.name);
+            // A block that stays one is a Verilog scope: only hiding an outer name needs a
+            // new one. A block that dissolves into its parent can't reuse any.
+            if (options_.to_verilog && stays_a_block && !symbols_.contains(d.name)) {
+                taken_.insert(hb::common::to_lower(d.name));
+                s.name = d.name;
+            } else {
+                s.name = unique_name(d.name);
+            }
             names.bind(d.name, s);
             made.push_back(d.name);
         }
@@ -129,9 +140,12 @@ void lowerer::lower_generate_arms(const item &first)
     std::vector<hb::ir::generate_arm> arms;
     std::set<std::string_view> driven;
     auto add = [&](const generate_block &block, hb::ir::expr *condition) {
-        region_parts parts = lower_block(block);
+        region_parts parts = lower_block(block, true);
         driven.merge(check_drivers(parts, true));
         hb::ir::generate_arm arm;
+        if (!arms.empty() && block.name != first.then_block->name) {
+            arm.label = block.name;
+        }
         arm.condition = condition;
         arm.body = finish_region(parts);
         arms.push_back(arm);
@@ -185,7 +199,7 @@ void lowerer::lower_generate_for(const item &it)
     g->line = line_of(it.loc);
     binding names(symbols_);
     names.bind(name, made.counter);
-    region_parts parts = lower_block(*it.then_block);
+    region_parts parts = lower_block(*it.then_block, true);
     std::set<std::string_view> driven = check_drivers(parts, true);
     region_->generate_outputs.insert(region_->generate_outputs.end(), driven.begin(), driven.end());
     hb::ir::generate_arm arm;

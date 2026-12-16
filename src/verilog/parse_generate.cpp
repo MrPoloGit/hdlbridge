@@ -52,6 +52,13 @@ bool parser::parse_generate_item(std::vector<item> &items)
         loop->kind = stmt_kind::FOR;
         loop->loc = it.loc;
         expect("(");
+        if (is_sv() && accept("genvar")) {
+            item declared;
+            declared.kind = item_kind::GENVAR;
+            declared.loc = here();
+            declared.name = peek().text;
+            items.push_back(declared);
+        }
         loop->start = parse_loop_assignment();
         expect(";");
         loop->value = parse_expression();
@@ -148,6 +155,7 @@ generate_block *parser::parse_generate_block()
             }
         }
         expect("end");
+        accept_label();
     } else if (!accept(";")) {
         parse_item(items);
     }
@@ -172,18 +180,60 @@ void parser::parse_routine_declaration(std::vector<decl *> &ports, std::vector<d
     }
 }
 
+// SystemVerilog lets declarations and several statements stand between the header and the end.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): ports, then locals
+stmt *parser::parse_sv_body(std::string_view closing, std::vector<decl *> &ports,
+                            std::vector<decl *> &locals)
+{
+    std::vector<stmt *> body; // the variables' starting values come first
+    while (at("input") || at("output") || at("inout") || at("automatic") || at_data_type()) {
+        if (at("input") || at("output") || at("inout")) {
+            decl prefix = parse_sv_prefix();
+            for (bool again = true; again; again = accept(",")) {
+                auto *d = arena_.make<decl>(prefix);
+                d->loc = here();
+                d->name = expect_name();
+                ports.push_back(d);
+            }
+            expect(";");
+        } else {
+            std::vector<decl *> declared;
+            parse_sv_locals(declared, &body);
+            locals.insert(locals.end(), declared.begin(), declared.end());
+        }
+    }
+    auto *block = arena_.make<stmt>();
+    block->kind = stmt_kind::BLOCK;
+    block->loc = here();
+    while (!at(closing) && !at("endmodule") && !at("endpackage") &&
+           peek().kind != token_kind::END) {
+        std::size_t before = pos_;
+        body.push_back(parse_statement());
+        if (pos_ == before) {
+            next();
+        }
+    }
+    block->body = hb::common::make_array<stmt *>(arena_, body);
+    return body.size() == 1 ? body.front() : block;
+}
+
 // The '(input a, input [3:0] b)' form; a name without a direction repeats the one before.
 void parser::parse_routine_ports(std::vector<decl *> &ports)
 {
     decl previous;
     while (!at(")") && peek().kind != token_kind::END) {
         std::size_t before = pos_;
-        if (at("input") || at("output") || at("inout")) {
+        if (is_sv() && (at_data_type() || at("["))) {
+            previous = parse_sv_prefix();
+            previous.dir = previous.dir == direction::NONE ? direction::INPUT : previous.dir;
+        } else if (at("input") || at("output") || at("inout")) {
             previous = parse_declaration_prefix();
         }
         auto *d = arena_.make<decl>(previous);
+        d->dir = d->dir == direction::NONE && is_sv() ? direction::INPUT : d->dir;
         d->loc = here();
         d->name = expect_name();
+        d->init = is_sv() && accept("=") ? parse_expression() : nullptr;
         ports.push_back(d);
         if (!accept(",") || pos_ == before) {
             break;
@@ -200,7 +250,11 @@ void parser::parse_routine(std::vector<item> &items)
     accept("automatic");
     std::vector<decl *> ports;
     std::vector<decl *> locals;
-    if (sub->is_function) {
+    if (sub->is_function && is_sv()) {
+        sub->result = arena_.make<decl>();
+        sub->result->kind = net_kind::REG;
+        sub->result->type = parse_type(false);
+    } else if (sub->is_function) {
         sub->result = arena_.make<decl>();
         sub->result->kind = accept("integer") ? net_kind::INTEGER : net_kind::REG;
         sub->result->is_signed = accept("signed") || sub->result->kind == net_kind::INTEGER;
@@ -215,11 +269,15 @@ void parser::parse_routine(std::vector<item> &items)
         parse_routine_ports(ports);
     }
     expect(";");
-    while (at("input") || at("output") || at("inout") || at("reg") || at("integer")) {
+    while (!is_sv() && (at("input") || at("output") || at("inout") || at("reg") || at("integer"))) {
         parse_routine_declaration(ports, locals);
     }
     std::string_view closing = sub->is_function ? "endfunction" : "endtask";
-    sub->body = at(closing) ? nullptr : parse_statement();
+    if (is_sv()) {
+        sub->body = parse_sv_body(closing, ports, locals);
+    } else {
+        sub->body = at(closing) ? nullptr : parse_statement();
+    }
     locals.insert(locals.end(), block_locals_.begin(), block_locals_.end()); // of named blocks
     block_locals_.clear();
     if (!accept(closing)) {
@@ -230,6 +288,7 @@ void parser::parse_routine(std::vector<item> &items)
             next();
         }
     }
+    accept_label();
     sub->ports = hb::common::make_array<decl *>(arena_, ports);
     sub->locals = hb::common::make_array<decl *>(arena_, locals);
     item it;

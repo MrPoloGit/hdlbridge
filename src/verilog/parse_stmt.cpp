@@ -69,6 +69,8 @@ stmt *parser::parse_statement()
     if (++depth_ > max_nesting) {
         error("statements are nested too deeply");
         skip_statement();
+    } else if (stmt *own = is_sv() ? parse_sv_statement() : nullptr; own != nullptr) {
+        s = own;
     } else if (at("begin")) {
         s = parse_block();
     } else if (at("if")) {
@@ -115,11 +117,14 @@ stmt *parser::parse_block()
         s->name = expect_name();
     }
     std::vector<decl *> locals;
-    if ((at("reg") || at("integer")) && s->name.empty()) {
+    if (!is_sv() && (at("reg") || at("integer")) && s->name.empty()) {
         error("a block needs a name, as in 'begin : name', to declare variables");
     }
-    while (at("reg") || at("integer")) {
+    while (!is_sv() && (at("reg") || at("integer"))) {
         parse_block_declaration(locals);
+    }
+    while (is_sv() && (at("automatic") || at_data_type())) {
+        parse_sv_locals(locals);
     }
     std::vector<stmt *> body;
     while (!at("end") && !at("endmodule") && peek().kind != token_kind::END) {
@@ -130,6 +135,7 @@ stmt *parser::parse_block()
         }
     }
     expect("end");
+    accept_label();
     s->body = hb::common::make_array<stmt *>(arena_, body);
     hoist_locals(*s, locals);
     return s;
@@ -180,7 +186,7 @@ std::string_view parser::hoisted_name(std::string_view block, std::string_view l
             }
         }
     }
-    std::string base = std::format("{}_{}", block, local);
+    std::string base = std::format("{}_{}", block.empty() ? "block" : block, local);
     std::string name = base;
     for (int i = 2; !names_.insert(to_lower(name)).second; ++i) {
         name = std::format("{}_{}", base, i);
@@ -215,6 +221,7 @@ stmt *parser::parse_case(case_kind matching)
     expect("(");
     s->value = parse_expression();
     expect(")");
+    s->is_inside = is_sv() && accept("inside");
     std::vector<case_item> items;
     while (!at("endcase") && !at("endmodule") && peek().kind != token_kind::END) {
         std::size_t before = pos_;
@@ -225,7 +232,16 @@ stmt *parser::parse_case(case_kind matching)
             accept(":");
         } else {
             for (bool again = true; again; again = accept(",")) {
-                values.push_back(parse_expression());
+                location at_value = here();
+                if (s->is_inside && accept("[")) {
+                    expr *low = parse_expression();
+                    expect(":");
+                    expr *high = parse_expression();
+                    expect("]");
+                    values.push_back(make(expr_kind::RANGE, at_value, {}, low, high));
+                } else {
+                    values.push_back(parse_expression());
+                }
             }
             expect(":");
         }
@@ -237,6 +253,7 @@ stmt *parser::parse_case(case_kind matching)
         }
     }
     expect("endcase");
+    accept_label();
     s->items = hb::common::make_array<case_item>(arena_, items);
     return s;
 }
@@ -247,6 +264,12 @@ stmt *parser::parse_assignment()
     s->kind = stmt_kind::ASSIGN;
     s->loc = here();
     s->target = parse_lvalue();
+    if (stmt *update = parse_update(s->target, s->loc)) {
+        if (!expect(";")) {
+            skip_statement();
+        }
+        return update;
+    }
     if ((s->target->kind == expr_kind::NAME || s->target->kind == expr_kind::CALL) && accept(";")) {
         s->kind = stmt_kind::TASK_CALL;
         s->name = s->target->text;
@@ -304,6 +327,9 @@ stmt *parser::parse_loop_assignment()
     s->loc = here();
     s->is_blocking = true;
     s->target = parse_lvalue();
+    if (stmt *update = parse_update(s->target, s->loc)) {
+        return update;
+    }
     expect("=");
     s->value = parse_expression();
     return s;
@@ -330,6 +356,15 @@ stmt *parser::parse_for()
     s->loc = here();
     next();
     expect("(");
+    // 'for (int i = 0; ..)': the counter is the loop's own, hoisted like a block's variable.
+    std::vector<decl *> counter;
+    if (is_sv() && at_data_type()) {
+        auto *d = arena_.make<decl>(parse_sv_prefix());
+        d->kind = net_kind::REG;
+        d->loc = here();
+        d->name = peek().text; // the start assignment reads it too
+        counter.push_back(d);
+    }
     s->start = parse_loop_assignment();
     expect(";");
     s->value = parse_expression();
@@ -337,6 +372,12 @@ stmt *parser::parse_for()
     s->step = parse_loop_assignment();
     expect(")");
     s->then_body = parse_statement();
+    if (!counter.empty()) {
+        std::string_view name = hoisted_name("for", counter.front()->name);
+        rename(s, counter.front()->name, name);
+        counter.front()->name = name;
+        block_locals_.push_back(counter.front());
+    }
     return s;
 }
 

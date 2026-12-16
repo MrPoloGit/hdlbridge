@@ -84,9 +84,25 @@ void lowerer::lower_statement(const stmt &s, std::vector<hb::ir::stmt *> &out, p
     case stmt_kind::REPEAT:
         lower_repeat(s, out, use);
         break;
+    case stmt_kind::RETURN:
+        lower_return(s, out);
+        break;
     case stmt_kind::EMPTY:
         break;
     }
+}
+
+void lowerer::lower_return(const stmt &s, std::vector<hb::ir::stmt *> &out)
+{
+    if (!result_ || !s.value) {
+        error(s.loc, "'return' is only supported with a value, in a function");
+        return;
+    }
+    auto *made = arena_.make<hb::ir::stmt>();
+    made->kind = ir_kind::RETURN_STMT;
+    made->value = assigned_value(*s.value, result_->width);
+    made->line = line_of(s.loc);
+    out.push_back(made);
 }
 
 hb::ir::stmt *lowerer::assignment(const target &to, hb::ir::expr *value, location loc)

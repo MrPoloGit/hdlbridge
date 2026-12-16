@@ -23,6 +23,24 @@ std::vector<const parameter *> public_parameters(const module_decl &m)
     return out;
 }
 
+// The width of a parameter too wide to be worked with as a number; else 0.
+long long wide_parameter(const parameter &p)
+{
+    auto plain = [](const expr *e) -> long long {
+        if (!e || e->kind != expr_kind::NUMBER || e->bits.size() > 62) {
+            return -1;
+        }
+        long long value = 0;
+        for (char bit : e->bits) {
+            value = value * 2 + (bit == '1' ? 1 : 0);
+        }
+        return value;
+    };
+    long long high = plain(p.packed.msb);
+    long long low = plain(p.packed.lsb);
+    return high >= 0 && low >= 0 && high - low + 1 > 63 ? high - low + 1 : 0;
+}
+
 // Each connection matched to a name, by name or by position; false after reporting a bad one.
 template <typename Error>
 bool match_connections(std::span<const connection> connections,
@@ -58,12 +76,19 @@ bool lowerer::child_ports(const module_decl &child,
                           std::map<std::string_view, port_shape> &out)
 {
     lowerer inner(arena_, diagnostics_, modules_, child, options_);
+    inner.collect_routines(child.items);
     for (const item &it : child.items) {
         if (it.kind == item_kind::PARAMETER) {
             // Left alone, a public parameter has its default here, not an unknown value.
             auto found = values.find(it.param->name);
-            amount value =
-                it.param->is_local ? constant_amount(0) : inner.evaluate(*it.param->value);
+            bool is_needed = !it.param->is_local && wide_parameter(*it.param) == 0;
+            if (is_needed && it.param->packed.msb) {
+                amount width = add(subtract(inner.evaluate(*it.param->packed.msb),
+                                            inner.evaluate(*it.param->packed.lsb)),
+                                   constant_amount(1));
+                is_needed = width.is_constant() && width.value <= 63;
+            }
+            amount value = is_needed ? inner.evaluate(*it.param->value) : constant_amount(0);
             if (found != values.end()) {
                 value = found->second;
             }
@@ -79,15 +104,37 @@ bool lowerer::child_ports(const module_decl &child,
         }
         for (const auto &[term, factor] : s->width.terms) {
             if (!find(term) && !atoms_.contains(term)) {
-                error(child.loc, std::format("the width of port '{}' depends on a parameter in "
-                                             "a way instances can't follow yet",
-                                             name));
-                return false;
+                return fixed_child_ports(child, values, out);
             }
         }
         out[name] = {s->width, s->is_signed, s->dir};
     }
     return true;
+}
+
+// A width this module can't express: it is worked out for the values the parameters have by
+// default, and elaboration checks that they still have them.
+bool lowerer::fixed_child_ports(const module_decl &child,
+                                const std::map<std::string_view, amount> &values,
+                                std::map<std::string_view, port_shape> &out)
+{
+    std::map<std::string_view, amount> fixed;
+    bool is_already_fixed = true;
+    for (const auto &[name, value] : values) {
+        fixed[name] = constant_amount(value.value);
+        if (!value.is_constant()) {
+            is_already_fixed = false;
+            require(hb::ir::binary_op::EQ, value, fixed[name]);
+        }
+    }
+    if (is_already_fixed) {
+        error(child.loc, std::format("a port of '{}' has a width that depends on a parameter in "
+                                     "a way instances can't follow yet",
+                                     child.name));
+        return false;
+    }
+    out.clear();
+    return child_ports(child, fixed, out);
 }
 
 bool lowerer::lower_generics(const item &it, const module_decl &child,
@@ -115,12 +162,26 @@ bool lowerer::lower_generics(const item &it, const module_decl &child,
             error(value.loc, "a parameter can only be set to a constant");
             return false;
         }
+        if (long long width = wide_parameter(*p); width != 0) { // no number, so only passed on
+            out.push_back({p->name, assigned_value(value, constant_amount(width))});
+            continue;
+        }
+        if (value.kind == expr_kind::CONCAT || value.kind == expr_kind::REPLICATE) {
+            expression_type type = self_type(value);
+            if (!type.width.is_constant() || type.width.value > 63) {
+                out.push_back({p->name, assigned_value(value, type.width)});
+                continue;
+            }
+        }
         values[p->name] = evaluate(value);
         hb::ir::expr *actual = nullptr;
         if (p->packed.msb && p->packed.msb->kind == expr_kind::NUMBER) {
             amount width = add(subtract(evaluate(*p->packed.msb), evaluate(*p->packed.lsb)),
                                constant_amount(1));
             actual = assigned_value(value, width);
+        } else if (options_.to_verilog && p->packed.msb && value.kind == expr_kind::NUMBER) {
+            // Its own size says it all: a decimal integer would be cut at 32 bits.
+            actual = assigned_value(value, self_type(value).width);
         } else {
             actual = values[p->name].is_constant() ? integer_constant(values[p->name].value)
                                                    : integer_tree(value);

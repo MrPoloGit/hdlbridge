@@ -1,0 +1,2 @@
+drive & (~ack_n)
+drive & ack_n

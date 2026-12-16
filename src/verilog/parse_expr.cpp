@@ -150,7 +150,15 @@ expr *parser::parse_expression()
 expr *parser::parse_binary(int min_precedence)
 {
     expr *left = parse_unary();
-    while (peek().kind == token_kind::PUNCT) {
+    constexpr int relational = 7;
+    while (peek().kind == token_kind::PUNCT || (is_sv() && at("inside"))) {
+        if (at("inside")) {
+            if (min_precedence > relational) {
+                break;
+            }
+            left = parse_inside(left);
+            continue;
+        }
         const auto *found =
             std::find_if(binary_operators.begin(), binary_operators.end(),
                          [&](const operator_level &o) { return o.text == peek().text; });
@@ -171,7 +179,7 @@ expr *parser::parse_unary()
                     std::find(unary_operators.begin(), unary_operators.end(), peek().text) !=
                         unary_operators.end();
     if (!is_unary) {
-        return parse_primary();
+        return parse_operand();
     }
     std::string_view op = next().text;
     if (++depth_ > max_nesting) {
@@ -182,6 +190,21 @@ expr *parser::parse_unary()
     }
     expr *e = make(expr_kind::UNARY, loc, op, parse_unary());
     --depth_;
+    return e;
+}
+
+// A primary, and any SystemVerilog casts of it: 'int'(x)', '8'(x)', '(W+1)'(x)'.
+expr *parser::parse_operand()
+{
+    expr *e = parse_primary();
+    while (is_sv() && at("'") && at("(", 1)) {
+        location loc = here();
+        next();
+        next();
+        expr *value = parse_expression();
+        expect(")");
+        e = make(expr_kind::CAST, loc, {}, e, value);
+    }
     return e;
 }
 
@@ -235,6 +258,9 @@ expr *parser::parse_primary()
         expect(")");
         return inner;
     }
+    if (is_sv() && at("'") && at("{", 1)) {
+        return parse_pattern();
+    }
     if (at("{")) {
         return parse_concatenation();
     }
@@ -250,7 +276,12 @@ expr *parser::parse_name()
 {
     location loc = here();
     std::string_view name = next().text;
-    if (at(".")) {
+    std::string_view package;
+    if (is_sv() && accept("::")) {
+        package = name;
+        name = expect_name();
+    }
+    if (!is_sv() && at(".")) {
         error("hierarchical names aren't supported");
         while (accept(".")) {
             expect_name();
@@ -258,20 +289,39 @@ expr *parser::parse_name()
     }
     if (accept("(")) {
         expr *call = make(expr_kind::CALL, loc, name);
+        call->package = package;
         std::vector<expr *> args;
+        std::vector<expr *> keys; // SV's '.name(value)' arguments
         while (!at(")") && peek().kind != token_kind::END) {
-            args.push_back(parse_expression());
+            if (is_sv() && accept(".")) {
+                keys.push_back(make(expr_kind::NAME, here(), expect_name()));
+                expect("(");
+                args.push_back(parse_expression());
+                expect(")");
+            } else {
+                args.push_back(parse_expression());
+            }
             if (!accept(",")) {
                 break;
             }
         }
         expect(")");
+        if (!keys.empty() && keys.size() != args.size()) {
+            error("arguments by name and by position can't be mixed");
+            keys.clear();
+        }
         call->args = hb::common::make_array<expr *>(arena_, args);
+        call->keys = hb::common::make_array<expr *>(arena_, keys);
         return call;
     }
     expr *e = make(expr_kind::NAME, loc, name);
-    while (at("[")) {
+    e->package = package;
+    while (at("[") || (is_sv() && at("."))) {
         location select = here();
+        if (accept(".")) {
+            e = make(expr_kind::MEMBER, select, expect_name(), e);
+            continue;
+        }
         next();
         expr *first = parse_expression();
         if (accept(":")) {
@@ -292,6 +342,21 @@ expr *parser::parse_concatenation()
 {
     location loc = here();
     next();
+    if (is_sv() && (at("<<") || at(">>"))) { // streaming: '{<<8{x}}'
+        std::string_view direction = next().text;
+        expr *size = at("{") ? nullptr : parse_expression();
+        std::vector<expr *> parts;
+        if (expect("{")) {
+            for (bool again = true; again; again = accept(",")) {
+                parts.push_back(parse_expression());
+            }
+            expect("}");
+        }
+        expect("}");
+        expr *stream = make(expr_kind::STREAM, loc, direction, size);
+        stream->args = hb::common::make_array<expr *>(arena_, parts);
+        return stream;
+    }
     std::vector<expr *> parts = {parse_expression()};
     expr *result = nullptr;
     if (at("{")) { // {count{a, b}}
@@ -318,6 +383,18 @@ expr *parser::parse_concatenation()
 expr *parser::parse_number()
 {
     expr *e = make(expr_kind::NUMBER, here());
+    if (peek().kind == token_kind::BASED_NUMBER && peek().is_sv && peek().text.size() == 2 &&
+        std::string_view("01xXzZ").find(peek().text[1]) != std::string_view::npos) {
+        std::string_view text = next().text;
+        e->kind = expr_kind::FILL;
+        e->text = text;
+        char bit = static_cast<char>(text[1] | 0x20);
+        e->bits = text.substr(1);
+        if (bit == 'x' || bit == 'z') {
+            e->bits = bit == 'x' ? "x" : "z";
+        }
+        return e;
+    }
     std::string size;
     if (peek().kind == token_kind::NUMBER) {
         size = next().text;

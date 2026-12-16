@@ -1,0 +1,1 @@
+design.sv:3:24: error: port 'words_i' is an unpacked array, which Verilog can't have; '--opt array-port=flatten' makes it one vector

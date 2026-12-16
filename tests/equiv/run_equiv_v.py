@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# run_equiv_v.py - formal equivalence check for Verilog to VHDL output.
+# run_equiv_v.py - formal equivalence check for Verilog input: VHDL or Verilog output.
 # SPDX-License-Identifier: Apache-2.0
-"""Proves each tests/equiv/cases_v design equivalent to hdlbridge's VHDL, neither side read by our
-parser, and requires bug.txt's planted bug to fail. Case files: `options`, `tristate`, `latches`,
-`ports_only`, `from_start`, `bug93.txt`. Needs `ghdl`, `yosys` and `eqy` on PATH."""
+"""Proves tests/equiv/cases_v or cases_sv equivalent to hdlbridge's output without our parser
+(yosys-slang reads SystemVerilog), and that a planted bug fails: bug.txt, or bug_v.txt for Verilog.
+Case files: options, tristate, latches, ports_only, from_start, bug93.txt. Needs ghdl, yosys, eqy."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ EQY_TEMPLATE = """\
 prep -top {top}
 flatten
 prep -top {top}
-memory_collect
+{dealias}memory_collect
 memory_map
 {hide}
 [gate]
@@ -60,8 +60,7 @@ prep -top {top}
 flatten
 rename {top} gold
 design -stash gold
-plugin -i ghdl
-ghdl --std={std} {latches}{gate_files} -e {top}
+{gate_read}
 prep -top {top}
 flatten
 rename {top} gate
@@ -76,10 +75,17 @@ sat -seq {cycles} -set-init-zero -prove-asserts -verify miter
 """
 
 
+def read_gate(top: str, gate: str, std: str, latches: str) -> str:
+    """The commands that read the output: Verilog, or VHDL through GHDL."""
+    if std == "verilog":
+        return f"read_verilog {gate}"
+    return f"plugin -i ghdl\nghdl --std={std} {latches}{gate} -e {top}"
+
+
 def run_from_start(workdir: Path, top: str, gold: str, gate: str, cycles: int, std: str,
                    latches: str = "") -> tuple[bool, str]:
     (workdir / "start.ys").write_text(MITER_SCRIPT.format(
-        top=top, gold_files=gold, gate_files=gate, cycles=cycles, std=std, latches=latches))
+        top=top, gold_files=gold, gate_read=read_gate(top, gate, std, latches), cycles=cycles))
     result = run_equiv.subprocess.run(
         ["yosys", "-q", "-l", "start.log", "start.ys"],
         cwd=workdir, capture_output=True, text=True, check=False,
@@ -87,14 +93,15 @@ def run_from_start(workdir: Path, top: str, gold: str, gate: str, cycles: int, s
     return result.returncode == 0, result.stdout + result.stderr
 
 
-def convert(binary: Path, sources: list[Path], outdir: Path, options: list[str]) -> list[Path]:
+def convert(binary: Path, sources: list[Path], outdir: Path, options: list[str],
+            to: str = "vhdl") -> list[Path]:
     result = run_equiv.subprocess.run(
-        [str(binary), "--to", "vhdl", *options, *(str(s) for s in sources), "-o", str(outdir)],
+        [str(binary), "--to", to, *options, *(str(s) for s in sources), "-o", str(outdir)],
         capture_output=True, text=True, check=False,
     )
     if result.returncode != 0:
         raise RuntimeError(f"hdlbridge failed on {sources}:\n{result.stdout}{result.stderr}")
-    return sorted(outdir.glob("*.vhd"))
+    return sorted(outdir.glob("*.v" if to == "verilog" else "*.vhd"))
 
 
 def analysis_order(files: list[Path]) -> list[Path]:
@@ -136,12 +143,18 @@ def run_eqy(workdir: Path, name: str, top: str, gold: str, gate: str, std: str,
             tristate: bool = False) -> tuple[bool, str]:
     """`unmatched` names signals EQY must not cut the circuit at: they stay logic."""
     gold_read = f"read_verilog {gold}"
-    gate_read = f"plugin -i ghdl\nghdl --std={std} {latches}{gate} -e {top}"
+    dealias = ""
+    if gold.endswith(".sv"):
+        # slang buffers an instance's port alias the other way round, and EQY would cut both
+        # names apart; purging the unused one leaves the outputs to be compared.
+        dealias = "opt_clean -purge\n"
+        gold_read = f"plugin -i slang\nread_slang {gold} --top {top}"
+    gate_read = read_gate(top, gate, std, latches)
     if tristate:
         gold_read = without_inouts(workdir, "gold", top, gold_read)
         gate_read = without_inouts(workdir, "gate", top, gate_read)
     (workdir / "equiv.eqy").write_text(EQY_TEMPLATE.format(
-        top=top, depth=5, gold_read=gold_read, gate_read=gate_read, hide=hide,
+        top=top, depth=5, gold_read=gold_read, dealias=dealias, gate_read=gate_read, hide=hide,
         purge=PURGE_ALIASES if std == "93c" else "",
         unmatched="".join(f"gold-nomatch {pattern}\n" for pattern in unmatched)))
     result = run_equiv.subprocess.run(
@@ -151,21 +164,27 @@ def run_eqy(workdir: Path, name: str, top: str, gold: str, gate: str, std: str,
     return result.returncode == 0, result.stdout + result.stderr
 
 
-def run_case(binary: Path, case_dir: Path, is_93: bool) -> list[str]:
+def run_case(binary: Path, case_dir: Path, is_93: bool, to_verilog: bool = False) -> list[str]:
     top = case_dir.name
-    sources = sorted(case_dir.glob("design*.v"))
+    sources = sorted(case_dir.glob("design*.v")) or sorted(case_dir.glob("design*.sv"))
     with tempfile.TemporaryDirectory(prefix=f"hb_equiv_v_{top}_") as tmp_str:
         tmp = Path(tmp_str)
         extra = case_dir / "options"
         options = extra.read_text().split() if extra.exists() else []
         options += ["--std", "93"] if is_93 else []
         std = "93c" if is_93 else "08"
-        vhdls = analysis_order(convert(binary, sources, tmp, options))
+        std = "verilog" if to_verilog else std
+        if to_verilog:  # a directory of its own: the outputs are .v files, like the sources
+            written = convert(binary, sources, tmp / "out", options, "verilog")
+            outputs = [f"out/{v.name}" for v in written]
+        else:
+            written = analysis_order(convert(binary, sources, tmp, options))
+            outputs = [v.name for v in written]
         for source in case_dir.iterdir():  # sources, and any file they read
             if source.suffix not in (".txt", "") and source.is_file():  # not the markers
                 shutil.copy(source, tmp / source.name)
         gold = " ".join(s.name for s in sources)
-        gate = " ".join(v.name for v in vhdls)
+        gate = " ".join(outputs)
         # As in run_equiv.py: a `ports_only` file hides internal names, so EQY matches ports alone.
         # `ports_only93`: the same for VHDL-93 alone, where stand-in signals hide a register.
         is_ports_only = (case_dir / "ports_only").exists() or (
@@ -184,8 +203,10 @@ def run_case(binary: Path, case_dir: Path, is_93: bool) -> list[str]:
             if not ok:
                 return [f"{top}: differs within {cycles} cycles of the start:\n{log[-6000:]}"]
         own = case_dir / "bug93.txt"  # where VHDL-93 spells the planted place differently
-        lines = (own if is_93 and own.exists() else case_dir / "bug.txt").read_text().splitlines()
-        target = tmp / f"{top}.vhd"
+        planted = own if is_93 and own.exists() else case_dir / "bug.txt"
+        planted = case_dir / "bug_v.txt" if to_verilog else planted
+        lines = planted.read_text().splitlines()
+        target = tmp / "out" / f"{top}.v" if to_verilog else tmp / f"{top}.vhd"
         good = target.read_text()
         mutated = good.replace(lines[0], lines[1], 1)
         if mutated == good:
@@ -212,7 +233,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="path to the hdlbridge binary")
     parser.add_argument("--cases-dir", type=Path, default=Path(__file__).parent / "cases_v")
-    parser.add_argument("--std93", action="store_true", help="convert to VHDL-93")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--std93", action="store_true", help="convert to VHDL-93")
+    output.add_argument("--to", choices=["vhdl", "verilog"], default="vhdl")
     parser.add_argument("cases", nargs="*", help="only these cases")
     args = parser.parse_args()
     run_equiv.require_tools()
@@ -223,7 +246,7 @@ def main() -> int:
     for case_dir in case_dirs:
         print(f"-- {case_dir.name} --", flush=True)
         try:
-            errors.extend(run_case(binary, case_dir, args.std93))
+            errors.extend(run_case(binary, case_dir, args.std93, args.to == "verilog"))
         except RuntimeError as problem:
             errors.append(f"{case_dir.name}: {problem}")
     if errors:

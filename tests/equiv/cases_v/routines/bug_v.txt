@@ -1,0 +1,2 @@
+maximum(b, mask)
+maximum(b, a)

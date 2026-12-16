@@ -139,6 +139,8 @@ class lowerer
     hb::ir::type ir_type(const symbol &s);
     void declare_implicit(const expr &e);
     void build_interface(hb::ir::module &m);
+    void write_out_header(hb::ir::module &m);
+    const hb::ir::expr *without_locals(const hb::ir::expr *e);
     void lower_items(std::span<const item> items);
     void lower_item(const item &it);
     hb::ir::signal signal_of(const symbol &s);
@@ -190,7 +192,7 @@ class lowerer
     void lower_generate_if(const item &it);
     void lower_generate_arms(const item &first);
     void lower_generate_for(const item &it);
-    region_parts lower_block(const generate_block &block);
+    region_parts lower_block(const generate_block &block, bool stays_a_block = false);
     std::string_view block_label(const generate_block &block);
     hb::ir::region finish_region(const region_parts &parts);
     void append_region(const region_parts &made);
@@ -207,6 +209,7 @@ class lowerer
     bool is_constant_expression(const expr &e);
     amount evaluate(const expr &e);
     amount evaluate_operator(const expr &e);
+    amount evaluate_cast(const expr &e);
     amount evaluate_concat(const expr &e);
     amount opaque(const expr &e, long long value);
     std::string expression_key(const expr &e) const;
@@ -237,6 +240,15 @@ class lowerer
     hb::ir::expr *lower_condition(const expr &e);
     hb::ir::expr *assigned_value(const expr &e, const amount &width);
     hb::ir::expr *lower_number(const expr &e, const amount &width, bool is_signed);
+    hb::ir::expr *lower_cast(const expr &e);
+    hb::ir::expr *lower_fill(const expr &e, const amount &width);
+    hb::ir::expr *lower_stream(const expr &e);
+    // The value 'return' gives, of a function that does nothing else; else null.
+    const expr *constant_body(const expr &call) const;
+    void bind_arguments(const expr &call, binding &names);
+    amount evaluate_select(const expr &e);
+    hb::ir::expr *select_tree(const expr &e);
+    void lower_return(const stmt &s, std::vector<hb::ir::stmt *> &out);
     std::string_view complemented(std::string_view bits, bool is_negation);
     std::string_view number_bits(long long value, long long width);
     hb::ir::expr *folded(hb::ir::binary_op op, const hb::ir::expr *a, const hb::ir::expr *b,
@@ -293,6 +305,9 @@ class lowerer
                         std::map<std::string_view, amount> &values);
     bool child_ports(const module_decl &child, const std::map<std::string_view, amount> &values,
                      std::map<std::string_view, port_shape> &out);
+    bool fixed_child_ports(const module_decl &child,
+                           const std::map<std::string_view, amount> &values,
+                           std::map<std::string_view, port_shape> &out);
     bool is_whole_net(const expr &value, const port_shape &port);
     hb::ir::expr *connect_input(const expr &value, const port_shape &port,
                                 std::string_view signal_name, location loc);
@@ -309,6 +324,7 @@ class lowerer
     std::map<std::string_view, symbol> symbols_;
     std::vector<std::string_view> declared_; // in declaration order
     std::set<std::string> taken_;            // lower-case names, for generated ones
+    std::map<std::string, int> suffixes_;    // by base name: the next number to try
     std::map<std::string, atom> atoms_;
     std::set<std::string> required_;                          // elaboration checks already recorded
     std::unordered_map<const hb::ir::expr *, amount> widths_; // the symbolic ones
@@ -324,6 +340,7 @@ class lowerer
     std::map<std::string_view, hb::ir::procedure *> procedures_; // of the process being lowered
     std::vector<hb::ir::procedure *> process_procedures_;        // each after those it calls
 
+    const expression_type *result_ = nullptr; // of the function being lowered, for 'return'
     std::vector<hb::ir::generic> generics_;
     region_parts body_; // of the module
     region_parts *region_ = &body_;

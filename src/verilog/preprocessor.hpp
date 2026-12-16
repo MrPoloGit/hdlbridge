@@ -35,6 +35,8 @@ class preprocessor
   private:
     struct macro {
         std::vector<std::string_view> parameters;
+        std::vector<std::vector<token>> defaults; // SV: by parameter; empty where there is none
+        std::vector<bool> has_default;
         std::vector<token> body;
         bool has_parameters = false;
     };
@@ -51,8 +53,11 @@ class preprocessor
     void directive(const std::vector<token> &in, std::size_t &i, std::vector<token> &out);
     bool conditional(const std::vector<token> &in, std::size_t &i);
     void define_macro(const std::vector<token> &in, std::size_t &i);
+    static void define_parameters(const std::vector<token> &in, std::size_t &i, macro &m);
+    static bool bind_arguments(const macro &m, std::vector<std::vector<token>> &arguments);
     void include(const std::vector<token> &in, std::size_t &i, std::vector<token> &out);
     void expand(const std::vector<token> &in, std::size_t &i, std::vector<token> &out);
+    void join(std::vector<token> &body);
     static bool read_arguments(const std::vector<token> &in, std::size_t &i,
                                std::vector<std::vector<token>> &arguments);
 

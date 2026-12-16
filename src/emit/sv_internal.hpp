@@ -22,7 +22,8 @@ namespace hb::emit
 {
 
 bool is_reserved_word(std::string_view name);
-std::string comment_text(std::string_view text);
+// `mark` says which language a neutralised tool comment came from.
+std::string comment_text(std::string_view text, std::string_view mark);
 
 // What a declaration is for: it decides between 'logic', 'reg' and 'wire', or no word at all.
 enum class net_role : std::uint8_t {
@@ -52,6 +53,16 @@ struct emitter {
     std::deque<std::string> kept;              // spellings given to loop variables
     std::unordered_set<std::string> constants; // lowercase generics and localparams
 
+    bool is_case_sensitive = false; // the source's names differ by case alone
+
+    // What a name is looked up by.
+    std::string key(std::string_view name) const
+    {
+        return is_case_sensitive ? std::string(name) : hb::common::to_lower(name);
+    }
+
+    std::string_view source_mark() const { return is_case_sensitive ? "source" : "vhdl"; }
+
     void fail(const std::string &why)
     {
         if (std::find(errors.begin(), errors.end(), why) == errors.end()) {
@@ -69,7 +80,7 @@ struct emitter {
         if (role != net_role::SIGNAL) {
             return role == net_role::LOCAL ? "reg" : "";
         }
-        return regs.contains(hb::common::to_lower(name)) ? "reg" : "wire";
+        return regs.contains(key(name)) ? "reg" : "wire";
     }
 
     // Returns `name`, escaped (IEEE 1800 escaped identifier syntax,
@@ -92,13 +103,13 @@ struct emitter {
         return escaped;
     }
 
-    void declare(std::string_view name) { declared[hb::common::to_lower(name)] = name; }
+    void declare(std::string_view name) { declared[key(name)] = name; }
 
     // A loop variable's spelling: a Verilog genvar owns its name inside its generate block, so a
     // 'for' variable of the same name there is renamed.
     std::string loop_name(std::string_view name)
     {
-        std::string key = hb::common::to_lower(name);
+        std::string key = this->key(name);
         if (!verilog ||
             std::find(active_genvars.begin(), active_genvars.end(), key) == active_genvars.end()) {
             return std::string(name);
@@ -113,14 +124,13 @@ struct emitter {
     void declare_loop(std::string_view name)
     {
         std::string spelled = loop_name(name);
-        declared[hb::common::to_lower(name)] =
-            spelled == name ? name : std::string_view(kept.emplace_back(spelled));
+        declared[key(name)] = spelled == name ? name : std::string_view(kept.emplace_back(spelled));
     }
 
     // A reference to a signal-like object, spelled as declared: SV is case-sensitive, VHDL isn't.
     std::string ref(std::string_view name)
     {
-        auto it = declared.find(hb::common::to_lower(name));
+        auto it = declared.find(key(name));
         return resolve(it != declared.end() ? it->second : name);
     }
 
@@ -149,7 +159,7 @@ struct emitter {
         for (auto it = comments->own.upper_bound(after);
              it != comments->own.end() && it->first < line; ++it) {
             if (led.insert(it->first).second) {
-                out += indent(level) + comment_text(it->second) + "\n";
+                out += indent(level) + comment_text(it->second, source_mark()) + "\n";
             }
         }
         return out;
@@ -161,7 +171,7 @@ struct emitter {
         if (!comments || !comments->trailing.contains(line) || !trailed.insert(line).second) {
             return "";
         }
-        return "  " + comment_text(comments->trailing.at(line));
+        return "  " + comment_text(comments->trailing.at(line), source_mark());
     }
 };
 

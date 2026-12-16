@@ -12,8 +12,6 @@
 namespace hb::ir
 {
 
-using hb::common::to_lower;
-
 void verilog_lowerer::fail(const std::string &why)
 {
     if (std::find(errors_.begin(), errors_.end(), why) == errors_.end()) {
@@ -81,12 +79,12 @@ stmt *verilog_lowerer::assign_stmt(std::string_view target, expr *value)
 
 void verilog_lowerer::declare(std::string_view name, const type &kind, bool packed)
 {
-    scopes_.back()[to_lower(name)] = bound_name{kind, packed};
+    scopes_.back()[key(name)] = bound_name{kind, packed};
 }
 
 const bound_name *verilog_lowerer::lookup(std::string_view name) const
 {
-    std::string key = to_lower(name);
+    std::string key = this->key(name);
     for (const auto &scope : std::views::reverse(scopes_)) {
         if (auto found = scope.find(key); found != scope.end()) {
             return &found->second;
@@ -97,7 +95,7 @@ const bound_name *verilog_lowerer::lookup(std::string_view name) const
 
 const record_type *verilog_lowerer::find_record(std::string_view name) const
 {
-    auto it = records_.find(to_lower(name));
+    auto it = records_.find(key(name));
     return it == records_.end() ? nullptr : it->second;
 }
 
@@ -209,7 +207,7 @@ bool verilog_lowerer::field_layout(const record_type &r, std::string_view field,
 expr *verilog_lowerer::make_window(expr *inner, position low, position width)
 {
     if (!split_inout_.empty() && inner->kind == expr_kind::NAME) {
-        if (auto split = split_inout_.find(to_lower(inner->text)); split != split_inout_.end()) {
+        if (auto split = split_inout_.find(key(inner->text)); split != split_inout_.end()) {
             return window_of_leaf(split->second, inner, low, width);
         }
     }

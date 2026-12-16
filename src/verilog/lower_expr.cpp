@@ -277,6 +277,19 @@ expression_type lowerer::self_type(const expr &e)
     if (e.kind == kind::NUMBER || e.kind == kind::STRING) {
         return {constant_amount(static_cast<long long>(e.bits.size())), e.is_signed};
     }
+    if (e.kind == kind::FILL) {
+        return {constant_amount(1), false};
+    }
+    if (e.kind == kind::STREAM) {
+        amount total = constant_amount(0);
+        for (const expr *part : e.args) {
+            total = add(total, self_type(*part).width);
+        }
+        return {total, false};
+    }
+    if (e.kind == kind::CAST) { // 'is_sized': a type, which also says whether it is signed
+        return {evaluate(*e.a), e.is_sized ? e.is_signed : self_type(*e.b).is_signed};
+    }
     if (e.kind == kind::NAME) {
         const symbol *s = find(e.text);
         if (s && !s->is_memory) {
@@ -384,9 +397,32 @@ hb::ir::expr *lowerer::lower_expr(const expr &e, const amount &width, bool is_si
             }
             return coerce(integer_tree(e), width, false);
         }
+        if (e.text == "clog2") {
+            // In a constant function its argument is only known when elaboration calls it.
+            if (!options_.to_verilog) {
+                error(e.loc, "'$clog2' needs a constant here");
+                return literal("0", constant_amount(1));
+            }
+            auto *call = node(ir_kind::CALL, constant_amount(32), true);
+            call->text = "$clog2";
+            std::vector<hb::ir::expr *> args = {lower_own(*e.args[0])};
+            call->args = hb::common::make_array<hb::ir::expr *>(arena_, args);
+            return coerce(call, width, false);
+        }
         break;
     case kind::CALL:
         return coerce(lower_call(e), width, is_signed);
+    case kind::FILL:
+        return lower_fill(e, width);
+    case kind::STREAM:
+        return coerce(lower_stream(e), width, is_signed);
+    case kind::CAST:
+        return coerce(lower_cast(e), width, is_signed);
+    case kind::PATTERN: // the desugaring leaves none of these
+    case kind::INSIDE:
+    case kind::RANGE:
+    case kind::MEMBER:
+        break;
     }
     self_type(e); // reports why
     return literal("0", constant_amount(1));
@@ -433,6 +469,10 @@ hb::ir::expr *lowerer::lower_condition(const expr &e)
 // The right side of an assignment to something `width` wide.
 hb::ir::expr *lowerer::assigned_value(const expr &e, const amount &width)
 {
+    // Casting to the width it is assigned at anyway changes nothing.
+    if (e.kind == expr_kind::CAST && self_type(e).width.is_same(width)) {
+        return assigned_value(*e.b, width);
+    }
     expression_type type = self_type(e);
     // Worked out at the target's width, so no width has to be compared with the others.
     if (is_low_closed(e)) {
@@ -496,6 +536,78 @@ hb::ir::expr *lowerer::lower_number(const expr &e, const amount &width, bool is_
         bits.erase(0, bits.size() - size);
     }
     return literal(keep(bits), width);
+}
+
+// '{<<n{x}}' is x's n-bit slices in reverse order; what is left over ends up last. The slices
+// are written out, so the widths must be those of the default parameters.
+hb::ir::expr *lowerer::lower_stream(const expr &e)
+{
+    if (e.text == ">>") { // left to right: a concatenation
+        return lower_concat(e);
+    }
+    const symbol *s =
+        e.args.size() == 1 && e.args[0]->kind == expr_kind::NAME ? find(e.args[0]->text) : nullptr;
+    if (!s || s->is_memory) {
+        error(e.loc, "only one whole signal can be streamed for now");
+        return literal("0", constant_amount(1));
+    }
+    hb::ir::expr *whole = lower_name(*e.args[0]);
+    amount total = self_type(*e.args[0]).width;
+    amount size = e.a ? evaluate(*e.a) : constant_amount(1);
+    for (const amount *fixed : {&total, &size}) {
+        if (!fixed->is_constant()) {
+            require(hb::ir::binary_op::EQ, *fixed, constant_amount(fixed->value));
+        }
+    }
+    if (size.value <= 0 || total.value <= 0 || total.value > 65536) {
+        error(e.loc, "this stream's sizes can't be written out");
+        return literal("0", constant_amount(1));
+    }
+    hb::ir::expr *result = nullptr;
+    long long made = 0;
+    for (long long low = 0; low < total.value; low += size.value) {
+        long long width = std::min(size.value, total.value - low);
+        hb::ir::expr *slice = node(ir_kind::SLICE, constant_amount(width), false);
+        slice->a = whole;
+        slice->slice_lo = static_cast<int>(low);
+        slice->slice_hi = static_cast<int>(low + width - 1);
+        made += width;
+        result =
+            result ? binary(binary_op::CONCAT, result, slice, constant_amount(made), false) : slice;
+    }
+    return result;
+}
+
+// As if assigned to something of the cast's width, to be read in the context around it.
+hb::ir::expr *lowerer::lower_cast(const expr &e)
+{
+    expression_type type = self_type(e);
+    hb::ir::expr *value = assigned_value(*e.b, type.width);
+    // A literal is written with its own digits: at a width a parameter gives, say so.
+    if (type.width.is_constant() || value->kind != ir_kind::BIT_VECTOR_CONST) {
+        return value;
+    }
+    hb::ir::expr *resized = node(ir_kind::RESIZE, type.width, type.is_signed);
+    resized->a = literal(value->text, constant_amount(static_cast<long long>(value->text.size())));
+    return resized;
+}
+
+// ''0' or ''1' at whatever width the context has.
+hb::ir::expr *lowerer::lower_fill(const expr &e, const amount &width)
+{
+    std::string_view bit = e.bits.substr(0, 1);
+    if (width.is_constant()) {
+        std::string bits(static_cast<std::size_t>(width.value), bit.front());
+        return literal(keep(bits), width);
+    }
+    hb::ir::expr *value = literal(bit, constant_amount(1));
+    value->kind = ir_kind::BIT_CONST;
+    hb::ir::expr *fill = node(ir_kind::FILL, width, false);
+    fill->a = value;
+    fill->b = amount_tree(width);
+    fill->width = 0; // the count above says it
+    fill->width_expr = nullptr;
+    return fill;
 }
 
 hb::ir::expr *lowerer::lower_name(const expr &e)
@@ -647,6 +759,12 @@ hb::ir::expr *lowerer::lower_concat(const expr &e)
         if (part->kind == expr_kind::NUMBER && !part->is_sized) {
             error(part->loc, "a number in a concatenation needs a size");
         }
+        if (part->kind == expr_kind::REPLICATE && e.args.size() > 1) {
+            amount count = evaluate(*part->a);
+            if (count.is_constant() && count.value == 0) {
+                continue; // '{0{x}}' adds nothing
+            }
+        }
         hb::ir::expr *value = lower_own(*part);
         total = add(total, width_of(value));
         result = result ? binary(binary_op::CONCAT, result, value, total, false) : value;
@@ -658,7 +776,9 @@ hb::ir::expr *lowerer::lower_replicate(const expr &e)
 {
     amount count = evaluate(*e.a);
     hb::ir::expr *part = lower_concat(e);
-    if (count.value <= 0 || count.value > 65536) {
+    // One that uses a parameter may be empty for the default values alone.
+    bool is_placeholder = options_.to_verilog && !count.is_constant();
+    if ((count.value <= 0 && !is_placeholder) || count.value > 65536) {
         error(e.loc, std::format("a repeat count of {} isn't supported", count.value));
         return part;
     }

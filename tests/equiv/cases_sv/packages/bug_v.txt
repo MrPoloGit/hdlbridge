@@ -1,0 +1,2 @@
+request[15:8] - request[7:0]
+request[15:8] + request[7:0]

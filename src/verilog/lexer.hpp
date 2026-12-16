@@ -1,4 +1,4 @@
-// lexer.hpp - Verilog-2005 tokens, one file at a time.
+// lexer.hpp - Verilog-2005 and SystemVerilog tokens, one file at a time.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
@@ -16,7 +16,7 @@ enum class token_kind {
     IDENTIFIER,
     SYSTEM_NAME,  // $signed, $display
     NUMBER,       // decimal digits
-    BASED_NUMBER, // 'h1F, 'sd3: the size before it is a separate NUMBER
+    BASED_NUMBER, // 'h1F, 'sd3: the size before it is a separate NUMBER; SV's '0, '1, 'x, 'z too
     STRING,
     PUNCT,
     DIRECTIVE, // `define, or a macro use
@@ -32,6 +32,7 @@ struct token {
     bool is_escaped = false;
     bool has_space_before = false;
     bool is_full_case = false; // an attribute "(* full_case *)" comes just before
+    bool is_sv = false;        // from a .sv or .svh file, where SystemVerilog words are reserved
 };
 
 // Splits `text` into tokens, ending with an END token. Comments go to `comments` when given;

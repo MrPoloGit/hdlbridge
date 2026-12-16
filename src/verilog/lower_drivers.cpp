@@ -99,6 +99,12 @@ std::set<std::string_view> lowerer::check_drivers(const region_parts &parts, boo
                   std::format("'{}' is driven from more than one place", name));
         }
     }
+    // A generate block's own signals are no business of the one around it.
+    if (is_generated) {
+        for (const hb::ir::signal &local : parts.signals) {
+            driven.erase(local.name);
+        }
+    }
     return driven;
 }
 

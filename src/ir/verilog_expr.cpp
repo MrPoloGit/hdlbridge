@@ -13,7 +13,6 @@ namespace hb::ir
 
 using hb::common::case_insensitive_equal;
 using hb::common::make_array;
-using hb::common::to_lower;
 
 namespace
 {
@@ -54,7 +53,7 @@ std::optional<type> verilog_lowerer::type_of(const expr *e)
         if (const bound_name *bound = lookup(e->text)) {
             return bound->kind;
         }
-        auto literal = literal_index_.find(to_lower(e->text));
+        auto literal = literal_index_.find(key(e->text));
         return literal == literal_index_.end()
                    ? std::nullopt
                    : std::optional<type>(literals_[literal->second].kind);
@@ -85,7 +84,7 @@ std::optional<type> verilog_lowerer::type_of(const expr *e)
         }
         return std::nullopt;
     case expr_kind::CALL: {
-        auto it = functions_.find(to_lower(e->text));
+        auto it = functions_.find(key(e->text));
         return it == functions_.end() ? std::nullopt : std::optional<type>(it->second->return_type);
     }
     case expr_kind::COND:
@@ -215,7 +214,7 @@ std::optional<long long> verilog_lowerer::index_width(const expr *e)
 
 std::optional<long long> verilog_lowerer::call_width(const expr *e)
 {
-    auto user = functions_.find(to_lower(e->text));
+    auto user = functions_.find(key(e->text));
     const type *result = user != functions_.end() ? &user->second->return_type : nullptr;
     const function *helper = find_helper(e->text);
     result = helper ? &helper->return_type : result;
@@ -309,7 +308,7 @@ bool verilog_lowerer::is_signed_value(const expr *e)
         return bound && bound->kind.array_depth > 0 && bound->kind.is_signed;
     }
     case expr_kind::CALL: {
-        auto it = functions_.find(to_lower(e->text));
+        auto it = functions_.find(key(e->text));
         return it != functions_.end() ? it->second->return_type.is_signed
                                       : signed_helpers_.contains(e->text);
     }
@@ -467,6 +466,9 @@ expr *verilog_lowerer::lower_slice(expr &e)
     node->a = base;
     node->slice_hi_expr = hi_expr;
     node->slice_lo_expr = lo_expr;
+    if (e.indexed_width_expr) {
+        node->indexed_width_expr = rewrite(e.indexed_width_expr, nullptr);
+    }
     return node;
 }
 
@@ -645,13 +647,17 @@ expr *verilog_lowerer::rewrite_call(expr &e)
         return &e;
     }
     expr *node = copy_with_children(e);
-    auto it = functions_.find(to_lower(e.text));
+    auto it = functions_.find(key(e.text));
     std::vector<expr *> args;
     for (std::size_t i = 0; i < e.args.size(); ++i) {
         const type *param = it != functions_.end() && i < it->second->params.size()
                                 ? &it->second->params[i].kind
                                 : nullptr;
         args.push_back(rewrite(e.args[i], param));
+    }
+    if (args.empty() && padded_.contains(key(e.text))) {
+        args.push_back(make(expr_kind::BIT_CONST));
+        args.back()->text = "0";
     }
     node->args = make_array<expr *>(arena_, args);
     return node;
@@ -664,14 +670,13 @@ expr *verilog_lowerer::rewrite(expr *e, const type *expected)
     }
     switch (e->kind) {
     case expr_kind::NAME:
-        if (place_depth_ == 0 && !split_inout_.empty() &&
-            split_inout_.contains(to_lower(e->text))) {
+        if (place_depth_ == 0 && !split_inout_.empty() && split_inout_.contains(key(e->text))) {
             fail(std::format("the 'inout' port '{}' is used whole, which cannot be done once it is "
                              "split into ports: use its fields or elements",
                              e->text));
         }
-        if (!lookup(e->text) && literal_index_.contains(to_lower(e->text))) {
-            literals_used_.insert(to_lower(e->text));
+        if (!lookup(e->text) && literal_index_.contains(key(e->text))) {
+            literals_used_.insert(key(e->text));
         }
         return e;
     case expr_kind::FILL:
@@ -688,8 +693,7 @@ expr *verilog_lowerer::rewrite(expr *e, const type *expected)
     case expr_kind::RECORD_CONSTRUCT:
         return rewrite_aggregate(*e, expected);
     case expr_kind::RESIZE:
-        fail("a resize node reached the Verilog lowering");
-        return e;
+        return lower_resize(*e);
     case expr_kind::UNARY: {
         expr *node = copy_with_children(*e);
         bool keeps_type = e->uop == unary_op::LOGICAL_NOT || e->uop == unary_op::NEGATE;

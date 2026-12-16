@@ -1,4 +1,4 @@
-// lexer.cpp - Verilog-2005 tokens.
+// lexer.cpp - Verilog-2005 and SystemVerilog tokens.
 // SPDX-License-Identifier: Apache-2.0
 #include "verilog/lexer.hpp"
 
@@ -21,18 +21,21 @@ bool is_based_digit(char c)
            c == 'X' || c == 'z' || c == 'Z' || c == '?' || c == '_';
 }
 
+bool is_fill_digit(char c) { return std::string_view("01xXzZ").find(c) != std::string_view::npos; }
+
 // Longest first, so the first match wins.
-constexpr std::array<std::string_view, 29> long_punctuation = {
-    "<<<=", ">>>=", "<<<", ">>>", "===", "!==", "<<=", ">>=", "==", "!=",
-    "<=",   ">=",   "&&",  "||",  "<<",  ">>",  "**",  "~&",  "~|", "~^",
-    "^~",   "+:",   "-:",  "->",  "+=",  "-=",  "++",  "--",  "::"};
+constexpr std::array<std::string_view, 35> long_punctuation = {
+    "<<<=", ">>>=", "<<<", ">>>", "===", "!==", "<<=", ">>=", "==", "!=", "<=", ">=",
+    "&&",   "||",   "<<",  ">>",  "**",  "~&",  "~|",  "~^",  "^~", "+:", "-:", "->",
+    "+=",   "-=",   "*=",  "/=",  "%=",  "&=",  "|=",  "^=",  "++", "--", "::"};
 
 class scanner
 {
   public:
     scanner(std::string_view text, std::string_view file,
             hb::common::diagnostic_engine &diagnostics, hb::common::comment_table *comments)
-        : text_(text), file_(file), diagnostics_(diagnostics), comments_(comments)
+        : text_(text), file_(file), diagnostics_(diagnostics), comments_(comments),
+          is_sv_(file.ends_with(".sv") || file.ends_with(".svh"))
     {
     }
 
@@ -179,6 +182,7 @@ class scanner
         t.is_escaped = escaped;
         t.has_space_before = space_before_;
         t.is_full_case = is_full_case_;
+        t.is_sv = is_sv_;
         is_full_case_ = false;
         tokens_.push_back(t);
         if (comments_ && kind != token_kind::END) {
@@ -214,6 +218,15 @@ class scanner
         } else if (is_digit(c)) {
             take_while([](char d) { return is_digit(d) || d == '_'; });
             add(token_kind::NUMBER, start, pos_ - start);
+        } else if (is_sv_ && c == '\'' && (peek(1) == '{' || peek(1) == '(')) {
+            ++pos_; // the quote of a cast or an assignment pattern
+            add(token_kind::PUNCT, start, 1);
+        } else if (is_sv_ && c == '\'' && is_fill_digit(peek(1)) && !is_name_char(peek(2))) {
+            pos_ += 2;
+            add(token_kind::BASED_NUMBER, start, 2);
+        } else if (is_sv_ && c == '`' && (peek(1) == '"' || peek(1) == '`')) {
+            pos_ += 2; // macro quoting, meaningful only inside a `define
+            add(token_kind::DIRECTIVE, start + 1, 1);
         } else if (c == '\'') {
             based_number();
         } else if (c == '"') {
@@ -287,6 +300,7 @@ class scanner
     int logical_line_ = 1;
     bool space_before_ = false;
     bool is_full_case_ = false;
+    bool is_sv_ = false;
 };
 
 } // namespace

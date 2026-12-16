@@ -212,6 +212,8 @@ std::string emit_decl(emitter &ctx, const hb::ir::type &t, std::string_view name
         out = "string"; // SV's own dynamic string type; see ir::type::is_string
     } else if (t.is_char && !ctx.verilog) {
         out = "byte"; // SV's own 8-bit character type; see ir::type::is_char
+    } else if (t.width == 0 && !t.width_hi_expr && t.width_expr.empty()) {
+        out = ctx.verilog ? "integer" : "int"; // a Verilog constant with no range
     } else {
         out = std::string(ctx.net_word(name, role));
         if (t.is_signed) {
@@ -396,7 +398,9 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
     case hb::ir::expr_kind::INT_CONST:
         return std::string(e.text);
     case hb::ir::expr_kind::BIT_VECTOR_CONST:
-        return std::format("{}'b{}", e.text.size(), e.text);
+        // At a width only elaboration knows, a signed literal must say so to extend by sign.
+        return std::format("{}'{}b{}", e.text.size(), e.is_signed && e.width_expr ? "s" : "",
+                           e.text);
     case hb::ir::expr_kind::STRING_CONST:
         return std::format("\"{}\"", escape_string(e.text));
     case hb::ir::expr_kind::FILL:
@@ -438,9 +442,11 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
                            e.b ? emit_expr(ctx, *e.b) : std::to_string(e.replicate_count),
                            emit_expr(ctx, *e.a));
     case hb::ir::expr_kind::SLICE:
-        if (e.indexed_width > 0) {
+        if (e.indexed_width > 0 || e.indexed_width_expr) {
+            std::string width = e.indexed_width_expr ? emit_expr(ctx, *e.indexed_width_expr)
+                                                     : std::to_string(e.indexed_width);
             return std::format("{}[{} +: {}]", emit_expr(ctx, *e.a),
-                               emit_expr(ctx, *e.slice_lo_expr), e.indexed_width);
+                               emit_expr(ctx, *e.slice_lo_expr), width);
         }
         if (e.slice_hi_expr) {
             return std::format("{}[{}:{}]", emit_expr(ctx, *e.a), emit_expr(ctx, *e.slice_hi_expr),
@@ -455,6 +461,10 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
     case hb::ir::expr_kind::INDEX:
         return std::format("{}[{}]", emit_expr(ctx, *e.a), emit_expr(ctx, *e.b));
     case hb::ir::expr_kind::CALL: {
+        if (ctx.verilog && e.text == "$at_least_one") { // the Verilog front end's own guard
+            std::string value = emit_expr(ctx, *e.args[0]);
+            return std::format("(({0}) > 0 ? ({0}) : 1)", value);
+        }
         std::string args;
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             args += emit_expr(ctx, *e.args[i]);

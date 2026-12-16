@@ -41,11 +41,16 @@ type int_type()
 
 } // namespace
 
+std::string verilog_lowerer::key(std::string_view name) const
+{
+    return m_.is_case_sensitive ? std::string(name) : to_lower(name);
+}
+
 void verilog_lowerer::collect_types(std::span<const type_package *const> packages)
 {
     auto add_records = [&](std::span<record_type> records) {
         for (const record_type &r : records) {
-            records_[to_lower(r.name)] = &r;
+            records_[key(r.name)] = &r;
         }
     };
     auto add_enums = [&](std::span<enum_type> enums) {
@@ -54,7 +59,7 @@ void verilog_lowerer::collect_types(std::span<const type_package *const> package
                 type kind;
                 kind.width = e.width;
                 kind.is_vector = true;
-                literal_index_[to_lower(e.literals[i])] = literals_.size();
+                literal_index_[key(e.literals[i])] = literals_.size();
                 literals_.push_back({e.literals[i], static_cast<int>(i), kind});
             }
         }
@@ -256,6 +261,10 @@ void verilog_lowerer::lower_stmt(stmt &s, const type *result)
     case stmt_kind::RETURN_STMT:
         s.value = rewrite(s.value, result);
         return;
+    case stmt_kind::WHILE_LOOP:
+        s.value = rewrite(s.value, nullptr);
+        lower_stmts(s.body, result);
+        return;
     default:
         return;
     }
@@ -343,7 +352,7 @@ void verilog_lowerer::lower_instance(instance &inst, std::vector<signal> &wires,
             root = root->a;
         }
         bool reg_target =
-            root && root->kind == expr_kind::NAME && procedural_.contains(to_lower(root->text));
+            root && root->kind == expr_kind::NAME && procedural_.contains(key(root->text));
         if (c.dir != port_dir::OUTPUT || !reg_target) {
             continue;
         }
@@ -410,7 +419,7 @@ void verilog_lowerer::pack_array_actual(connection &c, instance &inst, std::vect
         c.actual = joined;
         return;
     }
-    if (c.dir == port_dir::INOUT || procedural_.contains(to_lower(name))) {
+    if (c.dir == port_dir::INOUT || procedural_.contains(key(name))) {
         fail(
             std::format("the array '{}' is driven by '{}' of '{}' and by a process, or the port is "
                         "'inout', which cannot be joined into a port",
@@ -756,26 +765,27 @@ void verilog_lowerer::drop_unused_functions()
 namespace
 {
 
-std::string root_name(const expr *e, std::string_view fallback)
+std::string root_name(const expr *e, std::string_view fallback, bool is_exact)
 {
     while (e && e->kind != expr_kind::NAME && e->a) {
         e = e->a;
     }
-    return to_lower(e && e->kind == expr_kind::NAME ? e->text : fallback);
+    std::string_view name = e && e->kind == expr_kind::NAME ? e->text : fallback;
+    return is_exact ? std::string(name) : to_lower(name);
 }
 
-void assigned_in(const region &r, std::unordered_set<std::string> &out)
+void assigned_in(const region &r, std::unordered_set<std::string> &out, bool is_exact)
 {
     for (const process &p : r.processes) {
         for_each_stmt(p.body, [&](const stmt &s) {
             if (s.kind == stmt_kind::ASSIGN) {
-                out.insert(root_name(s.target_expr, s.target));
+                out.insert(root_name(s.target_expr, s.target, is_exact));
             }
         });
     }
     for (const generate *g : r.generates) {
         for (const generate_arm &arm : g->arms) {
-            assigned_in(arm.body, out);
+            assigned_in(arm.body, out, is_exact);
         }
     }
 }
@@ -790,7 +800,7 @@ void verilog_lowerer::split_mixed_drivers(region &r,
     std::vector<concurrent_assign> assigns;
     std::vector<process> processes(r.processes.begin(), r.processes.end());
     for (const concurrent_assign &a : r.assigns) {
-        if (!procedural.contains(root_name(a.target_expr, a.target))) {
+        if (!procedural.contains(root_name(a.target_expr, a.target, m_.is_case_sensitive))) {
             assigns.push_back(a);
             continue;
         }
@@ -819,7 +829,7 @@ void verilog_lowerer::add_enum_literals()
 {
     std::vector<localparam> all;
     for (const enum_literal &literal : literals_) {
-        if (!literals_used_.contains(to_lower(literal.name))) {
+        if (!literals_used_.contains(key(literal.name))) {
             continue;
         }
         localparam p;
@@ -901,7 +911,7 @@ std::vector<std::string> verilog_lowerer::run(std::span<const type_package *cons
         strip_string_messages(f.body);
     }
     drop_unused_functions();
-    assigned_in(m_, procedural_);
+    assigned_in(m_, procedural_, m_.is_case_sensitive);
     push_scope();
     for (const generic &g : m_.generics) {
         type kind = int_type();
@@ -923,7 +933,7 @@ std::vector<std::string> verilog_lowerer::run(std::span<const type_package *cons
             for (const port_leaf &leaf : leaves) {
                 declare(leaf.name, leaf.kind);
             }
-            split_inout_[to_lower(p.name)] = std::move(leaves);
+            split_inout_[key(p.name)] = std::move(leaves);
         }
         if (array && options_.arrays == array_ports::ERROR) {
             fail(std::format("port '{}' is an array, which Verilog output cannot have; "
@@ -932,8 +942,14 @@ std::vector<std::string> verilog_lowerer::run(std::span<const type_package *cons
                              p.name));
         }
     }
-    for (const function &f : m_.functions) {
-        functions_[to_lower(f.name)] = &f;
+    for (function &f : m_.functions) {
+        if (f.params.empty()) { // Verilog-2005 wants every function to take something
+            param unused;
+            unused.name = "hb_unused";
+            f.params = make_array<param>(arena_, std::vector<param>{unused});
+            padded_.insert(key(f.name));
+        }
+        functions_[key(f.name)] = &f;
     }
     lower_region(m_, true);
     for (expr *&check : m_.elaboration_checks) {
@@ -942,7 +958,7 @@ std::vector<std::string> verilog_lowerer::run(std::span<const type_package *cons
     lower_ports();
     pop_scope();
     std::unordered_set<std::string> procedural;
-    assigned_in(m_, procedural);
+    assigned_in(m_, procedural, m_.is_case_sensitive);
     split_mixed_drivers(m_, procedural);
     add_helpers();
     add_enum_literals();

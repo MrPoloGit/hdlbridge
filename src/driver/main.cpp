@@ -438,6 +438,18 @@ std::string format_name_map(const std::vector<hb::emit::name_mapping> &name_map)
     return out;
 }
 
+bool is_systemverilog_file(const std::string &path)
+{
+    std::string ext = to_lower(std::filesystem::path(path).extension().string());
+    return ext == ".sv" || ext == ".svh";
+}
+
+bool is_verilog_file(const std::string &path)
+{
+    std::string ext = to_lower(std::filesystem::path(path).extension().string());
+    return ext == ".v" || ext == ".sv" || ext == ".vh" || ext == ".svh";
+}
+
 std::string_view target_text(hb::driver::target_device target)
 {
     return target == hb::driver::target_device::FPGA ? "fpga" : "asic";
@@ -516,6 +528,20 @@ int main(int argc, char **argv)
         return exit_usage_error;
     }
     bool is_to_vhdl = result.opts.to == hb::driver::target_language::VHDL;
+    // '--to vhdl' reads Verilog; '--to verilog' reads whatever the inputs' extensions say.
+    bool reads_verilog = is_to_vhdl || std::ranges::all_of(result.opts.inputs, is_verilog_file);
+    if (!reads_verilog && std::ranges::any_of(result.opts.inputs, is_verilog_file)) {
+        std::cerr << "hdlbridge: error: VHDL and Verilog inputs can't be converted together\n";
+        return exit_usage_error;
+    }
+    if (is_to_vhdl && std::ranges::any_of(result.opts.inputs, is_systemverilog_file)) {
+        std::cerr << "hdlbridge: error: SystemVerilog to VHDL isn't built yet; --to verilog is\n";
+        return exit_usage_error;
+    }
+    if (reads_verilog && result.opts.to == hb::driver::target_language::SYSTEMVERILOG) {
+        std::cerr << "hdlbridge: error: --to sv takes VHDL input\n";
+        return exit_usage_error;
+    }
     if (!result.opts.lint_only && !is_to_vhdl &&
         result.opts.to != hb::driver::target_language::SYSTEMVERILOG &&
         result.opts.to != hb::driver::target_language::VERILOG) {
@@ -523,7 +549,7 @@ int main(int argc, char **argv)
         return exit_usage_error;
     }
     // Only the Verilog front end applies '-G'; ignored, it would leave the defaults in silence.
-    if (!is_to_vhdl && !result.opts.generics.empty()) {
+    if (!reads_verilog && !result.opts.generics.empty()) {
         std::cerr << "hdlbridge: error: -G isn't supported for VHDL input yet\n";
         return exit_usage_error;
     }
@@ -574,12 +600,12 @@ int main(int argc, char **argv)
     bool all_loaded = true;
     std::vector<std::pair<std::string, hb::vhdl::design_file>> files;
     std::unordered_map<std::string, hb::common::comment_table> comments;
-    // '--to vhdl' reads Verilog; everything else reads VHDL.
-    if (is_to_vhdl) {
+    if (reads_verilog) {
         all_loaded = hb::driver::convert_verilog(result.opts, settings, output_dir, arena,
                                                  diagnostics, outputs, name_map);
     }
-    for (const std::string &input : is_to_vhdl ? std::vector<std::string>{} : result.opts.inputs) {
+    for (const std::string &input :
+         reads_verilog ? std::vector<std::string>{} : result.opts.inputs) {
         std::optional<hb::vhdl::design_file> file =
             parse_input(input, sources, arena, diagnostics,
                         settings.strip_comments ? nullptr : &comments[input]);
@@ -592,7 +618,7 @@ int main(int argc, char **argv)
     // Deliberately not gated on '!diagnostics.has_errors()': an unrelated error (e.g. a
     // package constant no entity here uses) must not block a different entity that itself
     // converts cleanly -- each entity is its own atomic unit (see convert_to_sv), not the run.
-    if (all_loaded && !result.opts.lint_only && !is_to_vhdl) {
+    if (all_loaded && !result.opts.lint_only && !reads_verilog) {
         std::unordered_map<std::string, package_contents> packages =
             build_package_registry(files, diagnostics);
         // Every entity in the design, from any input and in any order: an instance (M4's

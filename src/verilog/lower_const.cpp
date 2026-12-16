@@ -83,6 +83,21 @@ bool apply(std::string_view op, long long a, long long b, long long &out)
     return true;
 }
 
+bool bit_operator_of(std::string_view text, hb::ir::binary_op &out)
+{
+    using hb::ir::binary_op;
+    static const std::map<std::string_view, binary_op> table = {
+        {"<<", binary_op::SHL},       {">>", binary_op::SHR},        {"&", binary_op::LOGICAL_AND},
+        {"|", binary_op::LOGICAL_OR}, {"^", binary_op::LOGICAL_XOR},
+    };
+    auto found = table.find(text);
+    if (found == table.end()) {
+        return false;
+    }
+    out = found->second;
+    return true;
+}
+
 bool operator_of(std::string_view text, hb::ir::binary_op &out)
 {
     using hb::ir::binary_op;
@@ -110,8 +125,20 @@ bool lowerer::is_constant_expression(const expr &e)
         const symbol *s = find(e.text);
         return s && s->is_constant();
     }
+    if (e.kind == expr_kind::FILL) {
+        return true;
+    }
+    if (e.kind == expr_kind::BIT_SELECT || e.kind == expr_kind::UP_SELECT) {
+        return e.a->kind == expr_kind::NAME && is_constant_expression(*e.a) &&
+               is_constant_expression(*e.b);
+    }
+    if (e.kind == expr_kind::CALL) {
+        return constant_body(e) && std::ranges::all_of(e.args, [this](const expr *arg) {
+                   return is_constant_expression(*arg);
+               });
+    }
     if (e.kind != expr_kind::NUMBER && e.kind != expr_kind::STRING && e.kind != expr_kind::UNARY &&
-        e.kind != expr_kind::BINARY && e.kind != expr_kind::TERNARY &&
+        e.kind != expr_kind::CAST && e.kind != expr_kind::BINARY && e.kind != expr_kind::TERNARY &&
         e.kind != expr_kind::SYSTEM_CALL && e.kind != expr_kind::CONCAT &&
         e.kind != expr_kind::REPLICATE) {
         return false;
@@ -136,6 +163,24 @@ amount lowerer::evaluate(const expr &e)
             error(e.loc, "a constant used as a number can't hold x or z");
         }
         return constant_amount(bits_value(e.bits, e.is_signed));
+    }
+    if (e.kind == expr_kind::FILL) {
+        if (e.bits.front() != '0' && e.bits.front() != '1') {
+            error(e.loc, "a constant used as a number can't hold x or z");
+        }
+        return constant_amount(e.bits.front() == '1' ? -1 : 0); // cut to its width by the user
+    }
+    if (e.kind == expr_kind::CAST) {
+        return evaluate_cast(e);
+    }
+    if ((e.kind == expr_kind::BIT_SELECT || e.kind == expr_kind::UP_SELECT) &&
+        is_constant_expression(e)) {
+        return evaluate_select(e);
+    }
+    if (e.kind == expr_kind::CALL && constant_body(e)) {
+        binding names(symbols_);
+        bind_arguments(e, names);
+        return evaluate(*constant_body(e));
     }
     if (e.kind == expr_kind::NAME) {
         symbol *s = find(e.text);
@@ -208,6 +253,105 @@ amount lowerer::evaluate_operator(const expr &e)
         return constant_amount(1);
     }
     return a.is_constant() && b.is_constant() ? constant_amount(result) : opaque(e, result);
+}
+
+const expr *lowerer::constant_body(const expr &call) const
+{
+    auto found = routines_.find(call.text);
+    if (found == routines_.end() || !found->second->is_function || !found->second->body ||
+        !found->second->locals.empty() || found->second->ports.size() != call.args.size()) {
+        return nullptr;
+    }
+    const stmt &body = *found->second->body;
+    if (body.kind == stmt_kind::RETURN) {
+        return body.value;
+    }
+    bool is_result = body.kind == stmt_kind::ASSIGN && body.target->kind == expr_kind::NAME &&
+                     body.target->text == call.text;
+    return is_result ? body.value : nullptr;
+}
+
+// Each argument of a constant function stands for the constant it was given.
+void lowerer::bind_arguments(const expr &call, binding &names)
+{
+    const routine &r = *routines_.at(call.text);
+    std::vector<symbol> made;
+    for (std::size_t i = 0; i < call.args.size(); ++i) {
+        symbol s;
+        declare_range(s, *r.ports[i]);
+        s.kind = symbol_kind::LOCALPARAM;
+        // Named by what was passed: unknowns in the body are told apart by how they are
+        // written, and two calls must not share one.
+        s.name = keep(std::format("{}={}", r.ports[i]->name, expression_key(*call.args[i])));
+        s.is_signed = r.ports[i]->is_signed;
+        s.is_integer = r.ports[i]->kind == net_kind::INTEGER;
+        s.value = evaluate(*call.args[i]); // in the caller's names
+        s.tree = integer_tree(*call.args[i]);
+        made.push_back(s);
+    }
+    for (std::size_t i = 0; i < made.size(); ++i) {
+        names.bind(r.ports[i]->name, made[i]);
+    }
+}
+
+// A bit, or 'base +: width' bits, of a constant.
+amount lowerer::evaluate_select(const expr &e)
+{
+    const symbol *s = find(e.a->text);
+    amount whole = evaluate(*e.a);
+    amount at = evaluate(*e.b);
+    long long width = e.kind == expr_kind::UP_SELECT ? evaluate(*e.c).value : 1;
+    long long low = at.value - (s ? s->lsb.value : 0);
+    bool known = s && s->width.is_constant() && s->width.value <= 63 && low >= 0 && low < 63 &&
+                 width > 0 && width < 63;
+    long long value = known ? (whole.value >> low) & ((1LL << width) - 1) : 0;
+    // A constant too wide to be a number leaves the result unknown until elaboration.
+    return known && whole.is_constant() && at.is_constant() ? constant_amount(value)
+                                                            : opaque(e, value);
+}
+
+hb::ir::expr *lowerer::select_tree(const expr &e)
+{
+    const symbol *s = find(e.a->text);
+    auto *made = arena_.make<hb::ir::expr>();
+    made->a = integer_tree(*e.a);
+    hb::ir::expr *at = integer_tree(*e.b);
+    if (s && s->lsb.value != 0) {
+        at = integer_binary(hb::ir::binary_op::SUB, at, integer_constant(s->lsb.value));
+    }
+    if (e.kind == expr_kind::BIT_SELECT) {
+        made->kind = hb::ir::expr_kind::INDEX;
+        made->b = at;
+    } else {
+        made->kind = hb::ir::expr_kind::SLICE;
+        made->slice_lo_expr = at;
+        made->indexed_width = static_cast<int>(evaluate(*e.c).value);
+    }
+    return made;
+}
+
+// A constant cut to the cast's width. One that depends on a parameter is left as it is, and
+// elaboration checks that it fits.
+amount lowerer::evaluate_cast(const expr &e)
+{
+    expression_type type = self_type(e);
+    amount value = evaluate(*e.b);
+    // At 32 bits and more nothing a parameter holds is cut, and Verilog can't write the bound.
+    if (!type.width.is_constant() || type.width.value >= 63 ||
+        (type.width.value >= 31 && !value.is_constant())) {
+        return value;
+    }
+    long long span = 1LL << type.width.value;
+    if (!value.is_constant()) {
+        if (region_ == &body_) { // in a generate loop the value uses its genvar
+            require(hb::ir::binary_op::LT, value,
+                    constant_amount(type.is_signed ? span / 2 : span));
+        }
+        return value;
+    }
+    long long cut = value.value & (span - 1);
+    cut -= type.is_signed && cut >= span / 2 ? span : 0;
+    return constant_amount(cut);
 }
 
 // '{a, b}' or '{n{a}}' of numbers and parameters, as one number.
@@ -300,8 +444,26 @@ hb::ir::expr *lowerer::integer_tree(const expr &e)
         error(e.loc, std::format("'{}' isn't a constant", e.text));
         return integer_constant(0);
     }
-    if (e.kind == expr_kind::NUMBER) {
+    if (e.kind == expr_kind::STRING) { // its bits: a decimal this long would be cut
+        auto *bits = arena_.make<hb::ir::expr>();
+        bits->kind = hb::ir::expr_kind::BIT_VECTOR_CONST;
+        bits->text = e.bits;
+        return bits;
+    }
+    if (e.kind == expr_kind::NUMBER || e.kind == expr_kind::FILL) {
         return integer_constant(evaluate(e).value);
+    }
+    if (e.kind == expr_kind::CAST) {
+        return integer_tree(*e.b);
+    }
+    if ((e.kind == expr_kind::BIT_SELECT || e.kind == expr_kind::UP_SELECT) &&
+        options_.to_verilog && is_constant_expression(e)) {
+        return select_tree(e);
+    }
+    if (e.kind == expr_kind::CALL && constant_body(e)) {
+        binding names(symbols_);
+        bind_arguments(e, names);
+        return integer_tree(*constant_body(e));
     }
     if (e.kind == expr_kind::BINARY || e.kind == expr_kind::UNARY) {
         return integer_operator(e);
@@ -335,14 +497,16 @@ hb::ir::expr *lowerer::integer_operator(const expr &e)
         }
         result->kind = hb::ir::expr_kind::UNARY;
         result->uop = e.text == "-" ? hb::ir::unary_op::NEGATE : hb::ir::unary_op::LOGICAL_NOT;
-        if (e.text != "-" && e.text != "!") {
+        if (e.text != "-" && e.text != "!" && !(e.text == "~" && options_.to_verilog)) {
             error(e.loc, std::format("'{}' of a parameter isn't supported here", e.text));
         }
         result->a = integer_tree(*e.a);
         return result;
     }
     result->kind = hb::ir::expr_kind::BINARY;
-    if (!operator_of(e.text, result->bop)) {
+    // VHDL integers have no shifts or bit operators; Verilog's have.
+    if (!operator_of(e.text, result->bop) &&
+        !(options_.to_verilog && bit_operator_of(e.text, result->bop))) {
         error(e.loc, std::format("'{}' of a parameter isn't supported here", e.text));
     }
     result->a = integer_tree(*e.a);

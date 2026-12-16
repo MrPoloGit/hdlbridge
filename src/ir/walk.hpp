@@ -12,7 +12,8 @@ namespace hb::ir
 // Calls 'fn' for each expression directly under 'e'.
 template <typename Fn> void for_each_child(const expr &e, const Fn &fn)
 {
-    for (const expr *child : {e.a, e.b, e.c, e.slice_hi_expr, e.slice_lo_expr}) {
+    for (const expr *child :
+         {e.a, e.b, e.c, e.slice_hi_expr, e.slice_lo_expr, e.indexed_width_expr}) {
         if (child) {
             fn(*child);
         }

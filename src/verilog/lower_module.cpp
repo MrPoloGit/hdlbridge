@@ -79,8 +79,13 @@ std::string_view lowerer::keep(std::string_view text)
 std::string_view lowerer::unique_name(std::string_view base)
 {
     std::string name(base);
-    for (int i = 2; !taken_.insert(to_lower(name)).second; ++i) {
-        name = std::format("{}{}", base, i);
+    if (!taken_.insert(to_lower(name)).second) {
+        // Names are never given back, so the search goes on where it last stopped.
+        int &next = suffixes_.try_emplace(to_lower(base), 2).first->second;
+        for (bool is_taken = true; is_taken;) {
+            name = std::format("{}{}", base, next++);
+            is_taken = !taken_.insert(to_lower(name)).second;
+        }
     }
     return keep(name);
 }
@@ -127,7 +132,7 @@ void lowerer::declare_parameter(const parameter &p, const amount *override_value
         if (value.is_constant()) {
             value.value &= span - 1;
             value.value -= type.is_signed && value.value >= span / 2 ? span : 0;
-        } else {
+        } else if (type.width.value < 31) { // Verilog can't write a wider bound
             wraps_at = type.is_signed ? span / 2 : span;
             if (value.value >= wraps_at || value.value < (type.is_signed ? -wraps_at : 0)) {
                 error(p.loc, std::format("'{}' doesn't fit its range", p.name));
@@ -184,6 +189,11 @@ void lowerer::emit_parameter(const parameter &p, const symbol &s, const amount &
     kind.width = s.is_integer ? 0 : static_cast<int>(s.width.value);
     kind.is_signed = s.is_signed;
     kind.is_vector = p.packed.msb != nullptr || s.width.value > 1;
+    // VHDL takes the width at the defaults; Verilog can say what it depends on.
+    if (options_.to_verilog && !s.is_integer && p.packed.msb && !s.width.is_constant()) {
+        kind.width_hi_expr = amount_tree(subtract(s.width, constant_amount(1)));
+        kind.width_lo_expr = integer_constant(0);
+    }
     hb::ir::expr *init = nullptr;
     if (s.is_integer) {
         init = value.is_constant() ? integer_constant(value.value) : integer_tree(*p.value);
@@ -204,6 +214,7 @@ void lowerer::emit_parameter(const parameter &p, const symbol &s, const amount &
     c.name = s.name;
     c.kind = kind;
     c.value = init;
+    c.function_index = functions_.size(); // after those its value calls
     c.line = line_of(p.loc);
     region_->localparams.push_back(c);
 }
@@ -220,7 +231,9 @@ void lowerer::declare_range(symbol &s, const decl &d)
         s.lsb = evaluate(*d.packed.lsb);
         s.width = add(subtract(s.msb, s.lsb), constant_amount(1));
         s.is_vector = true;
-        if (s.width.value <= 0 || s.lsb.value < 0) {
+        // A default of zero is fine where the Verilog keeps the parameter and sets it anew.
+        bool is_placeholder = options_.to_verilog && !s.width.is_constant();
+        if ((s.width.value <= 0 || s.lsb.value < 0) && !is_placeholder) {
             error(d.loc, std::format("'{}': a range must run downward to 0 or above, as in "
                                      "[7:0]",
                                      d.name));
@@ -431,7 +444,7 @@ void lowerer::lower_continuous(const expr &lhs, const expr &rhs, location loc)
         if (!lower_target(*part, to)) {
             return;
         }
-        if (to.signal->kind == symbol_kind::VARIABLE) {
+        if (to.signal->kind == symbol_kind::VARIABLE && !module_.is_sv) {
             error(part->loc, std::format("'{}' is a 'reg'; assign to it in an 'always' block",
                                          to.signal->name));
         }
@@ -537,6 +550,8 @@ void lowerer::lower_item(const item &it)
         lower_generate_if(always);
         break;
     }
+    case item_kind::TYPEDEF: // the desugaring leaves none of these
+    case item_kind::IMPORT:
     case item_kind::PARAMETER: // declared ahead of everything else
     case item_kind::INITIAL:   // lower_items
     case item_kind::ROUTINE:   // lowered where it is first used
@@ -548,6 +563,7 @@ void lowerer::lower_item(const item &it)
 hb::ir::module *lowerer::run()
 {
     errors_before_ = diagnostics_.error_count();
+    collect_routines(module_.items); // a constant may call one
     for (const item &it : module_.items) {
         if (it.kind == item_kind::PARAMETER) {
             declare_parameter(*it.param, nullptr);
@@ -558,7 +574,6 @@ hb::ir::module *lowerer::run()
     if (diagnostics_.error_count() != errors_before_) {
         return nullptr;
     }
-    collect_routines(module_.items);
     lower_items(module_.items);
     for (const auto &[name, sub] : routines_) {
         if (sub->is_function) {
@@ -569,7 +584,11 @@ hb::ir::module *lowerer::run()
     m->name = module_.name;
     m->line = module_.loc.line;
     m->architecture_line = module_.loc.line;
+    m->is_case_sensitive = true;
     build_interface(*m);
+    if (options_.to_verilog) {
+        write_out_header(*m);
+    }
     check_drivers(body_, false);
     m->generics = hb::common::make_array<hb::ir::generic>(arena_, generics_);
     m->localparams = hb::common::make_array<hb::ir::localparam>(arena_, body_.localparams);
@@ -584,6 +603,53 @@ hb::ir::module *lowerer::run()
     }
     infer_numeric_types(*m);
     return m;
+}
+
+// The header comes before the body's 'localparam's and can't name them: their values go there.
+const hb::ir::expr *lowerer::without_locals(const hb::ir::expr *e)
+{
+    if (!e) {
+        return nullptr;
+    }
+    if (e->kind == hb::ir::expr_kind::NAME) {
+        for (const hb::ir::localparam &c : body_.localparams) {
+            if (c.name == e->text) {
+                const hb::ir::expr *value = c.value;
+                while (value->kind == hb::ir::expr_kind::RESIZE) {
+                    value = value->a;
+                }
+                return without_locals(value);
+            }
+        }
+        return e;
+    }
+    auto *made = arena_.make<hb::ir::expr>(*e);
+    for (hb::ir::expr **child : {&made->a, &made->b, &made->c}) {
+        *child = hb::ir::shared(without_locals(*child));
+    }
+    std::vector<hb::ir::expr *> args;
+    for (const hb::ir::expr *arg : e->args) {
+        args.push_back(hb::ir::shared(without_locals(arg)));
+    }
+    made->args = hb::common::make_array<hb::ir::expr *>(arena_, args);
+    return made;
+}
+
+void lowerer::write_out_header(hb::ir::module &m)
+{
+    auto rewrite = [this](hb::ir::type &kind) {
+        kind.width_hi_expr = without_locals(kind.width_hi_expr);
+        kind.width_lo_expr = without_locals(kind.width_lo_expr);
+        kind.array_left_expr = without_locals(kind.array_left_expr);
+        kind.array_right_expr = without_locals(kind.array_right_expr);
+    };
+    for (hb::ir::generic &g : generics_) {
+        rewrite(g.kind);
+        g.default_expr = hb::ir::shared(without_locals(g.default_expr));
+    }
+    for (hb::ir::port &p : m.ports) {
+        rewrite(p.kind);
+    }
 }
 
 hb::ir::module *lower(hb::common::arena &arena, hb::common::diagnostic_engine &diagnostics,

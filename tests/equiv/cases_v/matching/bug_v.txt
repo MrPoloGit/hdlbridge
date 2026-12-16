@@ -1,0 +1,2 @@
+winner = 2'b01;
+winner = 2'b10;

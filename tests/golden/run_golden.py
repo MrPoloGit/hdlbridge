@@ -51,12 +51,18 @@ def check_exit_code(case_dir: Path, actual_code: int, update: bool) -> list[str]
     return [f"{case_dir.name}: exit code {actual_code}, expected {expected_code}"]
 
 
+def sources_of(case_dir: Path) -> set[str]:
+    """The HDL files the case's arguments name: its inputs, never taken for generated ones."""
+    return {arg for arg in load_args(case_dir) if (case_dir / arg).is_file()}
+
+
 def check_generated_outputs(case_dir: Path, update: bool) -> list[str]:
     """For every '<name>.sv.golden' or '<name>.v.golden' in the case, diffs the file the run just
     wrote and removes it -- a generated file is never checked in. In --update mode every '.sv' or
     '.v' the run wrote gets a golden instead, so a new case's first run captures its own baseline."""
     errors: list[str] = []
     written = {p.name for p in [*case_dir.glob("*.sv"), *case_dir.glob("*.v")]}
+    written -= sources_of(case_dir)
     goldens = {
         p.name.removesuffix(".golden")
         for suffix in (".sv.golden", ".v.golden")

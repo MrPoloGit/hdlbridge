@@ -1,0 +1,2 @@
+inner_mixed_v = (a & b);
+inner_mixed_v = (a | b);

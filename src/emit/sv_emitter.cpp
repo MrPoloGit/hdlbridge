@@ -43,7 +43,8 @@ bool is_reserved_word(std::string_view name)
 }
 
 // A comment opening with a tool's name would be read as an instruction to it.
-std::string comment_text(std::string_view text)
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the text, then its mark
+std::string comment_text(std::string_view text, std::string_view mark)
 {
     std::string_view rest = text.substr(std::min(text.find_first_not_of(" \t"), text.size()));
     std::string start;
@@ -54,7 +55,7 @@ std::string comment_text(std::string_view text)
          {"verilator", "synopsys", "synthesis", "pragma", "cadence", "ambit", "exemplar",
           "synplicity", "yosys", "altera", "xilinx", "verilint", "coverage"}) {
         if (start.starts_with(tool)) {
-            return "// (vhdl) " + std::string(rest);
+            return "// (" + std::string(mark) + ") " + std::string(rest);
         }
     }
     return "//" + std::string(text);
@@ -82,11 +83,12 @@ std::string with_line_endings(const emitter &ctx, std::string out)
 }
 
 // Every name some process assigns: those, and no others, are 'reg' in Verilog.
-void collect_assigned(const hb::ir::region &r, std::unordered_set<std::string> &out)
+void collect_assigned(const emitter &ctx, const hb::ir::region &r,
+                      std::unordered_set<std::string> &out)
 {
     for (const hb::ir::signal &s : r.signals) {
         if (!s.init_values.empty()) {
-            out.insert(hb::common::to_lower(s.name)); // an 'initial' block sets it
+            out.insert(ctx.key(s.name)); // an 'initial' block sets it
         }
     }
     for (const hb::ir::process &p : r.processes) {
@@ -98,24 +100,25 @@ void collect_assigned(const hb::ir::region &r, std::unordered_set<std::string> &
             while (root && root->kind != hb::ir::expr_kind::NAME && root->a) {
                 root = root->a;
             }
-            out.insert(hb::common::to_lower(root ? root->text : s.target));
+            out.insert(ctx.key(root ? root->text : s.target));
         });
     }
     for (const hb::ir::generate *g : r.generates) {
         for (const hb::ir::generate_arm &arm : g->arms) {
-            collect_assigned(arm.body, out);
+            collect_assigned(ctx, arm.body, out);
         }
     }
 }
 
 std::string emit_module(emitter &ctx, const hb::ir::module &m, std::string_view source_file)
 {
+    ctx.is_case_sensitive = m.is_case_sensitive;
     for (const auto &g : m.generics) {
         ctx.declare(g.name);
-        ctx.constants.insert(hb::common::to_lower(g.name));
+        ctx.constants.insert(ctx.key(g.name));
     }
     for (const auto &p : m.localparams) {
-        ctx.constants.insert(hb::common::to_lower(p.name));
+        ctx.constants.insert(ctx.key(p.name));
     }
     for (const auto &p : m.ports) {
         ctx.declare(p.name);
@@ -220,6 +223,14 @@ std::string emit_module(emitter &ctx, const hb::ir::module &m, std::string_view 
     }
 
     out += emit_region(ctx, m);
+    if (ctx.verilog) {
+        for (const hb::ir::port &p : m.ports) {
+            if (p.init) {
+                out += ctx.indent(1) +
+                       std::format("initial {} = {};\n", ctx.ref(p.name), emit_expr(ctx, *p.init));
+            }
+        }
+    }
     out += "endmodule\n";
     return with_line_endings(ctx, std::move(out));
 }
@@ -246,7 +257,19 @@ verilog_result emit_verilog(const hb::ir::module &m, std::string_view source_fil
     ctx.style = style;
     ctx.comments = comments;
     ctx.verilog = true;
-    collect_assigned(m, ctx.regs);
+    ctx.is_case_sensitive = m.is_case_sensitive;
+    collect_assigned(ctx, m, ctx.regs);
+    // What starts at a value is set by an 'initial' block, so it must be a 'reg'.
+    for (const hb::ir::signal &s : m.signals) {
+        if (!s.init_values.empty()) {
+            ctx.regs.insert(ctx.key(s.name));
+        }
+    }
+    for (const hb::ir::port &p : m.ports) {
+        if (p.init) {
+            ctx.regs.insert(ctx.key(p.name));
+        }
+    }
     if (!m.enum_types.empty() || !m.record_types.empty() || !m.imports.empty()) {
         ctx.fail("the module still has enumeration or record types or imports");
     }

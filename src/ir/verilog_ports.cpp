@@ -150,7 +150,7 @@ void verilog_lowerer::lower_ports()
         if (p.dir == port_dir::INOUT) {
             // Bidirectional nets cannot be joined into a vector: each piece is its own port, and
             // the body reads and drives it by name (make_window).
-            for (const port_leaf &leaf : split_inout_[to_lower(p.name)]) {
+            for (const port_leaf &leaf : split_inout_[key(p.name)]) {
                 if (name_taken(leaf.name)) {
                     fail(std::format("the name '{}' for a piece of port '{}' is already used",
                                      leaf.name, p.name));

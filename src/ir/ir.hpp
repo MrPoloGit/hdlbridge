@@ -210,6 +210,7 @@ struct expr {
     expr *slice_hi_expr = nullptr;           // slice: set, with slice_lo_expr, when a bound
     expr *slice_lo_expr = nullptr;           // depends on a generic; emitted instead of the above
     int indexed_width = 0;                   // slice: if > 0, 'a[slice_lo_expr +: indexed_width]'
+    expr *indexed_width_expr = nullptr;      // the same, for a width that depends on a generic
     std::span<expr *> args;                  // call: argument list; record_construct: value list
     std::span<std::string_view> field_names; // record_construct only, parallel to 'args'
     std::span<expr *> keys;                  // pattern only, parallel to 'args'
@@ -429,6 +430,8 @@ struct region {
 struct generate_arm {
     expr *condition = nullptr;
     region body;
+    // NOLINTNEXTLINE(readability-redundant-member-init): else aggregate init warns
+    std::string_view label = {}; // set where the source names this arm differently
 };
 
 struct generate {
@@ -455,6 +458,8 @@ struct module : region {
     std::span<expr *> elaboration_checks;
     int architecture_line = 0;
     int line = 0; // in the source, to place its comments
+    // Set for Verilog sources: 'a' and 'A' are two names, where VHDL has one.
+    bool is_case_sensitive = false;
 };
 
 // Trees built from others share their nodes (types keep their bounds as const), and an edit

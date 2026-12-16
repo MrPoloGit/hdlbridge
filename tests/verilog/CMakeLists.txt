@@ -3,6 +3,7 @@ add_executable(test_verilog
     test_preprocessor.cpp
     test_lower.cpp
     test_vhdl_emitter.cpp
+    test_systemverilog.cpp
 )
 target_include_directories(test_verilog PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(test_verilog PRIVATE hb_verilog hb_emit hb_ir hb_common hb_testing
@@ -18,4 +19,10 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(fuzz_verilog_converter PRIVATE -fsanitize=fuzzer,address,undefined)
     target_link_options(fuzz_verilog_converter PRIVATE -fsanitize=fuzzer,address,undefined)
     set_target_properties(fuzz_verilog_converter PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    add_executable(fuzz_systemverilog fuzz_systemverilog.cpp)
+    target_include_directories(fuzz_systemverilog PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(fuzz_systemverilog PRIVATE hb_verilog hb_emit hb_ir hb_common)
+    target_compile_options(fuzz_systemverilog PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_systemverilog PRIVATE -fsanitize=fuzzer,address,undefined)
+    set_target_properties(fuzz_systemverilog PROPERTIES EXCLUDE_FROM_ALL TRUE)
 endif()

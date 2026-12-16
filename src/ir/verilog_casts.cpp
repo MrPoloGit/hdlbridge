@@ -66,7 +66,7 @@ int verilog_lowerer::helper_home(const cast_width &width) const
     }
     int home = -1;
     for (std::string_view name : names) {
-        std::string key = hb::common::to_lower(name);
+        std::string key = this->key(name);
         for (std::size_t depth = scopes_.size(); depth-- > 0;) {
             if (!scopes_[depth].contains(key)) {
                 continue;
@@ -321,9 +321,10 @@ expr *verilog_lowerer::pad_symbolic(expr *operand, int target, bool want_signed)
     return want_signed ? signed_of(out) : out;
 }
 
-expr *verilog_lowerer::make_cast(const cast_width &width, expr *operand)
+expr *verilog_lowerer::make_cast(const cast_width &width, expr *operand,
+                                 std::optional<bool> result_signed)
 {
-    bool is_signed = width.is_int || is_signed_value(operand);
+    bool is_signed = result_signed.value_or(width.is_int || is_signed_value(operand));
     bool sized_by_name = width.symbolic || !width.text.empty();
     int target = width.is_int ? 32 : width.number;
     if (sized_by_name && !width.is_int) {
@@ -347,6 +348,38 @@ expr *verilog_lowerer::make_cast(const cast_width &width, expr *operand)
     call->text = cast_function(width, is_signed, source, widen, is_signed_value(operand));
     call->args = hb::common::make_array<expr *>(arena_, std::vector<expr *>{operand});
     return call;
+}
+
+// The Verilog front end's resize: 'a' is worked out at its own width, then cut to the low bits
+// or extended, by its sign bit when the node is signed.
+expr *verilog_lowerer::lower_resize(expr &e)
+{
+    cast_width width;
+    if (e.width_expr) {
+        width.symbolic = rewrite(shared(e.width_expr), nullptr);
+    } else {
+        width.number = e.width;
+    }
+    expr *operand = rewrite(e.a, nullptr);
+    bool is_signed = is_signed_value(operand);
+    // Cutting keeps the same low bits however the operand is sized or signed. It needs no
+    // concatenation, which Verilog refuses for a genvar: that has no size of its own.
+    std::optional<long long> have = known_width(operand);
+    if (!width.symbolic && have && width.number < *have) {
+        return make_cast(width, operand, e.is_signed);
+    }
+    // A concatenation is sized on its own and unsigned, so a sum does not widen with the result.
+    if (!is_self_determined(operand) || (is_signed && !e.is_signed)) {
+        expr *alone = make(expr_kind::REPLICATE);
+        alone->replicate_count = 1;
+        alone->a = operand;
+        operand = alone;
+        is_signed = false;
+    }
+    if (e.is_signed && !is_signed) {
+        operand = signed_of(operand);
+    }
+    return make_cast(width, operand);
 }
 
 expr *verilog_lowerer::lower_size_cast(expr &e)

@@ -15,7 +15,7 @@ CLANG_TIDY ?= $(shell command -v clang-tidy || echo clang-tidy-18)
 GCC_DIR ?= $(dir $(shell g++ -print-libgcc-file-name 2>/dev/null))
 
 .PHONY: all configure build test format format-check lint fuzz equiv sim corpus neorv32 \
-	picorv32 neorv32-verilog clean
+	picorv32 neorv32-verilog ibex clean
 
 all: build
 
@@ -40,13 +40,18 @@ lint: configure
 
 fuzz:
 	CC=clang CXX=clang++ cmake -S . -B $(FUZZ_DIR) -G $(GENERATOR) -DCMAKE_BUILD_TYPE=Debug
-	cmake --build $(FUZZ_DIR) --target fuzz_vhdl_parser fuzz_verilog_converter -j $(JOBS)
-	mkdir -p $(FUZZ_DIR)/corpus $(FUZZ_DIR)/corpus_v
+	cmake --build $(FUZZ_DIR) --target fuzz_vhdl_parser fuzz_verilog_converter \
+		fuzz_systemverilog -j $(JOBS)
+	mkdir -p $(FUZZ_DIR)/corpus $(FUZZ_DIR)/corpus_v $(FUZZ_DIR)/corpus_sv
+	i=0; for f in tests/equiv/cases_sv/*/design.sv; do \
+		i=$$((i + 1)); cp $$f $(FUZZ_DIR)/corpus_sv/seed$$i.sv; done
 	cp -n tests/vhdl/corpus/*.vhd $(FUZZ_DIR)/corpus/
 	i=0; for f in tests/equiv/cases_v/*/design*.v tests/sim/cases/*.v; do \
 		i=$$((i + 1)); cp $$f $(FUZZ_DIR)/corpus_v/seed$$i.v; done
 	$(FUZZ_DIR)/tests/vhdl/fuzz_vhdl_parser $(FUZZ_DIR)/corpus -max_total_time=$(FUZZ_TIME)
 	$(FUZZ_DIR)/tests/verilog/fuzz_verilog_converter $(FUZZ_DIR)/corpus_v \
+		-max_total_time=$(FUZZ_TIME) -rss_limit_mb=2048
+	$(FUZZ_DIR)/tests/verilog/fuzz_systemverilog $(FUZZ_DIR)/corpus_sv \
 		-max_total_time=$(FUZZ_TIME) -rss_limit_mb=2048
 
 # Cross-tool formal equivalence check (docs/PLAN.md section 8): needs
@@ -60,6 +65,9 @@ equiv: build
 		--opt clocked-process=split
 	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge
 	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --std93
+	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --to verilog
+	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --to verilog \
+		--cases-dir tests/equiv/cases_sv
 
 # Verilog and its VHDL simulated side by side (iverilog, ghdl): tests, not proofs.
 sim: build
@@ -75,6 +83,7 @@ corpus: build
 # The cores the converter is tried on, pinned as submodules and fetched when first needed.
 NEORV32 ?= submodules/neorv32
 PICORV32 ?= submodules/picorv32
+IBEX ?= submodules/ibex
 
 submodules/%/README.md:
 	git submodule update --init --depth 1 submodules/$*
@@ -92,6 +101,10 @@ neorv32-verilog: build $(NEORV32)/README.md
 # PicoRV32: convert, prove each module and run a program on both cores. Slow.
 picorv32: build $(PICORV32)/README.md
 	python3 tests/picorv32/run_picorv32.py $(BUILD_DIR)/src/driver/hdlbridge $(PICORV32)
+
+# Ibex to Verilog, proven module by module (hours; one solver at a time, capped in memory).
+ibex: build submodules/ibex/README.md
+	python3 tests/ibex/run_ibex.py $(BUILD_DIR)/src/driver/hdlbridge --ibex $(IBEX)
 
 clean:
 	rm -rf $(BUILD_DIR) $(FUZZ_DIR)

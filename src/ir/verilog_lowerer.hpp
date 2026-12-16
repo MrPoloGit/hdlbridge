@@ -158,8 +158,11 @@ class verilog_lowerer
     type pack_array(type t);
 
     // verilog_casts.cpp: size casts as functions
-    expr *make_cast(const cast_width &width, expr *operand);
+    // A cast's result is signed as its operand is, unless `result_signed` says.
+    expr *make_cast(const cast_width &width, expr *operand,
+                    std::optional<bool> result_signed = std::nullopt);
     expr *resize_directly(expr *operand, int target, bool want_signed);
+    expr *lower_resize(expr &e);
     expr *lower_size_cast(expr &e);
     // `source`: the operand is wider than the cast and narrowed inside; `widen`: it is narrower,
     // and is taken at its own width and extended inside (by sign when `widen_signed`).
@@ -185,6 +188,8 @@ class verilog_lowerer
 
     // small helpers
     void fail(const std::string &why);
+    // What a name is looked up by: VHDL ignores case, Verilog does not.
+    std::string key(std::string_view name) const;
     std::string_view store(const std::string &text);
     expr *make(expr_kind kind);
     expr *int_const(long long value);
@@ -229,6 +234,7 @@ class verilog_lowerer
     std::unordered_map<std::string, std::string_view> cast_names_;
     std::unordered_set<const stmt *> done_;
     std::unordered_set<std::string> procedural_; // names a process assigns
+    std::unordered_set<std::string> padded_;     // functions given an argument they ignore
     bool lvalue_ = false;
     int place_depth_ = 0;
     int flag_count_ = 0;

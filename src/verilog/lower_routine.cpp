@@ -127,6 +127,10 @@ void lowerer::lower_task(const stmt &s, std::vector<hb::ir::stmt *> &out, proces
 // A procedure can't see the counter of a VHDL loop around the call, so such a task is inlined.
 bool lowerer::needs_inlining(const routine &task)
 {
+    // The procedures use a block's variables, which a task declared in the module can't see.
+    if (options_.to_verilog) {
+        return true;
+    }
     return std::any_of(symbols_.begin(), symbols_.end(), [&](const auto &entry) {
         return entry.second.is_vhdl_index && mentions(task.body, entry.first);
     });
@@ -347,16 +351,28 @@ const hb::ir::function *lowerer::lower_function(std::string_view name, location 
         process_locals_.push_back(signal_of(made));
     }
     std::vector<hb::ir::stmt *> body;
+    expression_type result_type{result.width, result.is_signed};
+    const expression_type *outer_result = std::exchange(result_, &result_type);
     lower_function_body(r, body);
+    result_ = outer_result;
+    // One that only ever uses 'return' never needs the variable of its own name.
+    if (!body.empty() && body.back()->kind == hb::ir::stmt_kind::RETURN_STMT &&
+        !is_assigned_in(body, result.name)) {
+        std::erase_if(process_locals_,
+                      [&](const hb::ir::signal &s) { return s.name == result.name; });
+    }
     hb::ir::function made;
     made.name = r.name;
     made.return_type = ir_type(result);
     lift_signals(r, body, params);
-    auto *done = arena_.make<hb::ir::stmt>();
-    done->kind = hb::ir::stmt_kind::RETURN_STMT;
-    done->value = node(hb::ir::expr_kind::NAME, result.width, result.is_signed);
-    done->value->text = result.name;
-    body.push_back(done);
+    // Unless the body ends in 'return', what it assigned to its own name is the result.
+    if (body.empty() || body.back()->kind != hb::ir::stmt_kind::RETURN_STMT) {
+        auto *done = arena_.make<hb::ir::stmt>();
+        done->kind = hb::ir::stmt_kind::RETURN_STMT;
+        done->value = node(hb::ir::expr_kind::NAME, result.width, result.is_signed);
+        done->value->text = result.name;
+        body.push_back(done);
+    }
     made.params = hb::common::make_array<hb::ir::param>(arena_, params);
     made.locals = hb::common::make_array<hb::ir::signal>(arena_, process_locals_);
     made.body = hb::common::make_array<hb::ir::stmt *>(arena_, body);
@@ -375,7 +391,7 @@ void lowerer::lift_signals(const routine &r, std::span<hb::ir::stmt *const> body
     for (std::string_view read : read_signals(body)) {
         for (std::string_view declared : declared_) {
             const symbol *s = find(declared);
-            if (!s || s->name != read || s->is_constant()) {
+            if (!s || s->name != read || s->is_constant() || s->is_temporary) {
                 continue;
             }
             if (s->is_memory) {
@@ -386,6 +402,9 @@ void lowerer::lift_signals(const routine &r, std::span<hb::ir::stmt *const> body
         }
     }
     for (std::string_view signal : lifted) {
+        if (options_.to_verilog) {
+            break; // the Verilog output does what the source did
+        }
         warn(r.loc,
              std::format("function '{}' reads '{}', which isn't an argument: a Verilog "
                          "simulation may not update its callers when only that changes, where "
@@ -418,6 +437,11 @@ hb::ir::expr *lowerer::lower_call(const expr &e)
     }
     for (std::string_view signal : lifted_[r.name]) {
         const symbol *s = find(signal);
+        if (!s) {
+            error(e.loc, std::format("'{}', which function '{}' reads, isn't visible here", signal,
+                                     r.name));
+            break;
+        }
         hb::ir::expr *name = node(hb::ir::expr_kind::NAME, s->width, s->is_signed);
         name->text = signal;
         args.push_back(name);

@@ -109,6 +109,10 @@ std::vector<module_decl *> parser::parse_source()
             has_no_implicit_nets_ = next().text == "nettype_none";
         } else if (at("module") || at("macromodule")) {
             modules.push_back(parse_module());
+        } else if (is_sv() && at("package")) {
+            packages_.push_back(parse_package());
+        } else if (is_sv() && accept(";")) {
+            continue;
         } else {
             error(std::format("expected 'module' before '{}'", peek().text));
             next();
@@ -135,10 +139,14 @@ module_decl *parser::parse_module()
     auto *m = arena_.make<module_decl>();
     m->loc = here();
     m->has_no_implicit_nets = has_no_implicit_nets_;
+    m->is_sv = is_sv();
     next();
     m->name = expect_name();
     std::vector<item> items;
     std::vector<std::string_view> order;
+    while (is_sv() && at("import")) {
+        parse_import(items);
+    }
     if (accept("#")) {
         parse_header_parameters(items);
     }
@@ -154,9 +162,17 @@ module_decl *parser::parse_module()
         }
     }
     expect("endmodule");
+    accept_label();
     m->items = hb::common::make_array<item>(arena_, items);
     m->port_order = hb::common::make_array<std::string_view>(arena_, order);
     return m;
+}
+
+void parser::accept_label()
+{
+    if (pos_ > 0 && tokens_[pos_ - 1].is_sv && accept(":")) {
+        expect_name();
+    }
 }
 
 void parser::parse_header_parameters(std::vector<item> &items)
@@ -166,8 +182,9 @@ void parser::parse_header_parameters(std::vector<item> &items)
     }
     while (!at(")") && peek().kind != token_kind::END) {
         std::size_t before = pos_;
+        bool is_local = is_sv() && accept("localparam");
         accept("parameter");
-        parse_parameters(items, false, true);
+        parse_parameters(items, is_local, true);
         if (!accept(",") && pos_ == before) {
             break;
         }
@@ -182,15 +199,20 @@ void parser::parse_port_list(std::vector<item> &items, std::vector<std::string_v
     while (!at(")") && peek().kind != token_kind::END) {
         std::size_t before = pos_;
         if (at("input") || at("output") || at("inout")) {
-            previous = parse_declaration_prefix();
+            previous = is_sv() ? parse_sv_prefix() : parse_declaration_prefix();
         }
         location loc = here();
         std::string_view name = expect_name();
         order.push_back(name);
+        range unpacked;
+        if (is_sv() && at("[")) {
+            unpacked = parse_dimension();
+        }
         if (previous.dir != direction::NONE) {
             auto *d = arena_.make<decl>(previous);
             d->name = name;
             d->loc = loc;
+            d->unpacked = unpacked;
             d->init = accept("=") ? parse_expression() : nullptr;
             item it;
             it.loc = loc;
@@ -227,7 +249,8 @@ void parser::parse_item(std::vector<item> &items)
 {
     if (peek().kind == token_kind::DIRECTIVE) {
         has_no_implicit_nets_ = next().text == "nettype_none";
-    } else if (parse_unsupported_item() || parse_generate_item(items) || accept(";")) {
+    } else if (parse_unsupported_item() || parse_generate_item(items) || accept(";") ||
+               (is_sv() && parse_sv_item(items))) {
         return;
     } else if (at("input") || at("output") || at("inout") || at("wire") || at("reg") ||
                at("integer")) {
@@ -318,13 +341,24 @@ void parser::parse_parameters(std::vector<item> &items, bool is_local, bool in_h
 {
     parameter prefix;
     prefix.is_local = is_local;
-    prefix.is_integer = accept("integer");
-    prefix.is_signed = accept("signed") || prefix.is_integer;
-    if (at("real") || at("time") || at("realtime")) {
+    if (at("real") || at("time") || at("realtime") || at("string") || at("type")) {
         error(std::format("'{}' parameters aren't supported", peek().text));
         next();
     }
-    prefix.packed = parse_range();
+    if (is_sv()) {
+        // 'parameter X = ..' and 'parameter signed [7:0] X' stay as in Verilog.
+        type_ref *type = parse_type();
+        bool is_plain = type->kind == type_kind::BITS && type->dims.empty() && !type->is_signed;
+        prefix.type = is_plain ? nullptr : type;
+    } else {
+        prefix.is_integer = accept("integer");
+        prefix.is_signed = accept("signed") || prefix.is_integer;
+        if (at("real") || at("time") || at("realtime")) {
+            error(std::format("'{}' parameters aren't supported", peek().text));
+            next();
+        }
+        prefix.packed = parse_range();
+    }
     while (true) {
         item it;
         it.kind = item_kind::PARAMETER;
@@ -332,11 +366,14 @@ void parser::parse_parameters(std::vector<item> &items, bool is_local, bool in_h
         auto *p = arena_.make<parameter>(prefix);
         p->loc = it.loc;
         p->name = expect_name();
+        if (is_sv() && at("[")) {
+            p->unpacked = parse_dimension();
+        }
         expect("=");
         p->value = parse_expression();
         it.param = p;
         items.push_back(it);
-        if (!at(",") || (in_header && at("parameter", 1))) {
+        if (!at(",") || (in_header && (at("parameter", 1) || at("localparam", 1)))) {
             return;
         }
         next();
@@ -370,7 +407,16 @@ void parser::parse_always(std::vector<item> &items)
     item it;
     it.kind = item_kind::ALWAYS;
     it.loc = here();
-    next();
+    std::string_view word = next().text;
+    if (word == "always_comb" || word == "always_latch") {
+        it.flavour = word == "always_comb" ? always_kind::COMB : always_kind::LATCH;
+        it.is_star = true;
+        it.body = parse_statement();
+        declare_locals(items);
+        items.push_back(it);
+        return;
+    }
+    it.flavour = word == "always_ff" ? always_kind::FF : always_kind::PLAIN;
     if (!expect("@")) {
         error("an 'always' without '@' is testbench code, which isn't converted");
         parse_statement();
@@ -423,9 +469,13 @@ std::span<connection> parser::parse_connections()
         c.loc = here();
         if (accept(".")) {
             c.name = expect_name();
-            expect("(");
-            c.value = at(")") ? nullptr : parse_expression();
-            expect(")");
+            if (tokens_[pos_ - 1].is_sv && !at("(")) { // '.name' for '.name(name)'
+                c.value = make(expr_kind::NAME, c.loc, c.name);
+            } else {
+                expect("(");
+                c.value = at(")") ? nullptr : parse_expression();
+                expect(")");
+            }
         } else if (!at(",")) {
             c.value = parse_expression();
         }

@@ -1,0 +1,2 @@
+range_o = 2'b01;
+range_o = 2'b10;

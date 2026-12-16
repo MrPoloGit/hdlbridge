@@ -1,4 +1,4 @@
-// ast.hpp - the Verilog syntax tree. Nodes live in an arena and point into it.
+// ast.hpp - the Verilog and SystemVerilog syntax tree. Nodes live in an arena and point into it.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
@@ -29,12 +29,22 @@ enum class expr_kind {
     TERNARY,     // a ? b : c
     CALL,        // text(args)
     SYSTEM_CALL, // $text(args)
+    // SystemVerilog only.
+    FILL,    // '0, '1, 'x or 'z; 'bits' is the one bit
+    PATTERN, // '{args}: 'keys' parallel, null for a positional item; text "default" for that key
+    CAST,    // a'(b): 'a' is the type's name or the size, 'b' the value
+    INSIDE,  // a inside {args}
+    RANGE,   // [a:b] in an 'inside' list
+    MEMBER,  // a.text: a struct field
+    STREAM,  // {<<a{args}} or {>>a{args}}: 'text' is the direction, a null 'a' is 1
 };
 
 struct expr {
     expr_kind kind = expr_kind::NAME;
     location loc;
-    std::string_view text; // a name, an operator or a string's text
+    std::string_view text;    // a name, an operator or a string's text
+    std::string_view package; // NAME, CALL: the 'pkg' of 'pkg::name'
+    std::span<expr *> keys;   // PATTERN only
     expr *a = nullptr;
     expr *b = nullptr;
     expr *c = nullptr;
@@ -55,6 +65,7 @@ enum class stmt_kind {
     FOR,
     WHILE,  // value is the condition, then_body the body
     REPEAT, // value is the count
+    RETURN, // value may be null
     EMPTY,
 };
 
@@ -87,12 +98,50 @@ struct stmt {
     stmt *else_body = nullptr;
     case_kind matching = case_kind::EXACT;
     bool is_full_case = false;
+    bool is_unique = false; // 'unique case' or 'priority case'
+    bool is_inside = false; // 'case (x) inside': items may be ranges and wildcards
     std::span<case_item> items;
 };
+
+struct type_ref;
 
 struct range {
     expr *msb = nullptr; // null when there is no range
     expr *lsb = nullptr;
+};
+
+struct struct_field {
+    std::string_view name;
+    location loc;
+    type_ref *type = nullptr;
+};
+
+struct enum_member {
+    std::string_view name;
+    location loc;
+    expr *value = nullptr; // null: one more than the member before
+};
+
+enum class type_kind {
+    BITS,   // 'logic', 'bit', 'reg', 'wire' or nothing, with its packed dimensions
+    ATOM,   // 'integer', 'int', 'shortint', 'longint' or 'byte'
+    NAMED,  // a typedef's name
+    STRUCT, // 'struct packed'
+    ENUM,
+};
+
+// A data type as written. SystemVerilog only; Verilog declarations use 'decl::packed'.
+struct type_ref {
+    type_kind kind = type_kind::BITS;
+    location loc;
+    std::string_view package; // NAMED: the 'pkg' of 'pkg::name'
+    std::string_view name;    // NAMED
+    bool is_signed = false;
+    int atom_width = 0;             // ATOM
+    std::span<range> dims;          // packed dimensions, the outermost first
+    type_ref *base = nullptr;       // ENUM: the type its values have; null for 'int'
+    std::span<struct_field> fields; // STRUCT, the first in the most significant bits
+    std::span<enum_member> members; // ENUM
 };
 
 enum class net_kind {
@@ -116,8 +165,9 @@ struct decl {
     direction dir = direction::NONE;
     bool is_signed = false;
     range packed;
-    range unpacked;       // a memory
-    expr *init = nullptr; // 'wire a = b' or 'reg q = 0'
+    range unpacked;                  // a memory
+    expr *init = nullptr;            // 'wire a = b' or 'reg q = 0'
+    struct type_ref *type = nullptr; // SystemVerilog; then 'packed' and 'is_signed' are unused
 };
 
 struct parameter {
@@ -127,7 +177,9 @@ struct parameter {
     bool is_signed = false;
     bool is_integer = false;
     range packed;
+    range unpacked; // an array of constants
     expr *value = nullptr;
+    type_ref *type = nullptr; // SystemVerilog
 };
 
 enum class edge_kind {
@@ -185,6 +237,15 @@ enum class item_kind {
     GENERATE_IF,
     GENERATE_FOR,
     GENERATE_BLOCK, // a bare 'begin .. end'
+    TYPEDEF,        // 'name' is the type's, 'type' what it stands for
+    IMPORT,         // 'name' is the package, 'member' the name imported or "*"
+};
+
+enum class always_kind {
+    PLAIN,
+    COMB,
+    FF,
+    LATCH,
 };
 
 struct item {
@@ -199,11 +260,20 @@ struct item {
     stmt *body = nullptr; // ALWAYS, INITIAL
     instance *inst = nullptr;
     routine *sub = nullptr;
-    std::string_view name; // GENVAR
+    std::string_view name;    // GENVAR, TYPEDEF, IMPORT
+    std::string_view member;  // IMPORT
+    type_ref *type = nullptr; // TYPEDEF
+    always_kind flavour = always_kind::PLAIN;
     // GENERATE_IF: 'value' is the condition. GENERATE_FOR: 'loop' holds start, test and step.
     stmt *loop = nullptr;
     generate_block *then_block = nullptr; // also the loop's and the bare block's body
     generate_block *else_block = nullptr;
+};
+
+struct package_decl {
+    std::string_view name;
+    location loc;
+    std::span<item> items;
 };
 
 struct module_decl {
@@ -211,6 +281,7 @@ struct module_decl {
     location loc;
     std::span<std::string_view> port_order;
     std::span<item> items;
+    bool is_sv = false;                // from a .sv file
     bool has_no_implicit_nets = false; // after `default_nettype none
 };
 

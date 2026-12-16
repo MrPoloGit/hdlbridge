@@ -140,13 +140,22 @@ void emit_assert(emitter &ctx, std::string &out, const hb::ir::stmt &s, int leve
            (is_fatal ? "1, " : "") + message + ");\n";
 }
 
+// A loop's bound as written after 'i <=' or 'i ='. From a Verilog source it may be 'N - 1' of
+// an unsigned parameter that is 0, which must end up below the counter, not above everything.
+std::string loop_bound(emitter &ctx, const hb::ir::expr &e)
+{
+    std::string text = emit_expr(ctx, e);
+    bool can_wrap = ctx.verilog && ctx.is_case_sensitive && e.kind != hb::ir::expr_kind::INT_CONST;
+    return can_wrap ? "$signed(" + text + ")" : text;
+}
+
 void emit_for(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool sequential, int level)
 {
     std::string var = ctx.resolve(ctx.loop_name(s.loop_var));
     std::string first =
-        s.loop_first_expr ? emit_expr(ctx, *s.loop_first_expr) : std::to_string(s.loop_first);
+        s.loop_first_expr ? loop_bound(ctx, *s.loop_first_expr) : std::to_string(s.loop_first);
     std::string last =
-        s.loop_last_expr ? emit_expr(ctx, *s.loop_last_expr) : std::to_string(s.loop_last);
+        s.loop_last_expr ? loop_bound(ctx, *s.loop_last_expr) : std::to_string(s.loop_last);
     std::string step = var + (s.loop_ascending ? "++" : "--");
     if (ctx.verilog) {
         step = std::format("{0} = {0} {1} 1", var, s.loop_ascending ? "+" : "-");
@@ -194,8 +203,13 @@ void emit_stmt_text(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool 
     case hb::ir::stmt_kind::FOR_LOOP:
         emit_for(ctx, out, s, sequential, level);
         return;
-    case hb::ir::stmt_kind::PROCEDURE_CALL: // only the Verilog front end makes these
-    case hb::ir::stmt_kind::WHILE_LOOP:
+    case hb::ir::stmt_kind::WHILE_LOOP: // only the Verilog front end makes one
+        out += ctx.indent(level) + "while (" + emit_condition(ctx, *s.value) + ") begin\n";
+        emit_stmts(ctx, out, s.body, sequential, level + 1);
+        out += ctx.indent(level) + "end\n";
+        return;
+    case hb::ir::stmt_kind::PROCEDURE_CALL:
+        ctx.fail("a task call reached the emitter; it should have been inlined");
         return;
     }
 }
@@ -284,26 +298,26 @@ std::string block_name(emitter &ctx, std::span<hb::ir::signal> locals,
     return std::format(" : hb_block_{}", ctx.process_blocks++);
 }
 
-void names_read(const hb::ir::expr *e, std::unordered_set<std::string> &out)
+void names_read(const emitter &ctx, const hb::ir::expr *e, std::unordered_set<std::string> &out)
 {
     if (!e) {
         return;
     }
     if (e->kind == hb::ir::expr_kind::NAME) {
-        out.insert(hb::common::to_lower(e->text));
+        out.insert(ctx.key(e->text));
     }
-    hb::ir::for_each_child(*e, [&](const hb::ir::expr &child) { names_read(&child, out); });
+    hb::ir::for_each_child(*e, [&](const hb::ir::expr &child) { names_read(ctx, &child, out); });
 }
 
 // The names read while choosing what a target is: the indexes of `v[i]` or `v[i +: 4]`, not `v`.
-void target_reads(const hb::ir::expr *e, std::unordered_set<std::string> &out)
+void target_reads(const emitter &ctx, const hb::ir::expr *e, std::unordered_set<std::string> &out)
 {
     while (e && e->kind != hb::ir::expr_kind::NAME) {
         if (e->kind == hb::ir::expr_kind::INDEX) {
-            names_read(e->b, out);
+            names_read(ctx, e->b, out);
         }
-        names_read(e->slice_lo_expr, out);
-        names_read(e->slice_hi_expr, out);
+        names_read(ctx, e->slice_lo_expr, out);
+        names_read(ctx, e->slice_hi_expr, out);
         e = e->a;
     }
 }
@@ -315,26 +329,26 @@ bool reads_signals(const emitter &ctx, const hb::ir::process &p)
     hb::ir::for_each_stmt(p.body, [&](const hb::ir::stmt &s) {
         for (const hb::ir::expr *e :
              {s.index, s.value, s.selector, s.loop_first_expr, s.loop_last_expr}) {
-            names_read(e, names);
+            names_read(ctx, e, names);
         }
-        target_reads(s.target_expr, names);
+        target_reads(ctx, s.target_expr, names);
         for (const hb::ir::if_branch &b : s.branches) {
-            names_read(b.condition, names);
+            names_read(ctx, b.condition, names);
         }
         for (const hb::ir::case_choice &c : s.cases) {
             for (const hb::ir::expr *value : c.values) {
-                names_read(value, names);
+                names_read(ctx, value, names);
             }
         }
         for (const hb::ir::expr *arg : s.assert_args) {
-            names_read(arg, names);
+            names_read(ctx, arg, names);
         }
         if (s.kind == hb::ir::stmt_kind::FOR_LOOP) {
-            names.erase(hb::common::to_lower(s.loop_var));
+            names.erase(ctx.key(s.loop_var));
         }
     });
     for (const hb::ir::signal &local : p.locals) {
-        names.erase(hb::common::to_lower(local.name));
+        names.erase(ctx.key(local.name));
     }
     return std::any_of(names.begin(), names.end(),
                        [&](const std::string &n) { return !ctx.constants.contains(n); });
@@ -373,16 +387,24 @@ std::string emit_memory_images(emitter &ctx, std::span<const hb::ir::signal> sig
         if (s.init_values.empty()) {
             continue;
         }
-        if (s.init_values[0]->kind == hb::ir::expr_kind::PATTERN || s.kind.array_left_expr ||
-            s.kind.array_right_expr) {
+        bool is_pattern = s.init_values[0] && s.init_values[0]->kind == hb::ir::expr_kind::PATTERN;
+        if (is_pattern || s.kind.array_left_expr || s.kind.array_right_expr) {
             ctx.fail(std::format("the initial value of '{}' is not a plain list of words, which "
                                  "Verilog output needs",
                                  s.name));
             continue;
         }
+        if (s.kind.array_depth == 0) {
+            out += ctx.indent(1) + std::format("initial {} = {};\n\n", ctx.ref(s.name),
+                                               emit_expr(ctx, *s.init_values[0]));
+            continue;
+        }
         out += ctx.indent(1) + "initial begin\n";
         int step = s.kind.array_descending ? -1 : 1;
         for (std::size_t i = 0; i < s.init_values.size(); ++i) {
+            if (!s.init_values[i]) {
+                continue; // no value given for this word
+            }
             out += ctx.indent(2) + std::format("{}[{}] = {};\n", ctx.ref(s.name),
                                                s.kind.array_left + step * static_cast<int>(i),
                                                emit_expr(ctx, *s.init_values[i]));
@@ -425,26 +447,26 @@ std::string emit_generate(emitter &ctx, const hb::ir::generate &g)
                 step = std::format("{0} = {0} {1} 1", var, g.ascending ? "+" : "-");
             }
             head += std::format("for ({}{} = {}; {} {} {}; {}) ", ctx.verilog ? "" : "genvar ", var,
-                                emit_expr(ctx, *g.first), var,
-                                g.ascending ? "<=" : ">=", emit_expr(ctx, *g.last), step);
+                                loop_bound(ctx, *g.first), var,
+                                g.ascending ? "<=" : ">=", loop_bound(ctx, *g.last), step);
         } else if (arm.condition) {
             head += "if (" + emit_expr(ctx, *arm.condition) + ") ";
         } else if (i == 0) {
             head += "if (1) ";
         }
         out += head;
-        out += "begin : " + label + "\n";
+        out += "begin : " + (arm.label.empty() ? label : ctx.resolve(arm.label)) + "\n";
 
         auto outer = ctx.declared;
         auto outer_genvars = ctx.genvars; // those declared inside this block go with it
         if (!g.genvar.empty()) {
             ctx.declare(g.genvar);
-            ctx.active_genvars.push_back(hb::common::to_lower(g.genvar));
+            ctx.active_genvars.push_back(ctx.key(g.genvar));
         }
         std::string body;
         for (const hb::ir::localparam &p : arm.body.localparams) {
             ctx.declare(p.name);
-            ctx.constants.insert(hb::common::to_lower(p.name));
+            ctx.constants.insert(ctx.key(p.name));
             body += ctx.indent(1) + std::format("localparam {} = {};\n",
                                                 emit_decl(ctx, p.kind, p.name, net_role::PARAM),
                                                 emit_expr(ctx, *p.value));

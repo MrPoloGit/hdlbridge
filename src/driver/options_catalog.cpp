@@ -157,6 +157,15 @@ const std::vector<catalog_entry> &vsv_input_catalog()
 }
 
 // The 'V and SV input' values the Verilog front end can act on; false for any other.
+// Whether the run reads Verilog: its extensions say so, or the target can't be anything else.
+bool reads_verilog(const options &opts)
+{
+    return opts.to == target_language::VHDL ||
+           std::ranges::all_of(opts.inputs, [](const std::string &input) {
+               return input.ends_with(".v") || input.ends_with(".sv");
+           });
+}
+
 bool resolve_verilog(std::string_view key, std::string_view value, hb::verilog::lower_options &out)
 {
     using hb::verilog::initial_style;
@@ -351,7 +360,7 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         bool is_verilog_row =
             std::any_of(vsv_input_catalog().begin(), vsv_input_catalog().end(),
                         [&](const catalog_entry &row) { return row.key == kv.key; });
-        if (is_verilog_row && opts.to == target_language::VHDL &&
+        if (is_verilog_row && reads_verilog(opts) &&
             resolve_verilog(kv.key, kv.value, out.verilog)) {
             continue;
         }

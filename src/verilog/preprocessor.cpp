@@ -181,18 +181,68 @@ void preprocessor::define_macro(const std::vector<token> &in, std::size_t &i)
     std::string name(in[++i].text);
     macro m;
     if (on_line(i + 1) && in[i + 1].text == "(" && !in[i + 1].has_space_before) {
-        m.has_parameters = true;
-        for (++i; on_line(i + 1) && in[i + 1].text != ")"; ++i) {
-            if (in[i + 1].kind == token_kind::IDENTIFIER) {
-                m.parameters.push_back(in[i + 1].text);
-            }
-        }
-        ++i;
+        define_parameters(in, i, m);
     }
     while (on_line(i + 1)) {
         m.body.push_back(in[++i]);
     }
     macros_.insert_or_assign(std::move(name), std::move(m));
+}
+
+// "(a, b = text)" after a macro's name, leaving `i` on the closing parenthesis.
+void preprocessor::define_parameters(const std::vector<token> &in, std::size_t &i, macro &m)
+{
+    int line = in[i].logical_line;
+    auto on_line = [&](std::size_t at) {
+        return in[at].kind != token_kind::END && in[at].logical_line == line;
+    };
+    m.has_parameters = true;
+    int depth = 0;
+    bool in_default = false;
+    for (++i; on_line(i + 1); ++i) {
+        const token &t = in[i + 1];
+        std::string_view text = t.kind == token_kind::PUNCT ? t.text : std::string_view{};
+        if (depth == 0 && text == ")") {
+            break;
+        }
+        depth += text == "(" || text == "[" || text == "{" ? 1 : 0;
+        depth -= text == ")" || text == "]" || text == "}" ? 1 : 0;
+        if (depth == 0 && text == ",") {
+            in_default = false;
+        } else if (in_default) {
+            m.defaults.back().push_back(t);
+        } else if (depth == 0 && text == "=" && !m.parameters.empty()) {
+            in_default = true;
+            m.has_default.back() = true;
+        } else if (t.kind == token_kind::IDENTIFIER) {
+            m.parameters.push_back(t.text);
+            m.defaults.emplace_back();
+            m.has_default.push_back(false);
+        }
+    }
+    ++i;
+}
+
+// Fills in the arguments a use leaves out or leaves empty. False if one has no default.
+bool preprocessor::bind_arguments(const macro &m, std::vector<std::vector<token>> &arguments)
+{
+    if (m.parameters.empty()) {
+        return arguments.size() == 1;
+    }
+    if (arguments.size() > m.parameters.size()) {
+        return false;
+    }
+    for (std::size_t k = 0; k < m.parameters.size(); ++k) {
+        if (k >= arguments.size() && !m.has_default[k]) {
+            return false;
+        }
+        if (k >= arguments.size()) {
+            arguments.push_back(m.defaults[k]);
+        } else if (arguments[k].empty() && m.has_default[k]) {
+            arguments[k] = m.defaults[k];
+        }
+    }
+    return true;
 }
 
 void preprocessor::include(const std::vector<token> &in, std::size_t &i, std::vector<token> &out)
@@ -248,6 +298,34 @@ bool preprocessor::read_arguments(const std::vector<token> &in, std::size_t &i,
     return false;
 }
 
+// '``' glues the tokens beside it into one name; `"..`" makes a string of what is between.
+void preprocessor::join(std::vector<token> &body)
+{
+    auto is_mark = [](const token &t, std::string_view mark) {
+        return t.kind == token_kind::DIRECTIVE && t.text == mark;
+    };
+    std::vector<token> out;
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        if (is_mark(body[i], "`") && !out.empty() && i + 1 < body.size()) {
+            token &left = out.back();
+            left.text = keep(std::string(left.text) + std::string(body[++i].text));
+        } else if (is_mark(body[i], "\"")) {
+            token text = body[i];
+            text.kind = token_kind::STRING;
+            std::string made;
+            for (++i; i < body.size() && !is_mark(body[i], "\""); ++i) {
+                made += (made.empty() || !body[i].has_space_before ? "" : " ");
+                made += body[i].text;
+            }
+            text.text = keep(made);
+            out.push_back(text);
+        } else {
+            out.push_back(body[i]);
+        }
+    }
+    body = std::move(out);
+}
+
 void preprocessor::expand(const std::vector<token> &in, std::size_t &i, std::vector<token> &out)
 {
     const token use = in[i];
@@ -258,8 +336,7 @@ void preprocessor::expand(const std::vector<token> &in, std::size_t &i, std::vec
     }
     const macro m = found->second;
     std::vector<std::vector<token>> arguments;
-    if (m.has_parameters && (!read_arguments(in, i, arguments) ||
-                             arguments.size() != std::max<std::size_t>(m.parameters.size(), 1))) {
+    if (m.has_parameters && (!read_arguments(in, i, arguments) || !bind_arguments(m, arguments))) {
         error(use, std::format("`{} takes {} argument(s)", use.text, m.parameters.size()));
         return;
     }
@@ -274,6 +351,7 @@ void preprocessor::expand(const std::vector<token> &in, std::size_t &i, std::vec
             body.push_back(t);
         }
     }
+    join(body);
     // Expanded tokens are placed where the macro was used.
     for (token &t : body) {
         t.file = use.file;

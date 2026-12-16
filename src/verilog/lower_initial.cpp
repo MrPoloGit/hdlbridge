@@ -227,6 +227,7 @@ void lowerer::lower_initial(const stmt &s)
     case stmt_kind::TASK_CALL:
     case stmt_kind::WHILE:
     case stmt_kind::REPEAT:
+    case stmt_kind::RETURN:
         error(s.loc, "this isn't supported in an 'initial' block");
         break;
     }

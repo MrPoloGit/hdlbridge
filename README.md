@@ -4,7 +4,7 @@ A lightweight command-line converter between VHDL, Verilog, and SystemVerilog.
 
 ## Goals
 
-- Readable output that keeps your names and comments (SystemVerilog input may lose some depending on how I handle this)
+- Readable output that keeps your names and comments (SystemVerilog input going to Verilog loses its types)
 - Clear errors instead of guessed logic
 - Same input and options, same output
 - FPGA and ASIC use
@@ -17,8 +17,8 @@ A lightweight command-line converter between VHDL, Verilog, and SystemVerilog.
 | Verilog | VHDL |
 | SystemVerilog | Verilog, VHDL |
 
-VHDL to SystemVerilog comes first. SystemVerilog input goes through
-[sv2v](https://github.com/zachjs/sv2v), which is currently the plan. Only synthesizable RTL is converted, not testbenches.
+VHDL to SystemVerilog comes first. Every reader is hdlbridge's own. SystemVerilog to VHDL is not
+built yet. Only synthesizable RTL is converted, not testbenches.
 
 ## Usage
 
@@ -28,6 +28,9 @@ hdlbridge --to sv --top-module top pkg.vhd top.vhd -o out/
 
 # VHDL to Verilog-2005; record and array ports as one port per field or element
 hdlbridge --to verilog --opt record=flatten --opt array-port=split pkg.vhd top.vhd -o out/
+
+# SystemVerilog to Verilog-2005
+hdlbridge --to verilog -D SYNTHESIS -I include pkg.sv top.sv -o out/
 
 # Verilog to VHDL
 hdlbridge --to vhdl --std 08 top.v -o out/
@@ -55,6 +58,20 @@ A message built from VHDL strings loses those pieces (Verilog has no string to b
 with a `STRINGMSG` warning; a string function used anywhere else is an error. A generic with no
 default gets `= 0`, since Verilog requires one.
 
+## SystemVerilog to Verilog-2005
+
+One `.v` per module; packages are not written. A package's constants and functions are copied
+into the modules that use them, enum names become `localparam`s, and packed structs and
+multi-dimensional arrays become vectors read by part-select (the first field in the top bits).
+An unpacked array that is a port, or is used as a whole, becomes one vector too; a port needs
+`--opt array-port=flatten` for that. Tasks are inlined. Assertions are dropped with a warning.
+
+Refused with an error: interfaces, unions, classes, unpacked structs and `inside` or patterns
+where the type isn't known. Some things are written out for one set of parameter values and checked at elaboration, such as
+`{<<8{x}}`.
+
+`.v` files can go to `--to verilog` as well, which rewrites them through the same path.
+
 ## Verilog to VHDL
 
 One `.vhd` per module, VHDL-2008 unless `--std 93`. Parameters stay generics, and `-G` changes
@@ -75,16 +92,18 @@ Behaviour to know about, each with a warning:
 
 ## Testing on real cores
 
-[NEORV32](https://github.com/stnolting/neorv32) (VHDL) and
-[PicoRV32](https://github.com/YosysHQ/picorv32) (Verilog) are submodules under `submodules/`,
+[NEORV32](https://github.com/stnolting/neorv32) (VHDL),
+[PicoRV32](https://github.com/YosysHQ/picorv32) (Verilog) and
+[Ibex](https://github.com/lowRISC/ibex) (SystemVerilog) are submodules under `submodules/`,
 pinned to the commits the checks expect. Their licenses are their own.
 
 ```
 make neorv32     # fetches the submodule on first use
 make picorv32
+make ibex
 ```
 
-Both need [oss-cad-suite](https://github.com/YosysHQ/oss-cad-suite-build) on `PATH` and are slow.
+All need [oss-cad-suite](https://github.com/YosysHQ/oss-cad-suite-build) on `PATH` and are slow.
 
 ## License
 

@@ -56,7 +56,7 @@ hb::ir::expr *lowerer::lower_index(const expr &e, const amount &low, const amoun
     bool can_be_outside = !low.is_constant() || !high.is_constant() || low.value != 0 ||
                           !type.width.is_constant() || type.width.value > 30 ||
                           (1LL << type.width.value) - 1 > high.value;
-    if (can_be_outside) {
+    if (can_be_outside && !options_.to_verilog) { // Verilog output does what its source did
         warn(e.loc,
              "this index can leave the declared range: Verilog then reads x and writes nothing, "
              "but a VHDL simulation stops",
@@ -123,7 +123,9 @@ hb::ir::expr *lowerer::lower_select(const expr &e)
 hb::ir::expr *lowerer::lower_part(const expr &e, hb::ir::expr *base, const symbol &s)
 {
     amount width = select_type(e).width;
-    if (width.value <= 0) {
+    // A width that uses a parameter or genvar may be empty only for the values tried here:
+    // Verilog elaborates it for the real ones, as it did the source.
+    if (width.value <= 0 && (!options_.to_verilog || width.is_constant())) {
         error(e.loc, "this part-select runs the wrong way for the signal's range");
         return base;
     }
@@ -145,21 +147,32 @@ hb::ir::expr *lowerer::lower_part(const expr &e, hb::ir::expr *base, const symbo
         if (!high.is_constant() || !low.is_constant()) {
             part->slice_hi_expr = amount_tree(high);
             part->slice_lo_expr = amount_tree(low);
+            // A loop variable may be in there, which Verilog only takes in the '+:' form.
+            if (!is_range && width.is_constant()) {
+                part->indexed_width = static_cast<int>(width.value);
+            } else if (!is_range) {
+                part->indexed_width_expr = amount_tree(width);
+            }
         }
         return part;
     }
-    if (!span.is_constant()) {
-        error(e.loc, "a moving part-select can't have a width that depends on a parameter");
-    }
     hb::ir::expr *start = lower_own(*e.b);
-    warn(e.loc, "a VHDL simulation stops if this moving part-select leaves the signal", "INDEX");
+    if (!options_.to_verilog) {
+        warn(e.loc, "a VHDL simulation stops if this moving part-select leaves the signal",
+             "INDEX");
+    }
     auto *other = arena_.make<hb::ir::expr>(); // start + span, as an integer
     other->kind = ir_kind::BINARY;
     other->bop = is_down ? hb::ir::binary_op::SUB : hb::ir::binary_op::ADD;
     other->a = start;
-    other->b = integer_constant(span.value);
+    other->b = span.is_constant() ? integer_constant(span.value) : amount_tree(span);
     part->slice_hi_expr = is_down ? start : other;
     part->slice_lo_expr = is_down ? other : start;
+    if (span.is_constant()) {
+        part->indexed_width = static_cast<int>(span.value) + 1;
+    } else {
+        part->indexed_width_expr = amount_tree(width);
+    }
     return part;
 }
 
