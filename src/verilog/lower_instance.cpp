@@ -70,33 +70,58 @@ bool match_connections(std::span<const connection> connections,
 
 } // namespace
 
+// What this module's parameters and signals are with 'values' set, ending at parameter 'last'.
+void lowerer::declare_as_child(const std::map<std::string_view, amount> &values,
+                               const parameter *last)
+{
+    collect_routines(module_.items);
+    for (const item &it : module_.items) {
+        if (it.kind == item_kind::PARAMETER) {
+            // Left alone, a public parameter has its default here, not an unknown value.
+            auto found = values.find(it.param->name);
+            bool is_needed = !it.param->is_local && wide_parameter(*it.param) == 0;
+            if (is_needed && it.param->packed.msb) {
+                amount width =
+                    add(subtract(evaluate(*it.param->packed.msb), evaluate(*it.param->packed.lsb)),
+                        constant_amount(1));
+                is_needed = width.is_constant() && width.value <= 63;
+            }
+            amount value = is_needed ? evaluate(*it.param->value) : constant_amount(0);
+            if (found != values.end()) {
+                value = found->second;
+            }
+            declare_parameter(*it.param, it.param->is_local ? nullptr : &value);
+            if (it.param == last) {
+                return;
+            }
+        } else if (it.kind == item_kind::DECL) {
+            declare_signal(*it.declaration);
+        }
+    }
+}
+
+// The width of the child's parameter 'p', whose range may name the parameters set before it;
+// none for one that is an integer.
+std::optional<amount>
+lowerer::child_parameter_width(const module_decl &child,
+                               const std::map<std::string_view, amount> &values, const parameter &p)
+{
+    lowerer inner(arena_, diagnostics_, modules_, child, options_);
+    inner.declare_as_child(values, &p);
+    const symbol *s = inner.find(p.name);
+    if (!s || s->is_integer) {
+        return std::nullopt;
+    }
+    return s->width;
+}
+
 // The child's port widths, in this module's terms: its parameters as this instance sets them.
 bool lowerer::child_ports(const module_decl &child,
                           const std::map<std::string_view, amount> &values,
                           std::map<std::string_view, port_shape> &out)
 {
     lowerer inner(arena_, diagnostics_, modules_, child, options_);
-    inner.collect_routines(child.items);
-    for (const item &it : child.items) {
-        if (it.kind == item_kind::PARAMETER) {
-            // Left alone, a public parameter has its default here, not an unknown value.
-            auto found = values.find(it.param->name);
-            bool is_needed = !it.param->is_local && wide_parameter(*it.param) == 0;
-            if (is_needed && it.param->packed.msb) {
-                amount width = add(subtract(inner.evaluate(*it.param->packed.msb),
-                                            inner.evaluate(*it.param->packed.lsb)),
-                                   constant_amount(1));
-                is_needed = width.is_constant() && width.value <= 63;
-            }
-            amount value = is_needed ? inner.evaluate(*it.param->value) : constant_amount(0);
-            if (found != values.end()) {
-                value = found->second;
-            }
-            inner.declare_parameter(*it.param, it.param->is_local ? nullptr : &value);
-        } else if (it.kind == item_kind::DECL) {
-            inner.declare_signal(*it.declaration);
-        }
-    }
+    inner.declare_as_child(values, nullptr);
     for (std::string_view name : child.port_order) {
         const symbol *s = inner.find(name);
         if (!s || s->dir == direction::NONE) {
@@ -175,10 +200,16 @@ bool lowerer::lower_generics(const item &it, const module_decl &child,
         }
         values[p->name] = evaluate(value);
         hb::ir::expr *actual = nullptr;
-        if (p->packed.msb && p->packed.msb->kind == expr_kind::NUMBER) {
-            amount width = add(subtract(evaluate(*p->packed.msb), evaluate(*p->packed.lsb)),
-                               constant_amount(1));
-            actual = assigned_value(value, width);
+        // VHDL's actual has the formal's type: its width, whatever the value's own is.
+        std::optional<amount> typed;
+        if (!options_.to_verilog) {
+            typed = child_parameter_width(child, values, *p);
+        } else if (p->packed.msb && p->packed.msb->kind == expr_kind::NUMBER) {
+            typed = add(subtract(evaluate(*p->packed.msb), evaluate(*p->packed.lsb)),
+                        constant_amount(1));
+        }
+        if (typed) {
+            actual = assigned_value(value, *typed);
         } else if (options_.to_verilog && p->packed.msb && value.kind == expr_kind::NUMBER) {
             // Its own size says it all: a decimal integer would be cut at 32 bits.
             actual = assigned_value(value, self_type(value).width);

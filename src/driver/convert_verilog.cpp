@@ -33,20 +33,6 @@ std::set<std::string> files_with_errors(const hb::common::diagnostic_engine &dia
     return files;
 }
 
-// A module is only written if every module it instantiates, however deep, converted too.
-void drop_incomplete(hb::emit::ir_modules &modules)
-{
-    bool is_dropping = true;
-    while (is_dropping) {
-        is_dropping =
-            std::erase_if(modules, [&](const auto &entry) {
-                return std::any_of(
-                    entry.second->instances.begin(), entry.second->instances.end(),
-                    [&](const hb::ir::instance &i) { return !modules.contains(i.module_name); });
-            }) != 0;
-    }
-}
-
 // The top module and everything it instantiates, however deep, or in a generate.
 void collect_used(std::span<const hb::verilog::item> items, const hb::verilog::module_map &modules,
                   std::set<std::string_view> &used)
@@ -352,7 +338,7 @@ bool convert_verilog(const options &opts, const resolved_settings &settings,
             lowered.emplace(ir->name, ir);
         }
     }
-    drop_incomplete(lowered);
+    hb::emit::drop_incomplete(lowered);
     hb::emit::style_options style;
     style.indent_width = settings.indent_width;
     style.indent_char = settings.indent_char;

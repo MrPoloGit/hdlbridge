@@ -197,7 +197,10 @@ std::optional<long long> verilog_lowerer::name_width(const expr *e)
         kind->width_hi_expr || !kind->width_expr.empty()) {
         return std::nullopt;
     }
-    return kind->is_char ? 8 : kind->width;
+    if (kind->is_char) {
+        return 8;
+    }
+    return kind->width == 0 ? 32 : kind->width; // no width of its own: an 'integer'
 }
 
 std::optional<long long> verilog_lowerer::index_width(const expr *e)

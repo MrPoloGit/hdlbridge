@@ -350,10 +350,13 @@ const hb::ir::function *lowerer::lower_function(std::string_view name, location 
         symbol &made = names.bind(local->name, temporary(local->name, *local));
         process_locals_.push_back(signal_of(made));
     }
+    // VHDL declares the function outside any generate block, where its constants aren't known.
+    bool outer_expands = std::exchange(expands_, expands_ || !options_.to_verilog);
     std::vector<hb::ir::stmt *> body;
     expression_type result_type{result.width, result.is_signed};
     const expression_type *outer_result = std::exchange(result_, &result_type);
     lower_function_body(r, body);
+    expands_ = outer_expands;
     result_ = outer_result;
     // One that only ever uses 'return' never needs the variable of its own name.
     if (!body.empty() && body.back()->kind == hb::ir::stmt_kind::RETURN_STMT &&

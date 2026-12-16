@@ -106,7 +106,7 @@ const std::vector<catalog_entry> &conv_catalog()
          {"flatten", "split", "error"},
          "error",
          "Verilog output has no array ports; 'flatten' makes one a single vector and 'split' one "
-         "port per element"},
+         "port per element. SystemVerilog to VHDL takes 'flatten' too"},
         // General
         {"keyword-name", {"escape", "suffix"}, "escape", ""},
         {"helpers",
@@ -317,10 +317,11 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
             continue;
         }
         if (kv.key == "array-port" && (kv.value == "flatten" || kv.value == "split")) {
-            if (opts.to != target_language::VERILOG) {
-                errors.push_back(std::format("--opt array-port={}: only Verilog output has array "
-                                             "ports to change",
-                                             kv.value));
+            // VHDL output takes 'flatten' for SystemVerilog's array ports.
+            bool is_vhdl_flatten = opts.to == target_language::VHDL && kv.value == "flatten";
+            if (opts.to != target_language::VERILOG && !is_vhdl_flatten) {
+                errors.push_back(
+                    std::format("--opt array-port={}: not available for this output", kv.value));
             }
             out.flatten_array_ports = kv.value == "flatten";
             out.split_array_ports = kv.value == "split";

@@ -59,13 +59,10 @@ inline conversion convert(std::string_view source, const hb::verilog::lower_opti
         }
     }
     conversion out;
+    hb::emit::drop_incomplete(lowered);
     for (const hb::verilog::module_decl *m : parsed) {
         auto found = lowered.find(m->name);
-        bool has_children =
-            found != lowered.end() &&
-            std::all_of(found->second->instances.begin(), found->second->instances.end(),
-                        [&](const auto &i) { return lowered.contains(i.module_name); });
-        if (has_children) {
+        if (found != lowered.end()) {
             out.vhdl += hb::emit::emit_vhdl(*found->second, "test.v", lowered, nullptr, style);
         }
     }

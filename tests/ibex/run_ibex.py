@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # run_ibex.py - converts the Ibex core to Verilog and proves it, module by module.
 # SPDX-License-Identifier: Apache-2.0
-"""Converts submodules/ibex, compiles the output with Icarus, and proves each module against its
-SystemVerilog as yosys-slang reads it; a planted bug must be caught. NOTRUN is never a pass.
-Needs yosys, eqy and iverilog on PATH."""
+"""Converts submodules/ibex to Verilog or VHDL, compiles the output with Icarus or GHDL, and proves
+each module against its SystemVerilog as yosys-slang reads it; a planted bug must be caught.
+NOTRUN is never a pass. Needs yosys, eqy, and iverilog or ghdl on PATH."""
 
 from __future__ import annotations
 
@@ -20,6 +20,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "tests" / "equiv"))
+from run_equiv_v import analysis_order  # noqa: E402
 PRIM = "vendor/lowrisc_ip/ip/prim/rtl"
 INCLUDES = [PRIM, "vendor/lowrisc_ip/dv/sv/dv_utils"]
 PACKAGES = ["rtl/ibex_pkg.sv", "rtl/ibex_cheriot_pkg.sv", f"{PRIM}/prim_util_pkg.sv",
@@ -56,8 +59,7 @@ memory_collect
 memory_map
 
 [gate]
-read_verilog -defer {outputs}
-{gate_parameters}prep -top {module}
+{gate_read}
 flatten
 prep -top {module}
 memory_collect
@@ -104,18 +106,30 @@ equiv_status -assert
 
 # The output as Yosys's own Verilog reader elaborates it, flattened.
 ELABORATE = """\
-read_verilog -defer {outputs}
-{gate_parameters}prep -top {module}
+{gate_read}
 flatten
 prep -top {module}
-write_json gate.json
+{map_memories}write_json gate.json
 design -reset
 plugin -i slang
 read_slang {flags} {sources} --top {module} {gold_parameters}
 prep -top {module}
 flatten
-write_json gold.json
+{map_memories}write_json gold.json
 """
+
+
+def read_gate(module: str, outputs: list[Path]) -> str:
+    """The commands that read the output and elaborate `module` with its parameters."""
+    settings = PARAMETERS.get(module, {})
+    if outputs[0].suffix == ".v":
+        sets = "".join(f"chparam -set {k} {v} {module}\n" for k, v in settings.items())
+        files = " ".join(str(p) for p in outputs)
+        return f"read_verilog -defer {files}\n{sets}prep -top {module}"
+    # A generic of a SystemVerilog 'int unsigned' is a 32-bit vector, set by its bits.
+    sets = "".join(f"-g{k}={int(v):032b} " for k, v in settings.items())
+    files = " ".join(str(p) for p in analysis_order(outputs))
+    return f"plugin -i ghdl\nghdl --std=08 --latches {sets}{files} -e {module}\nprep -top {module}"
 
 
 def elaborate_gate(values: dict[str, str], outputs: list[Path], work: Path, timeout: int,
@@ -129,18 +143,24 @@ def elaborate_gate(values: dict[str, str], outputs: list[Path], work: Path, time
         return errors[0][:160] if errors else output[-160:]
     labels = {label for p in outputs for label in re.findall(r"begin : (genblk\d+)", p.read_text())}
     netlist = work / "gate.json"
-    design = json.loads(re.sub(r"\b(genblk\d+)\.",
-                               lambda m: m[0] if m[1] in labels else "", netlist.read_text()))
+    is_verilog = outputs[0].suffix == ".v"
+    text = netlist.read_text()
+    if is_verilog:
+        text = re.sub(r"\b(genblk\d+)\.", lambda m: m[0] if m[1] in labels else "", text)
+    design = json.loads(text)
     gold = json.loads((work / "gold.json").read_text())["modules"][values["module"]]["netnames"]
     for module in design["modules"].values():
-        join_words(module["netnames"], gold)
+        # An unpacked array has its first word on top; a VHDL vector's RAM has word 0 lowest.
+        join_words(module["netnames"], gold, is_verilog)
+        if not is_verilog:
+            split_words(module["netnames"], gold)
     netlist.write_text(json.dumps(design))
     return ""
 
 
-def join_words(netnames: dict, gold: dict) -> None:
-    """slang may hold an unpacked array of registers as one vector where Yosys has words 'a[0]'.
-    Adds 'a' over the words, word 0 highest as for '[0:N-1]': induction has to prove it equal."""
+def join_words(netnames: dict, gold: dict, first_on_top: bool) -> None:
+    """slang may hold an array of registers as one vector where the output's reader has words
+    'a[0]'. Adds 'a' over the words in the given order: induction has to prove it equal."""
     words: dict[str, dict[int, list]] = {}
     for name, net in netnames.items():
         if found := re.fullmatch(r"(.*)\[(\d+)\]", name):
@@ -148,9 +168,27 @@ def join_words(netnames: dict, gold: dict) -> None:
     for base, parts in words.items():
         only_whole = base in gold and f"{base}[0]" not in gold
         if only_whole and base not in netnames and sorted(parts) == list(range(len(parts))):
-            bits = [bit for index in sorted(parts, reverse=True) for bit in parts[index]]
+            bits = [bit for index in sorted(parts, reverse=first_on_top) for bit in parts[index]]
             kept = {"keep": "1".rjust(32, "0")}  # or 'opt_clean -purge' drops the second name
             netnames[base] = {"hide_name": 0, "bits": bits, "attributes": kept}
+
+
+def split_words(netnames: dict, gold: dict) -> None:
+    """GHDL holds a VHDL array as one vector, word 0 highest, where slang's memory has words.
+    Names each word 'a[i]' over its bits: induction has to prove it equal."""
+    for name, net in list(netnames.items()):
+        first = gold.get(f"{name}[0]")
+        if name in gold or first is None:
+            continue
+        width, bits = len(first["bits"]), net["bits"]
+        count = len(bits) // width
+        if count * width != len(bits):
+            continue
+        for index in range(count):
+            low = (count - 1 - index) * width
+            kept = {"keep": "1".rjust(32, "0")}
+            netnames[f"{name}[{index}]"] = {"hide_name": 0, "bits": bits[low:low + width],
+                                            "attributes": kept}
 
 
 def gold_copy(ibex: Path, into: Path) -> list[str]:
@@ -206,13 +244,13 @@ def run(command: list[str], cwd: Path, timeout: int,
     return process.returncode, output
 
 
-def convert(binary: Path, ibex: Path, outdir: Path) -> list[Path]:
-    command = [str(binary), "--to", "verilog", "--opt", "array-port=flatten", "-DSYNTHESIS",
+def convert(binary: Path, ibex: Path, outdir: Path, to: str) -> list[Path]:
+    command = [str(binary), "--to", to, "--opt", "array-port=flatten", "-DSYNTHESIS",
                *(f"-I{ibex / name}" for name in INCLUDES), "-o", str(outdir), *sources(ibex)]
     code, output = run(command, outdir.parent, 600)
     if code != 0:
         raise RuntimeError(f"hdlbridge failed:\n{output[-6000:]}")
-    return sorted(outdir.glob("*.v"))
+    return sorted(outdir.glob("*.v" if to == "verilog" else "*.vhd"))
 
 
 def prove(module: str, ibex: Path, outputs: list[Path], work: Path, timeout: int,
@@ -222,11 +260,11 @@ def prove(module: str, ibex: Path, outputs: list[Path], work: Path, timeout: int
     work.mkdir(parents=True)
     values = {"module": module, "flags": flags,
               "sources": " ".join(gold_copy(ibex, work / "gold")),
-              "outputs": " ".join(str(p) for p in outputs)}
+              "gate_read": read_gate(module, outputs),
+              # GHDL infers a RAM from a vector written word by word, which has no net names.
+              "map_memories": "" if outputs[0].suffix == ".v" else "memory_collect\nmemory_map\n"}
     settings = PARAMETERS.get(module, {})
     values["gold_parameters"] = " ".join(f"-G {k}={v}" for k, v in settings.items())
-    values["gate_parameters"] = "".join(f"chparam -set {k} {v} {module}\n"
-                                        for k, v in settings.items())
     if problem := elaborate_gate(values, outputs, work, timeout, memory):
         return f"NOTRUN ({problem})"
     (work / "induct.ys").write_text(INDUCTION.format(**values))
@@ -252,6 +290,7 @@ def main() -> int:
     signal.signal(signal.SIGINT, stop)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="path to the hdlbridge binary")
+    parser.add_argument("--to", choices=["verilog", "vhdl"], default="verilog")
     parser.add_argument("--ibex", type=Path, default=ROOT / "submodules" / "ibex")
     parser.add_argument("--timeout", type=int, default=600, help="seconds for one module")
     parser.add_argument("--memory", type=int, default=3, help="GiB for one solver process")
@@ -266,7 +305,7 @@ def main() -> int:
     for module in args.modules:
         given = dict(setting.split("=", 1) for setting in args.set)
         PARAMETERS[module] = {**PARAMETERS.get(module, {}), **given}
-    for tool in ("eqy", "yosys", "iverilog"):
+    for tool in ("eqy", "yosys", "iverilog" if args.to == "verilog" else "ghdl"):
         if not shutil.which(tool):
             print(f"{tool} is not on PATH", file=sys.stderr)
             return 1
@@ -278,14 +317,23 @@ def main() -> int:
         work = (args.keep or Path(temporary)).resolve()
         outdir = work / "out"
         outdir.mkdir(parents=True, exist_ok=True)
-        outputs = convert(args.binary.resolve(), ibex, outdir)
+        outputs = convert(args.binary.resolve(), ibex, outdir, args.to)
         print(f"converted to {len(outputs)} modules", flush=True)
-        code, output = run(["iverilog", "-g2005", "-tnull", "-s", TOP,
-                            *(str(p) for p in outputs)], work, 600)
+        if args.to == "verilog":
+            compiler = "Icarus"
+            code, output = run(["iverilog", "-g2005", "-tnull", "-s", TOP,
+                                *(str(p) for p in outputs)], work, 600)
+        else:
+            compiler = "GHDL"
+            files = [str(p) for p in analysis_order(outputs)]
+            code, output = run(["ghdl", "-a", "--std=08", *files], outdir, 600)
+            if code == 0:
+                code, output = run(["ghdl", "--elab-run", "--std=08", TOP, "--stop-time=0ns"],
+                                   outdir, 600)
         if code != 0:
-            print(f"Icarus rejects the output:\n{output[-6000:]}", file=sys.stderr)
+            print(f"{compiler} rejects the output:\n{output[-6000:]}", file=sys.stderr)
             return 1
-        print("Icarus elaborates the core", flush=True)
+        print(f"{compiler} elaborates the core", flush=True)
         results: dict[str, str] = {}
         smallest_first = [p.stem for p in sorted(outputs, key=lambda p: p.stat().st_size)]
         chosen = args.modules or smallest_first

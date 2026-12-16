@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "emit/vhdl_writer.hpp"
 
+#include <algorithm>
 #include <format>
 
 namespace hb::emit
@@ -61,7 +62,10 @@ std::string vhdl_writer::region_text(const hb::ir::region &r, int level)
 // declarations.
 std::string vhdl_writer::generate_text(const hb::ir::generate &g, int level)
 {
-    if (style_.vhdl93 && g.genvar.empty()) {
+    // One statement has one label: arms the source named apart are each a statement of their own.
+    bool has_own_labels =
+        std::ranges::any_of(g.arms, [](const auto &arm) { return !arm.label.empty(); });
+    if (g.genvar.empty() && (style_.vhdl93 || has_own_labels)) {
         return separate_generates(g, level);
     }
     std::string label = names_.ref(g.label);
@@ -81,6 +85,10 @@ std::string vhdl_writer::generate_text(const hb::ir::generate &g, int level)
         } else {
             out += indent(level) + "else generate\n";
         }
+        // Sibling blocks may give one name to different types: each is read with its own.
+        std::map<std::string_view, signal_info> outer = signals_;
+        declare_constants(arm.body);
+        declare_signals(arm.body);
         std::string declared = constant_declarations(arm.body.localparams, level + 1) +
                                signal_declarations(arm.body.signals, level + 1);
         std::string body = region_text(arm.body, level + 1);
@@ -97,6 +105,7 @@ std::string vhdl_writer::generate_text(const hb::ir::generate &g, int level)
         } else {
             out += body;
         }
+        signals_ = std::move(outer);
     }
     return out + std::format("{}end generate;\n", indent(level));
 }

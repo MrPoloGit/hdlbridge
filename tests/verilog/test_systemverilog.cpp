@@ -1,4 +1,4 @@
-// test_systemverilog.cpp - what SystemVerilog becomes in Verilog-2005, and what is refused.
+// test_systemverilog.cpp - what SystemVerilog becomes in Verilog-2005 and VHDL, and refusals.
 // SPDX-License-Identifier: Apache-2.0
 #include <string>
 #include <string_view>
@@ -7,6 +7,7 @@
 #include "testing.hpp"
 
 using hb::testing::to_verilog;
+using hb::testing::to_vhdl;
 
 HB_TEST(test_systemverilog_keeps_names_that_differ_only_in_case)
 {
@@ -223,4 +224,58 @@ HB_TEST(test_systemverilog_names_no_body_constant_in_the_header)
     std::string header = out.text.substr(0, out.text.find(");\n"));
     HB_EXPECT(header.find("* I") == std::string::npos);
     HB_EXPECT(header.find("$clog2(D)") != std::string::npos);
+}
+
+HB_TEST(test_systemverilog_to_vhdl_sizes_a_generic_by_the_one_it_names)
+{
+    std::string_view source = "module m #(parameter int W = 8, parameter logic [W-1:0] Init = '0)\n"
+                              "  (output logic [W-1:0] y);\n"
+                              "  assign y = Init;\n"
+                              "endmodule\n";
+    auto out = to_vhdl(source);
+    HB_EXPECT(out.messages.empty());
+    HB_EXPECT(out.writes("Init : std_logic_vector(W - 1 downto 0)"));
+    HB_EXPECT(to_vhdl(source, true).says("VHDL-93 can't size 'Init'"));
+}
+
+HB_TEST(test_systemverilog_to_vhdl_keeps_each_generate_arm_its_own_label)
+{
+    auto out = to_vhdl("module m #(parameter bit B = 0) (input logic a, output logic y);\n"
+                       "  if (B) begin : g_high\n"
+                       "    logic t;\n"
+                       "    assign t = a;\n"
+                       "    assign y = t;\n"
+                       "  end else begin : g_low\n"
+                       "    logic [1:0] t;\n"
+                       "    assign t = {a, a};\n"
+                       "    assign y = t[1];\n"
+                       "  end\n"
+                       "endmodule\n");
+    HB_EXPECT(out.messages.empty());
+    HB_EXPECT(out.writes("B : std_logic := '0'"));
+    HB_EXPECT(out.writes("g_high : if B = '1' generate"));
+    HB_EXPECT(out.writes("g_low : if not (B = '1') generate"));
+    HB_EXPECT(out.writes("signal t : std_logic;"));
+    HB_EXPECT(out.writes("signal t : std_logic_vector(1 downto 0);"));
+}
+
+HB_TEST(test_systemverilog_to_vhdl_says_the_base_of_a_moving_slice_once)
+{
+    auto out = to_vhdl("module m(input logic clk, input logic [1:0] s, input logic [3:0] d,\n"
+                       "         output logic [15:0] q, output logic [3:0] y);\n"
+                       "  always_ff @(posedge clk) q[s*4+:4] <= d;\n"
+                       "  assign y = q[s*4+:4];\n"
+                       "endmodule\n");
+    HB_EXPECT(out.writes("y <= hb_part(q, "));
+    HB_EXPECT(out.writes("for hb_k in 0 to 4 - 1 loop"));
+}
+
+HB_TEST(test_systemverilog_to_vhdl_puts_what_an_entity_calls_in_a_package)
+{
+    auto out = to_vhdl("module m #(parameter int D = 8) (output logic [$clog2(D)-1:0] y);\n"
+                       "  assign y = '0;\n"
+                       "endmodule\n");
+    HB_EXPECT(out.messages.empty());
+    HB_EXPECT(out.writes("package m_helpers is"));
+    HB_EXPECT(out.writes("use work.m_helpers.all;"));
 }

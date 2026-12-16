@@ -349,7 +349,7 @@ decl *desugarer::plain_declaration(const decl &d)
     // packed into one vector, its left element the most significant. Others stay memories.
     bool is_packed = is_memory && (d.dir != direction::NONE || whole_.contains(d.name));
     if (is_packed && d.dir != direction::NONE && !flatten_ports_) {
-        error(d.loc, std::format("port '{}' is an unpacked array, which Verilog can't have; "
+        error(d.loc, std::format("port '{}' is an unpacked array, which isn't kept as one; "
                                  "'--opt array-port=flatten' makes it one vector",
                                  d.name));
     }
@@ -413,9 +413,6 @@ void desugarer::parameter_item(const item &it, std::vector<item> &out)
         made->is_integer = is_integer;
         made->is_signed = type->is_signed;
         made->packed = is_integer ? range{} : declared_range(*type, p.loc);
-        if (!is_integer && !made->packed.msb) {
-            made->packed = {number(0, p.loc), number(0, p.loc)};
-        }
     } else {
         made->packed = {value(p.packed.msb), value(p.packed.lsb)};
     }
@@ -423,6 +420,16 @@ void desugarer::parameter_item(const item &it, std::vector<item> &out)
     bool outer = std::exchange(inlines_constants_, inlines_constants_ || !p.is_local);
     made->value = value(p.value, type);
     inlines_constants_ = outer;
+    // One bit has no range, so that it stays a 'std_logic'; the cast says how wide the value is.
+    if (type && !made->is_integer && !made->packed.msb) {
+        auto *cut = arena_.make<expr>();
+        cut->kind = expr_kind::CAST;
+        cut->loc = p.loc;
+        cut->a = number(1, p.loc);
+        cut->b = made->value;
+        cut->is_sized = true;
+        made->value = cut;
+    }
     add_name(p.name, {type, p.is_local ? made->value : nullptr}, p.loc);
     item replaced = it;
     replaced.param = made;

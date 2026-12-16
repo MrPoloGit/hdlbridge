@@ -15,7 +15,7 @@ CLANG_TIDY ?= $(shell command -v clang-tidy || echo clang-tidy-18)
 GCC_DIR ?= $(dir $(shell g++ -print-libgcc-file-name 2>/dev/null))
 
 .PHONY: all configure build test format format-check lint fuzz equiv sim corpus neorv32 \
-	picorv32 neorv32-verilog ibex clean
+	picorv32 neorv32-verilog ibex ibex-vhdl clean
 
 all: build
 
@@ -68,6 +68,8 @@ equiv: build
 	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --to verilog
 	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --to verilog \
 		--cases-dir tests/equiv/cases_sv
+	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge \
+		--cases-dir tests/equiv/cases_sv
 
 # Verilog and its VHDL simulated side by side (iverilog, ghdl): tests, not proofs.
 sim: build
@@ -105,6 +107,10 @@ picorv32: build $(PICORV32)/README.md
 # Ibex to Verilog, proven module by module (hours; one solver at a time, capped in memory).
 ibex: build submodules/ibex/README.md
 	python3 tests/ibex/run_ibex.py $(BUILD_DIR)/src/driver/hdlbridge --ibex $(IBEX)
+
+# The same for the VHDL output, which GHDL reads.
+ibex-vhdl: build submodules/ibex/README.md
+	python3 tests/ibex/run_ibex.py $(BUILD_DIR)/src/driver/hdlbridge --ibex $(IBEX) --to vhdl
 
 clean:
 	rm -rf $(BUILD_DIR) $(FUZZ_DIR)

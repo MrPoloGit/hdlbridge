@@ -87,5 +87,5 @@ HB_TEST(test_vhdl_emitter_takes_the_rightmost_bit_as_the_lowest)
 {
     auto out =
         convert("module m(input a, input [3:0] b, output y); assign y = {a, b}; endmodule\n");
-    HB_EXPECT(out.writes("return v(v'right);"));
+    HB_EXPECT(out.writes("return hb_v(hb_v'right);"));
 }

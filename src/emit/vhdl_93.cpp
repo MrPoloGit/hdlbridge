@@ -195,8 +195,16 @@ std::string vhdl_writer::separate_generates(const hb::ir::generate &g, int level
             test += (test.empty() ? "" : " and ") + (test.empty() ? own : "(" + own + ")");
             earlier += (earlier.empty() ? "" : " and ") + std::format("not ({})", own);
         }
-        std::string label = i == 0 ? names_.ref(g.label) : names_.fresh(std::string(g.label));
+        std::string label;
+        if (!arm.label.empty()) {
+            label = names_.ref(arm.label);
+        } else {
+            label = i == 0 ? names_.ref(g.label) : names_.fresh(std::string(g.label));
+        }
         out += std::format("{}{} : if {} generate\n", indent(level), label, test);
+        std::map<std::string_view, signal_info> outer = signals_; // as in generate_text
+        declare_constants(arm.body);
+        declare_signals(arm.body);
         std::string declared = constant_declarations(arm.body.localparams, level + 1) +
                                signal_declarations(arm.body.signals, level + 1);
         std::string body = region_text(arm.body, level + 1);
@@ -209,6 +217,7 @@ std::string vhdl_writer::separate_generates(const hb::ir::generate &g, int level
             out += body;
         }
         out += indent(level) + "end generate;\n";
+        signals_ = std::move(outer);
     }
     return out;
 }

@@ -124,8 +124,8 @@ hb::ir::expr *lowerer::lower_part(const expr &e, hb::ir::expr *base, const symbo
 {
     amount width = select_type(e).width;
     // A width that uses a parameter or genvar may be empty only for the values tried here:
-    // Verilog elaborates it for the real ones, as it did the source.
-    if (width.value <= 0 && (!options_.to_verilog || width.is_constant())) {
+    // the output is elaborated for the real ones, as the source was.
+    if (width.value <= 0 && width.is_constant()) {
         error(e.loc, "this part-select runs the wrong way for the signal's range");
         return base;
     }

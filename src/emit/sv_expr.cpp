@@ -301,6 +301,8 @@ std::string_view binary_op_text(hb::ir::binary_op op)
         return ">";
     case hb::ir::binary_op::GTE:
         return ">=";
+    case hb::ir::binary_op::INTEGER_SHR:
+        return ">>";
     case hb::ir::binary_op::LOGICAL_AND:
         return "&";
     case hb::ir::binary_op::LOGICAL_OR:

@@ -399,10 +399,6 @@ hb::ir::expr *lowerer::lower_expr(const expr &e, const amount &width, bool is_si
         }
         if (e.text == "clog2") {
             // In a constant function its argument is only known when elaboration calls it.
-            if (!options_.to_verilog) {
-                error(e.loc, "'$clog2' needs a constant here");
-                return literal("0", constant_amount(1));
-            }
             auto *call = node(ir_kind::CALL, constant_amount(32), true);
             call->text = "$clog2";
             std::vector<hb::ir::expr *> args = {lower_own(*e.args[0])};
@@ -596,8 +592,10 @@ hb::ir::expr *lowerer::lower_cast(const expr &e)
 hb::ir::expr *lowerer::lower_fill(const expr &e, const amount &width)
 {
     std::string_view bit = e.bits.substr(0, 1);
-    if (width.is_constant()) {
-        std::string bits(static_cast<std::size_t>(width.value), bit.front());
+    // VHDL says a parameter's width in the literal itself; Verilog needs a replication.
+    if (width.is_constant() || !options_.to_verilog) {
+        long long count = std::max(width.value, 1LL);
+        std::string bits(static_cast<std::size_t>(count), bit.front());
         return literal(keep(bits), width);
     }
     hb::ir::expr *value = literal(bit, constant_amount(1));
@@ -623,9 +621,11 @@ hb::ir::expr *lowerer::lower_name(const expr &e)
     if (s->is_unrolled && s->value.is_constant()) {
         return literal(number_bits(s->value.value, s->width.value), s->width);
     }
-    if (s->tree) { // a counter worked out from a VHDL loop's index, as bits
+    // A counter worked out from a VHDL loop's index, or a block's constant used outside it.
+    hb::ir::expr *tree = expands_ && !s->tree ? s->expansion : s->tree;
+    if (tree) {
         hb::ir::expr *bits = node(ir_kind::RESIZE, s->width, s->is_signed);
-        bits->a = s->tree;
+        bits->a = tree;
         return bits;
     }
     hb::ir::expr *name = node(ir_kind::NAME, s->width, s->is_signed);
@@ -777,7 +777,7 @@ hb::ir::expr *lowerer::lower_replicate(const expr &e)
     amount count = evaluate(*e.a);
     hb::ir::expr *part = lower_concat(e);
     // One that uses a parameter may be empty for the default values alone.
-    bool is_placeholder = options_.to_verilog && !count.is_constant();
+    bool is_placeholder = !count.is_constant();
     if ((count.value <= 0 && !is_placeholder) || count.value > 65536) {
         error(e.loc, std::format("a repeat count of {} isn't supported", count.value));
         return part;

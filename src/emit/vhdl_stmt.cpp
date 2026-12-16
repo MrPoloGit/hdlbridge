@@ -100,6 +100,18 @@ std::string vhdl_writer::statement(const hb::ir::stmt &s, int level)
         return std::format("{}return {};\n", indent(level), value(*s.value, returned_));
     }
     rep kind = rep::VEC;
+    if (s.target_expr && is_moving_slice(*s.target_expr)) {
+        const expr &part = *s.target_expr;
+        std::string target = target_text(s.target, part.a, kind);
+        std::string width = part.indexed_width_expr ? integer(*part.indexed_width_expr)
+                                                    : std::to_string(part.indexed_width);
+        std::string bit = use_helper(std::format("hb_at:{}", type_name(kind)));
+        return std::format("{0}{1}for hb_k in 0 to {2} - 1 loop{3}\n{4}{5}({6} + hb_k) {7} "
+                           "{8}({9}, hb_k);\n{1}end loop;\n",
+                           lead(s.line, level), indent(level), width, trail(s.line),
+                           indent(level + 1), target, integer(*part.slice_lo_expr),
+                           s.is_variable ? ":=" : "<=", bit, assigned_text(*s.value, kind));
+    }
     std::string target = target_text(s.target, s.target_expr, kind);
     if (style_.vhdl93 && s.value->kind == expr_kind::COND) {
         std::string head = std::format("{} {} ", target, s.is_variable ? ":=" : "<=");

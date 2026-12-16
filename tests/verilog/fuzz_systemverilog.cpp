@@ -1,5 +1,5 @@
-// fuzz_systemverilog.cpp - libFuzzer harness for SystemVerilog to Verilog: no crash, no hang.
-// `make fuzz` (Clang only) starts from the SystemVerilog equivalence cases.
+// fuzz_systemverilog.cpp - libFuzzer harness for SystemVerilog to Verilog and VHDL: no crash, no
+// hang. `make fuzz` (Clang only) starts from the SystemVerilog equivalence cases.
 // SPDX-License-Identifier: Apache-2.0
 #include <cstddef>
 #include <cstdint>
@@ -14,5 +14,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data, std::size_t size
         return 0; // would read whatever file the fuzzer names
     }
     hb::testing::to_verilog(text, true);
+    hb::testing::to_vhdl(text);
+    hb::testing::to_vhdl(text, true);
     return 0;
 }

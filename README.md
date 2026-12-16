@@ -4,7 +4,7 @@ A lightweight command-line converter between VHDL, Verilog, and SystemVerilog.
 
 ## Goals
 
-- Readable output that keeps your names and comments (SystemVerilog input going to Verilog loses its types)
+- Readable output that keeps your names and comments (SystemVerilog input loses its types)
 - Clear errors instead of guessed logic
 - Same input and options, same output
 - FPGA and ASIC use
@@ -17,8 +17,8 @@ A lightweight command-line converter between VHDL, Verilog, and SystemVerilog.
 | Verilog | VHDL |
 | SystemVerilog | Verilog, VHDL |
 
-VHDL to SystemVerilog comes first. Every reader is hdlbridge's own. SystemVerilog to VHDL is not
-built yet. Only synthesizable RTL is converted, not testbenches.
+VHDL to SystemVerilog comes first. Every reader is hdlbridge's own. Only synthesizable RTL is
+converted, not testbenches.
 
 ## Usage
 
@@ -31,6 +31,9 @@ hdlbridge --to verilog --opt record=flatten --opt array-port=split pkg.vhd top.v
 
 # SystemVerilog to Verilog-2005
 hdlbridge --to verilog -D SYNTHESIS -I include pkg.sv top.sv -o out/
+
+# SystemVerilog to VHDL-2008; array ports become one vector each
+hdlbridge --to vhdl --opt array-port=flatten -D SYNTHESIS -I include pkg.sv top.sv -o out/
 
 # Verilog to VHDL
 hdlbridge --to vhdl --std 08 top.v -o out/
@@ -72,6 +75,13 @@ where the type isn't known. Some things are written out for one set of parameter
 
 `.v` files can go to `--to verilog` as well, which rewrites them through the same path.
 
+## SystemVerilog to VHDL
+
+SystemVerilog is read as it is for Verilog output, and goes straight from there to VHDL: no Verilog
+is written in between. What the section above says about packages, structs and arrays holds here
+too, and `--opt array-port=flatten` is needed for unpacked array ports. The output is then as in
+the next section. `--std 93` can't size a generic by another parameter, so use VHDL-2008 for Ibex.
+
 ## Verilog to VHDL
 
 One `.vhd` per module, VHDL-2008 unless `--std 93`. Parameters stay generics, and `-G` changes
@@ -80,12 +90,16 @@ in a named block becomes `<block>_<name>`; `$readmemh` contents are written into
 
 Refused with an error: delays and event waits, `specify`, `defparam`, hierarchical names, arrays
 of instances, `parameter` inside `generate` (use `localparam`), memories in functions, and for
-`--std 93` a parameter whose default uses another parameter.
+`--std 93` a parameter whose default or width uses another parameter.
 
 Behaviour to know about, each with a warning:
 
 - Where widths depend on parameters, the defaults decide which is larger. The VHDL stops at
   elaboration for values that would decide differently.
+- A generic whose width or default names another generic is accepted by GHDL under VHDL-2008;
+  the 2008 standard itself does not allow that, so other tools may not.
+- Parameter arithmetic that VHDL integers lack (shifts, bit operators) calls `hb_` functions;
+  those an entity uses are in a package ahead of it in the same file.
 - A `full_case` in combinational logic takes its last branch when nothing matches.
 - A function reading a signal that is not an argument updates when that signal changes, as
   synthesis does; a Verilog simulation may not.
@@ -100,7 +114,8 @@ pinned to the commits the checks expect. Their licenses are their own.
 ```
 make neorv32     # fetches the submodule on first use
 make picorv32
-make ibex
+make ibex        # Ibex to Verilog
+make ibex-vhdl   # Ibex to VHDL
 ```
 
 All need [oss-cad-suite](https://github.com/YosysHQ/oss-cad-suite-build) on `PATH` and are slow.

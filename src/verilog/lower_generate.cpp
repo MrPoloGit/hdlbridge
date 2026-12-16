@@ -26,6 +26,16 @@ const item *chained_if(const generate_block *other)
 
 } // namespace
 
+// Whether a name in scope is `name` to VHDL, which ignores case, as written or as renamed.
+bool lowerer::is_visible(std::string_view name) const
+{
+    std::string wanted = hb::common::to_lower(name);
+    return std::ranges::any_of(symbols_, [&](const auto &entry) {
+        return hb::common::to_lower(entry.first) == wanted ||
+               hb::common::to_lower(entry.second.name) == wanted;
+    });
+}
+
 // A block's own declarations get names of their own and belong to its region.
 region_parts lowerer::lower_block(const generate_block &block, bool stays_a_block)
 {
@@ -47,9 +57,10 @@ region_parts lowerer::lower_block(const generate_block &block, bool stays_a_bloc
             s.loc = d.loc;
             s.is_signed = d.is_signed;
             declare_range(s, d);
-            // A block that stays one is a Verilog scope: only hiding an outer name needs a
+            // A block that stays one is a scope of its own: only hiding an outer name needs a
             // new one. A block that dissolves into its parent can't reuse any.
-            if (options_.to_verilog && stays_a_block && !symbols_.contains(d.name)) {
+            bool is_hiding = options_.to_verilog ? symbols_.contains(d.name) : is_visible(d.name);
+            if (stays_a_block && !is_hiding) {
                 taken_.insert(hb::common::to_lower(d.name));
                 s.name = d.name;
             } else {

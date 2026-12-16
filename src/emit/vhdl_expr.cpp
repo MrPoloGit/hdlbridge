@@ -30,6 +30,13 @@ bool is_logic_op(const expr &e)
             e.bop == binary_op::LOGICAL_XOR || e.bop == binary_op::LOGICAL_XNOR);
 }
 
+// Whether an integer tree is a condition, as VHDL's 'and', 'or' and 'xor' need both sides to be.
+bool is_truth(const expr &e)
+{
+    bool is_not = e.kind == expr_kind::UNARY && e.uop == unary_op::LOGICAL_NOT;
+    return is_comparison(e) || is_not || (is_logic_op(e) && is_truth(*e.a) && is_truth(*e.b));
+}
+
 std::string_view operator_text(binary_op op)
 {
     switch (op) {
@@ -71,6 +78,7 @@ std::string_view operator_text(binary_op op)
         return "**";
     case binary_op::SHL:
     case binary_op::SHR:
+    case binary_op::INTEGER_SHR:
     case binary_op::CONCAT:
         break;
     }
@@ -205,6 +213,11 @@ rendered vhdl_writer::natural(const expr &e, rep want)
                 kind, true};
     }
     case expr_kind::CALL:
+        if (e.text == "$clog2") {
+            std::string bits = std::format("to_signed({}({}), {})", use_helper("hb_clog2"),
+                                           integer(*e.args[0]), width_text(e));
+            return convert({bits, rep::SGN, true}, is_bit(e) ? rep::BIT : want, e);
+        }
         if (const hb::ir::function *f = function_named(e.text)) {
             return {call_text(e), rep_of(f->return_type), true};
         }
@@ -453,7 +466,8 @@ rendered vhdl_writer::comparison(const expr &e, bool is_boolean)
     // they take one only when it surely fits; VHDL-93 has none of them at all.
     bool is_cut = (!right.empty() && !fits(right, *e.a, e.is_signed)) ||
                   (!left.empty() && !fits(left, *e.b, e.is_signed));
-    if (!is_boolean && (style_.vhdl93 || is_cut)) {
+    // Nor can GHDL's synthesis work out '?=' where VHDL wants a static value.
+    if (!is_boolean && (style_.vhdl93 || is_cut || is_static_)) {
         std::string test = std::format("{} {} {}", a, operator_text(e.bop), b);
         return {std::format("{}({})", use_helper("hb_bit"), test), rep::BIT, true};
     }
@@ -508,6 +522,10 @@ rendered vhdl_writer::replication(const expr &e, rep want)
         return {std::format("{}'({} - 1 downto 0 => {})", type_name(kind), count, bit), kind, true};
     }
     std::string part = convert(natural(*e.a, kind), kind, *e.a).operand();
+    if (e.b) { // as many as the parameters say, not as many as at their defaults
+        std::string helper = use_helper(std::format("hb_repeat:{}", type_name(kind)));
+        return {std::format("{}({}, {})", helper, part, count), kind, true};
+    }
     std::string text = part;
     for (int i = 1; i < e.replicate_count; ++i) {
         text += " & " + part;
@@ -572,6 +590,15 @@ std::string vhdl_writer::select_suffix(const expr &e)
     return std::format("({} downto {})", high, low);
 }
 
+// A part-select whose base is a signal. Spelled out twice, as 'base + w - 1 downto base', it is
+// often beyond GHDL's synthesis to pair the bounds, so reads and writes say the base once.
+bool vhdl_writer::is_moving_slice(const expr &e)
+{
+    bool has_width = e.indexed_width != 0 || e.indexed_width_expr;
+    return e.kind == expr_kind::SLICE && has_width && e.slice_lo_expr && e.slice_hi_expr &&
+           (e.slice_lo_expr->width != 0 || e.slice_hi_expr->width != 0);
+}
+
 rendered vhdl_writer::selected(const expr &e)
 {
     rendered base = natural(*e.a, natural_rep(*e.a));
@@ -582,6 +609,13 @@ rendered vhdl_writer::selected(const expr &e)
     }
     // A bit of a vector is a std_logic; a word of a memory or a slice keeps the base's type.
     rep kind = !is_word && is_bit(e) ? rep::BIT : base.kind;
+    if (is_moving_slice(e)) {
+        std::string helper = use_helper(std::format("hb_part:{}", type_name(kind)));
+        std::string width =
+            e.indexed_width_expr ? integer(*e.indexed_width_expr) : std::to_string(e.indexed_width);
+        return {std::format("{}({}, {}, {})", helper, base.text, integer(*e.slice_lo_expr), width),
+                kind, true};
+    }
     return {base.text + select_suffix(e), kind, true};
 }
 
@@ -636,6 +670,9 @@ std::string vhdl_writer::integer(const expr &e)
     if (e.kind == expr_kind::INT_CONST) {
         return std::string(e.text);
     }
+    if (e.kind == expr_kind::BIT_VECTOR_CONST) { // elaboration says if it doesn't fit
+        return std::format("to_integer(unsigned'(\"{}\"))", e.text);
+    }
     if (e.kind == expr_kind::NAME) {
         auto found = signals_.find(e.text);
         if (found != signals_.end() && !found->second.is_integer) {
@@ -657,6 +694,20 @@ std::string vhdl_writer::integer(const expr &e)
     if (e.kind == expr_kind::UNARY && e.uop == unary_op::NEGATE) {
         return "-(" + integer(*e.a) + ")";
     }
+    bool is_bit_operator = is_logic_op(e) && !is_truth(e);
+    if (is_bit_operator || e.bop == binary_op::SHL || e.bop == binary_op::INTEGER_SHR) {
+        std::string_view helper = "hb_int_shr";
+        if (e.bop == binary_op::SHL) {
+            helper = "hb_int_shl";
+        } else if (e.bop == binary_op::LOGICAL_AND) {
+            helper = "hb_int_and";
+        } else if (e.bop == binary_op::LOGICAL_OR) {
+            helper = "hb_int_or";
+        } else if (e.bop == binary_op::LOGICAL_XOR) {
+            helper = "hb_int_xor";
+        }
+        return std::format("{}({}, {})", use_helper(helper), integer(*e.a), integer(*e.b));
+    }
     bool is_test = e.kind == expr_kind::UNARY || is_comparison(e) || is_logic_op(e);
     if (is_test) {
         return std::format("{}({}, 1, 0)", use_helper("hb_if:integer"), integer_test(e));
@@ -669,15 +720,38 @@ std::string vhdl_writer::integer(const expr &e)
     return std::format("{} {} {}", side(*e.a), operator_text(e.bop), side(*e.b));
 }
 
+// Whether an integer tree stands for a condition or a bit vector, and not for a number.
+bool vhdl_writer::is_flag(const expr &e) const
+{
+    auto found = e.kind == expr_kind::NAME ? signals_.find(e.text) : signals_.end();
+    bool is_bits = found != signals_.end() && !found->second.is_integer;
+    return e.width != 0 || is_bits || is_truth(e);
+}
+
+// Parameters of one bit stay out of 'to_integer': GHDL wants a generate's condition static.
 std::string vhdl_writer::integer_test(const expr &e)
 {
     if (e.width != 0) {
         return condition(e);
     }
+    auto found = e.kind == expr_kind::NAME ? signals_.find(e.text) : signals_.end();
+    if (found != signals_.end() && !found->second.is_integer) {
+        std::string name = names_.ref(e.text);
+        return found->second.kind == rep::BIT ? name + " = '1'"
+                                              : std::format("unsigned({}) /= 0", name);
+    }
+    bool is_against_zero = is_comparison(e) && e.b->kind == expr_kind::INT_CONST &&
+                           e.b->text == "0" && e.b->width == 0 && is_flag(*e.a);
+    if (is_against_zero && e.bop == binary_op::NEQ) {
+        return integer_test(*e.a);
+    }
+    if (is_against_zero && e.bop == binary_op::EQ) {
+        return "not (" + integer_test(*e.a) + ")";
+    }
     if (is_comparison(e)) {
         return std::format("{} {} {}", integer(*e.a), operator_text(e.bop), integer(*e.b));
     }
-    if (is_logic_op(e)) {
+    if (is_logic_op(e) && is_truth(e)) {
         return std::format("({}) {} ({})", integer_test(*e.a), operator_text(e.bop),
                            integer_test(*e.b));
     }

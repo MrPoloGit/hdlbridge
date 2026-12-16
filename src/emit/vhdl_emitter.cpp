@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "emit/vhdl_emitter.hpp"
 
+#include <utility>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -32,54 +33,87 @@ std::string comment_line(std::string_view text)
 }
 
 // The text of one helper function, by the key use_helper() was given.
+// Its own names start 'hb_', so that none hides a signal or generic of the design.
 std::string helper_text(std::string_view key, const std::string &pad)
 {
     std::string head;
     std::string body;
     if (key == "hb_lsb") {
-        head = "hb_lsb(v : std_logic_vector) return std_logic";
-        body = "return v(v'right);"; // a concatenation is indexed upwards
+        head = "hb_lsb(hb_v : std_logic_vector) return std_logic";
+        body = "return hb_v(hb_v'right);"; // a concatenation is indexed upwards
     } else if (key == "hb_amount") {
-        head = "hb_amount(v : unsigned) return natural";
+        head = "hb_amount(hb_v : unsigned) return natural";
         return std::format(
-            "{0}function {1} is\n{0}{0}alias x : unsigned(v'length - 1 downto 0) is v;"
-            "\n{0}begin\n{0}{0}if x(x'high downto 30) /= 0 then\n"
+            "{0}function {1} is\n{0}{0}alias hb_x : unsigned(hb_v'length - 1 downto 0) is hb_v;"
+            "\n{0}begin\n{0}{0}if hb_x(hb_x'high downto 30) /= 0 then\n"
             "{0}{0}{0}return 2 ** 30;\n{0}{0}end if;\n"
-            "{0}{0}return to_integer(x(29 downto 0));\n{0}end function;\n",
+            "{0}{0}return to_integer(hb_x(29 downto 0));\n{0}end function;\n",
             pad, head);
     } else if (key == "hb_at_least_one") {
-        head = "hb_at_least_one(n : integer) return integer";
-        body = "if n < 1 then\n" + pad + pad + pad + "return 1;\n" + pad + pad + "end if;\n" + pad +
-               pad + "return n;";
+        head = "hb_at_least_one(hb_n : integer) return integer";
+        body = "if hb_n < 1 then\n" + pad + pad + pad + "return 1;\n" + pad + pad + "end if;\n" +
+               pad + pad + "return hb_n;";
     } else if (key.starts_with("subtype:")) {
         return std::format("{}subtype {};\n", pad, key.substr(key.find(':') + 1));
     } else if (key == "hb_fit") {
-        head = "hb_fit(v : signed; n : natural) return signed";
-        body = "if n > v'length then\n" + pad + pad + pad + "return resize(v, n);\n" + pad + pad +
-               "end if;\n" + pad + pad + "return signed(resize(unsigned(v), n));";
+        head = "hb_fit(hb_v : signed; hb_n : natural) return signed";
+        body = "if hb_n > hb_v'length then\n" + pad + pad + pad + "return resize(hb_v, hb_n);\n" +
+               pad + pad + "end if;\n" + pad + pad + "return signed(resize(unsigned(hb_v), hb_n));";
     } else if (key == "hb_bit") {
-        head = "hb_bit(c : boolean) return std_logic";
-        body = "if c then\n" + pad + pad + pad + "return '1';\n" + pad + pad + "end if;\n" + pad +
-               pad + "return '0';";
+        head = "hb_bit(hb_c : boolean) return std_logic";
+        body = "if hb_c then\n" + pad + pad + pad + "return '1';\n" + pad + pad + "end if;\n" +
+               pad + pad + "return '0';";
     } else if (key == "hb_and" || key == "hb_or" || key == "hb_xor") {
-        head = std::format("{}(v : std_logic_vector) return std_logic", key);
-        return std::format("{0}function {1} is\n{0}{0}variable r : std_logic := '{2}';\n"
-                           "{0}begin\n{0}{0}for i in v'range loop\n{0}{0}{0}r := r {3} v(i);\n"
-                           "{0}{0}end loop;\n{0}{0}return r;\n{0}end function;\n",
-                           pad, head, key == "hb_and" ? '1' : '0', key.substr(3));
+        head = std::format("{}(hb_v : std_logic_vector) return std_logic", key);
+        return std::format(
+            "{0}function {1} is\n{0}{0}variable hb_r : std_logic := '{2}';\n"
+            "{0}begin\n{0}{0}for hb_i in hb_v'range loop\n{0}{0}{0}hb_r := hb_r {3} hb_v(hb_i);\n"
+            "{0}{0}end loop;\n{0}{0}return hb_r;\n{0}end function;\n",
+            pad, head, key == "hb_and" ? '1' : '0', key.substr(3));
+    } else if (key == "hb_int_and" || key == "hb_int_or" || key == "hb_int_xor") {
+        head = std::format("{}(hb_a, hb_b : integer) return integer", key);
+        body = std::format("return to_integer(to_signed(hb_a, 32) {} to_signed(hb_b, 32));",
+                           key.substr(key.rfind('_') + 1));
+    } else if (key == "hb_int_shl") {
+        head = "hb_int_shl(hb_a, hb_n : integer) return integer";
+        body = "return to_integer(shift_left(to_signed(hb_a, 32), hb_n));";
+    } else if (key == "hb_int_shr") {
+        head = "hb_int_shr(hb_a, hb_n : integer) return integer";
+        body = "return to_integer(signed(shift_right(unsigned(to_signed(hb_a, 32)), hb_n)));";
+    } else if (key.starts_with("hb_part:")) {
+        std::string_view type = key.substr(key.find(':') + 1);
+        head = std::format("hb_part(hb_v : {0}; hb_low, hb_width : natural) return {0}", type);
+        body = "return hb_v(hb_low + (hb_width - 1) downto hb_low);";
+    } else if (key.starts_with("hb_repeat:")) {
+        std::string_view type = key.substr(key.find(':') + 1);
+        return std::format(
+            "{0}function hb_repeat(hb_v : {1}; hb_n : integer) return {1} is\n"
+            "{0}{0}alias hb_x : {1}(hb_v'length - 1 downto 0) is hb_v;\n"
+            "{0}{0}variable hb_r : {1}(hb_n * hb_v'length - 1 downto 0);\n{0}begin\n"
+            "{0}{0}for hb_i in 0 to hb_n - 1 loop\n"
+            "{0}{0}{0}hb_r((hb_i + 1) * hb_v'length - 1 downto hb_i * hb_v'length) := hb_x;\n"
+            "{0}{0}end loop;\n{0}{0}return hb_r;\n{0}end function;\n",
+            pad, type);
+    } else if (key.starts_with("hb_at:")) {
+        std::string_view type = key.substr(key.find(':') + 1);
+        return std::format("{0}function hb_at(hb_v : {1}; hb_n : natural) return std_logic is\n"
+                           "{0}{0}alias hb_x : {1}(hb_v'length - 1 downto 0) is hb_v;\n{0}begin\n"
+                           "{0}{0}return hb_x(hb_n);\n{0}end function;\n",
+                           pad, type);
     } else if (key == "hb_clog2") {
-        head = "hb_clog2(n : integer) return integer";
-        return std::format("{0}function {1} is\n{0}{0}variable bits : integer := 0;\n"
-                           "{0}{0}variable left : integer := n - 1;\n{0}begin\n"
-                           "{0}{0}while left > 0 loop\n{0}{0}{0}bits := bits + 1;\n"
-                           "{0}{0}{0}left := left / 2;\n{0}{0}end loop;\n{0}{0}return bits;\n"
-                           "{0}end function;\n",
-                           pad, head);
+        head = "hb_clog2(hb_n : integer) return integer";
+        return std::format(
+            "{0}function {1} is\n{0}{0}variable hb_bits : integer := 0;\n"
+            "{0}{0}variable hb_left : integer := hb_n - 1;\n{0}begin\n"
+            "{0}{0}while hb_left > 0 loop\n{0}{0}{0}hb_bits := hb_bits + 1;\n"
+            "{0}{0}{0}hb_left := hb_left / 2;\n{0}{0}end loop;\n{0}{0}return hb_bits;\n"
+            "{0}end function;\n",
+            pad, head);
     } else { // hb_if:<type>
         std::string_view type = key.substr(key.find(':') + 1);
-        head = std::format("hb_if(c : boolean; a, b : {0}) return {0}", type);
-        body = "if c then\n" + pad + pad + pad + "return a;\n" + pad + pad + "end if;\n" + pad +
-               pad + "return b;";
+        head = std::format("hb_if(hb_c : boolean; hb_a, hb_b : {0}) return {0}", type);
+        body = "if hb_c then\n" + pad + pad + pad + "return hb_a;\n" + pad + pad + "end if;\n" +
+               pad + pad + "return hb_b;";
     }
     return std::format("{0}function {1} is\n{0}begin\n{0}{0}{2}\n{0}end function;\n", pad, head,
                        body);
@@ -258,6 +292,7 @@ std::string vhdl_writer::entity_text()
     out += std::format("entity {} is\n", name);
     if (!module_.generics.empty()) {
         out += indent(1) + "generic (\n";
+        bool outer_static = std::exchange(is_static_, true);
         for (std::size_t i = 0; i < module_.generics.size(); ++i) {
             const hb::ir::generic &g = module_.generics[i];
             std::string type = g.is_typed ? signal_type_text(g.kind) : "integer";
@@ -267,6 +302,7 @@ std::string vhdl_writer::entity_text()
                                names_.ref(g.name), type, init,
                                i + 1 < module_.generics.size() ? ";" : "", trail(g.line));
         }
+        is_static_ = outer_static;
         out += indent(1) + ");\n";
     }
     if (!module_.ports.empty()) {
@@ -305,6 +341,7 @@ std::string vhdl_writer::constant_declarations(std::span<const hb::ir::localpara
                                                int level)
 {
     std::string out;
+    bool outer_static = std::exchange(is_static_, true);
     for (const hb::ir::localparam &c : constants) {
         bool is_integer = c.kind.width == 0;
         std::string type = is_integer ? "integer" : signal_type_text(c.kind);
@@ -312,14 +349,25 @@ std::string vhdl_writer::constant_declarations(std::span<const hb::ir::localpara
         out += std::format("{}{}constant {} : {} := {};{}\n", lead(c.line, level), indent(level),
                            names_.ref(c.name), type, init, trail(c.line));
     }
+    is_static_ = outer_static;
     return out;
 }
 
 std::string vhdl_writer::declarations()
 {
-    std::string out = constant_declarations(module_.localparams, 1);
-    for (const hb::ir::function &f : module_.functions) {
-        out += function_text(f);
+    // A constant follows the functions its value calls, and a later function may read it.
+    std::string out;
+    std::size_t next = 0;
+    for (std::size_t i = 0; i <= module_.functions.size(); ++i) {
+        std::size_t first = next;
+        while (next < module_.localparams.size() &&
+               (i == module_.functions.size() || module_.localparams[next].function_index <= i)) {
+            ++next;
+        }
+        out += constant_declarations(module_.localparams.subspan(first, next - first), 1);
+        if (i < module_.functions.size()) {
+            out += function_text(module_.functions[i]);
+        }
     }
     return out + signal_declarations(module_.signals, 1);
 }
@@ -388,6 +436,29 @@ std::string vhdl_writer::helpers() const
     return out;
 }
 
+// What the entity calls has to be declared ahead of it, so it goes in a package of its own.
+std::string vhdl_writer::helper_package(const std::set<std::string> &used,
+                                        std::string_view name) const
+{
+    std::string specs;
+    std::string bodies;
+    for (const std::string &key : used) {
+        std::string text = helper_text(key, indent(1));
+        std::size_t body_at = text.find(" is\n");
+        if (body_at == std::string::npos) { // a subtype: a declaration alone
+            specs += text;
+            continue;
+        }
+        specs += text.substr(0, body_at) + ";\n";
+        bodies += text;
+    }
+    std::string out = std::format("package {} is\n{}end package;\n\n", name, specs);
+    if (!bodies.empty()) {
+        out += std::format("package body {} is\n{}end package body;\n\n", name, bodies);
+    }
+    return out;
+}
+
 // Ports of another VHDL type than the signal connected to them are converted in the map.
 std::string vhdl_writer::instance_text(const hb::ir::instance &i, int level)
 {
@@ -423,6 +494,7 @@ std::string vhdl_writer::instance_text(const hb::ir::instance &i, int level)
             std::format("{}{}{} => {}", n == 0 ? "" : ",\n", indent(level + 2), formal, actual);
     }
     std::string generics;
+    bool outer_static = std::exchange(is_static_, true);
     for (const hb::ir::connection &g : i.generics) {
         auto declared = std::find_if(child.generics.begin(), child.generics.end(),
                                      [&](const hb::ir::generic &d) { return d.name == g.name; });
@@ -432,6 +504,7 @@ std::string vhdl_writer::instance_text(const hb::ir::instance &i, int level)
         generics += std::format("{}{}{} => {}", generics.empty() ? "" : ",\n", indent(level + 2),
                                 child_names.ref(g.name), actual);
     }
+    is_static_ = outer_static;
     std::string out = std::format("{}{}{} : entity work.{}", lead(i.line, level), indent(level),
                                   names_.declare(i.label), vhdl_module_name(i.module_name));
     if (!generics.empty()) {
@@ -456,19 +529,37 @@ std::string vhdl_writer::write(std::string_view source_file)
     std::string entity;
     std::string copies; // signals standing in for 'out' ports
     std::string drivers;
+    std::set<std::string> in_entity; // helpers the entity calls
+    auto write_entity = [&] {
+        std::set<std::string> in_body = std::exchange(helpers_, {});
+        entity = entity_text();
+        in_entity = std::exchange(helpers_, std::move(in_body));
+        for (const std::string &key : in_entity) {
+            helpers_.erase(key);
+        }
+    };
     if (style_.vhdl93) {
-        entity = entity_text(); // before any name is redirected
+        write_entity(); // before any name is redirected
         drivers = redirect_read_outputs(copies);
     }
     body += region_text(module_, 1) + drivers;
     if (!style_.vhdl93) {
-        entity = entity_text();
+        write_entity();
+    }
+    for (const std::string &key : in_entity) {
+        helpers_.erase(key); // the package's, for the architecture too
     }
     std::string declared = declarations() + copies;
 
     std::string out = std::format("-- Generated by hdlbridge from {}\n\n", source_file);
-    out += "library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\n\n";
-    out += entity;
+    std::string context =
+        "library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\n";
+    if (!in_entity.empty()) {
+        std::string package = vhdl_module_name(std::format("{}_helpers", module_.name));
+        out += context + "\n" + helper_package(in_entity, package);
+        context += std::format("use work.{}.all;\n", package);
+    }
+    out += context + "\n" + entity;
     out += std::format("\narchitecture {} of {} is\n", rtl_name, name);
     out += helpers() + declared;
     out += "begin\n" + body + "end architecture;\n";
@@ -483,6 +574,34 @@ std::string vhdl_writer::write(std::string_view source_file)
         return windows;
     }
     return out;
+}
+
+namespace
+{
+
+// Whether `region`, its generate blocks included, instantiates only modules in `modules`.
+bool has_all_children(const hb::ir::region &region, const ir_modules &modules)
+{
+    bool is_listed = std::ranges::all_of(region.instances, [&](const hb::ir::instance &i) {
+        return modules.contains(i.module_name);
+    });
+    return is_listed && std::ranges::all_of(region.generates, [&](const hb::ir::generate *g) {
+               return std::ranges::all_of(g->arms, [&](const hb::ir::generate_arm &arm) {
+                   return has_all_children(arm.body, modules);
+               });
+           });
+}
+
+} // namespace
+
+void drop_incomplete(ir_modules &modules)
+{
+    bool is_dropping = true;
+    while (is_dropping) {
+        is_dropping = std::erase_if(modules, [&](const auto &entry) {
+                          return !has_all_children(*entry.second, modules);
+                      }) != 0;
+    }
 }
 
 std::string emit_vhdl(const hb::ir::module &module, std::string_view source_file,

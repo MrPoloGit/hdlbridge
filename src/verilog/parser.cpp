@@ -347,8 +347,11 @@ void parser::parse_parameters(std::vector<item> &items, bool is_local, bool in_h
     }
     if (is_sv()) {
         // 'parameter X = ..' and 'parameter signed [7:0] X' stay as in Verilog.
+        // 'bit' and 'logic' alone are a type of one bit, not a parameter left untyped.
+        bool is_one_bit = at("bit") || at("logic") || at("reg");
         type_ref *type = parse_type();
-        bool is_plain = type->kind == type_kind::BITS && type->dims.empty() && !type->is_signed;
+        bool is_plain = !is_one_bit && type->kind == type_kind::BITS && type->dims.empty();
+        prefix.is_signed = is_plain && type->is_signed;
         prefix.type = is_plain ? nullptr : type;
     } else {
         prefix.is_integer = accept("integer");

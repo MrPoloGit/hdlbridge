@@ -87,7 +87,7 @@ bool bit_operator_of(std::string_view text, hb::ir::binary_op &out)
 {
     using hb::ir::binary_op;
     static const std::map<std::string_view, binary_op> table = {
-        {"<<", binary_op::SHL},       {">>", binary_op::SHR},        {"&", binary_op::LOGICAL_AND},
+        {"<<", binary_op::SHL},       {">>", binary_op::INTEGER_SHR}, {"&", binary_op::LOGICAL_AND},
         {"|", binary_op::LOGICAL_OR}, {"^", binary_op::LOGICAL_XOR},
     };
     auto found = table.find(text);
@@ -457,8 +457,9 @@ hb::ir::expr *lowerer::integer_tree(const expr &e)
         return integer_tree(*e.b);
     }
     if ((e.kind == expr_kind::BIT_SELECT || e.kind == expr_kind::UP_SELECT) &&
-        options_.to_verilog && is_constant_expression(e)) {
-        return select_tree(e);
+        is_constant_expression(e)) {
+        // VHDL slices the constant itself, and reads the slice as a number where one is needed.
+        return options_.to_verilog ? select_tree(e) : lower_select(e);
     }
     if (e.kind == expr_kind::CALL && constant_body(e)) {
         binding names(symbols_);
@@ -490,28 +491,50 @@ hb::ir::expr *lowerer::integer_tree(const expr &e)
 
 hb::ir::expr *lowerer::integer_operator(const expr &e)
 {
-    auto *result = arena_.make<hb::ir::expr>();
+    using hb::ir::binary_op;
     if (e.kind == expr_kind::UNARY) {
         if (e.text == "+") {
             return integer_tree(*e.a);
         }
-        result->kind = hb::ir::expr_kind::UNARY;
-        result->uop = e.text == "-" ? hb::ir::unary_op::NEGATE : hb::ir::unary_op::LOGICAL_NOT;
-        if (e.text != "-" && e.text != "!" && !(e.text == "~" && options_.to_verilog)) {
+        if (e.text == "!") {
+            return integer_binary(binary_op::EQ, integer_tree(*e.a), integer_constant(0));
+        }
+        auto *negated = arena_.make<hb::ir::expr>();
+        negated->kind = hb::ir::expr_kind::UNARY;
+        negated->uop = hb::ir::unary_op::NEGATE;
+        negated->a = integer_tree(*e.a);
+        if (e.text == "~") { // two's complement: '~x' is '-x - 1'
+            return integer_binary(binary_op::SUB, negated, integer_constant(1));
+        }
+        if (e.text != "-") {
             error(e.loc, std::format("'{}' of a parameter isn't supported here", e.text));
         }
-        result->a = integer_tree(*e.a);
-        return result;
+        return negated;
     }
-    result->kind = hb::ir::expr_kind::BINARY;
-    // VHDL integers have no shifts or bit operators; Verilog's have.
-    if (!operator_of(e.text, result->bop) &&
-        !(options_.to_verilog && bit_operator_of(e.text, result->bop))) {
+    binary_op op = binary_op::ADD;
+    if (!operator_of(e.text, op) && !bit_operator_of(e.text, op)) {
         error(e.loc, std::format("'{}' of a parameter isn't supported here", e.text));
     }
-    result->a = integer_tree(*e.a);
-    result->b = integer_tree(*e.b);
-    return result;
+    // A string, or anything else wider than a VHDL integer, is compared as the vector it is.
+    auto is_wide = [this](const expr &side) {
+        expression_type type = self_type(side);
+        return type.width.value > (type.is_signed ? 32 : 31);
+    };
+    // A single bit is compared as one too: a conversion to integer is not static in VHDL.
+    auto is_one_bit = [this](const expr &side) { return self_type(side).width.value == 1; };
+    bool is_equality = op == binary_op::EQ || op == binary_op::NEQ;
+    if (is_equality && !options_.to_verilog &&
+        (is_wide(*e.a) || is_wide(*e.b) || is_one_bit(*e.a) || is_one_bit(*e.b))) {
+        return lower_own(e);
+    }
+    hb::ir::expr *a = integer_tree(*e.a);
+    hb::ir::expr *b = integer_tree(*e.b);
+    // '&&' of 2 and 1 is 1 where '&' gives 0: each side is first asked whether it is zero.
+    if (e.text == "&&" || e.text == "||") {
+        a = integer_binary(binary_op::NEQ, a, integer_constant(0));
+        b = integer_binary(binary_op::NEQ, b, integer_constant(0));
+    }
+    return integer_binary(op, a, b);
 }
 
 // One parameter or non-linear atom of an amount, times how often it counts.

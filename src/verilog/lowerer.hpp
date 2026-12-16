@@ -192,6 +192,7 @@ class lowerer
     void lower_generate_if(const item &it);
     void lower_generate_arms(const item &first);
     void lower_generate_for(const item &it);
+    bool is_visible(std::string_view name) const;
     region_parts lower_block(const generate_block &block, bool stays_a_block = false);
     std::string_view block_label(const generate_block &block);
     hb::ir::region finish_region(const region_parts &parts);
@@ -303,6 +304,10 @@ class lowerer
     bool lower_generics(const item &it, const module_decl &child,
                         std::vector<hb::ir::connection> &out,
                         std::map<std::string_view, amount> &values);
+    void declare_as_child(const std::map<std::string_view, amount> &values, const parameter *last);
+    std::optional<amount> child_parameter_width(const module_decl &child,
+                                                const std::map<std::string_view, amount> &values,
+                                                const parameter &p);
     bool child_ports(const module_decl &child, const std::map<std::string_view, amount> &values,
                      std::map<std::string_view, port_shape> &out);
     bool fixed_child_ports(const module_decl &child,

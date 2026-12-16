@@ -81,6 +81,8 @@ class vhdl_writer
     static std::string small_number(const hb::ir::expr &e, bool is_signed);
     rep natural_rep(const hb::ir::expr &e) const;
     std::string select_suffix(const hb::ir::expr &e);
+    bool is_flag(const hb::ir::expr &e) const;
+    static bool is_moving_slice(const hb::ir::expr &e);
     std::string use_helper(std::string_view helper);
 
     // vhdl_emitter.cpp
@@ -88,6 +90,7 @@ class vhdl_writer
     std::string entity_text();
     std::string declarations();
     std::string helpers() const;
+    std::string helper_package(const std::set<std::string> &used, std::string_view name) const;
     std::string vector_type_text(const hb::ir::type &type, rep kind);
     std::string signal_type_text(const hb::ir::type &type);
     std::string instance_text(const hb::ir::instance &i, int level);
@@ -139,6 +142,7 @@ class vhdl_writer
     std::set<std::string> helpers_;
     std::set<int> used_comments_;
     rep returned_ = rep::VEC; // what the function being written returns
+    bool is_static_ = false;  // writing a generic or a constant
 };
 
 } // namespace hb::emit

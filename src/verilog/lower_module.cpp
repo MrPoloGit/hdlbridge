@@ -189,8 +189,12 @@ void lowerer::emit_parameter(const parameter &p, const symbol &s, const amount &
     kind.width = s.is_integer ? 0 : static_cast<int>(s.width.value);
     kind.is_signed = s.is_signed;
     kind.is_vector = p.packed.msb != nullptr || s.width.value > 1;
-    // VHDL takes the width at the defaults; Verilog can say what it depends on.
-    if (options_.to_verilog && !s.is_integer && p.packed.msb && !s.width.is_constant()) {
+    // A width that uses another parameter follows it, or it would stay the default's.
+    if (!s.is_integer && p.packed.msb && !s.width.is_constant()) {
+        if (options_.is_vhdl93 && s.kind == symbol_kind::PARAMETER) {
+            error(p.loc, std::format("VHDL-93 can't size '{}' by another parameter; use --std 08",
+                                     p.name));
+        }
         kind.width_hi_expr = amount_tree(subtract(s.width, constant_amount(1)));
         kind.width_lo_expr = integer_constant(0);
     }
@@ -231,8 +235,8 @@ void lowerer::declare_range(symbol &s, const decl &d)
         s.lsb = evaluate(*d.packed.lsb);
         s.width = add(subtract(s.msb, s.lsb), constant_amount(1));
         s.is_vector = true;
-        // A default of zero is fine where the Verilog keeps the parameter and sets it anew.
-        bool is_placeholder = options_.to_verilog && !s.width.is_constant();
+        // A default of zero is fine where the output keeps the parameter and sets it anew.
+        bool is_placeholder = !s.width.is_constant();
         if ((s.width.value <= 0 || s.lsb.value < 0) && !is_placeholder) {
             error(d.loc, std::format("'{}': a range must run downward to 0 or above, as in "
                                      "[7:0]",
@@ -586,9 +590,7 @@ hb::ir::module *lowerer::run()
     m->architecture_line = module_.loc.line;
     m->is_case_sensitive = true;
     build_interface(*m);
-    if (options_.to_verilog) {
-        write_out_header(*m);
-    }
+    write_out_header(*m); // a generic or port can't name a constant declared inside
     check_drivers(body_, false);
     m->generics = hb::common::make_array<hb::ir::generic>(arena_, generics_);
     m->localparams = hb::common::make_array<hb::ir::localparam>(arena_, body_.localparams);
@@ -627,6 +629,11 @@ const hb::ir::expr *lowerer::without_locals(const hb::ir::expr *e)
     for (hb::ir::expr **child : {&made->a, &made->b, &made->c}) {
         *child = hb::ir::shared(without_locals(*child));
     }
+    // A width says the same names: that of a literal, or of a slice.
+    made->width_expr = without_locals(made->width_expr);
+    made->slice_hi_expr = hb::ir::shared(without_locals(made->slice_hi_expr));
+    made->slice_lo_expr = hb::ir::shared(without_locals(made->slice_lo_expr));
+    made->indexed_width_expr = hb::ir::shared(without_locals(made->indexed_width_expr));
     std::vector<hb::ir::expr *> args;
     for (const hb::ir::expr *arg : e->args) {
         args.push_back(hb::ir::shared(without_locals(arg)));

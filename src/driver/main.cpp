@@ -438,12 +438,6 @@ std::string format_name_map(const std::vector<hb::emit::name_mapping> &name_map)
     return out;
 }
 
-bool is_systemverilog_file(const std::string &path)
-{
-    std::string ext = to_lower(std::filesystem::path(path).extension().string());
-    return ext == ".sv" || ext == ".svh";
-}
-
 bool is_verilog_file(const std::string &path)
 {
     std::string ext = to_lower(std::filesystem::path(path).extension().string());
@@ -532,10 +526,6 @@ int main(int argc, char **argv)
     bool reads_verilog = is_to_vhdl || std::ranges::all_of(result.opts.inputs, is_verilog_file);
     if (!reads_verilog && std::ranges::any_of(result.opts.inputs, is_verilog_file)) {
         std::cerr << "hdlbridge: error: VHDL and Verilog inputs can't be converted together\n";
-        return exit_usage_error;
-    }
-    if (is_to_vhdl && std::ranges::any_of(result.opts.inputs, is_systemverilog_file)) {
-        std::cerr << "hdlbridge: error: SystemVerilog to VHDL isn't built yet; --to verilog is\n";
         return exit_usage_error;
     }
     if (reads_verilog && result.opts.to == hb::driver::target_language::SYSTEMVERILOG) {

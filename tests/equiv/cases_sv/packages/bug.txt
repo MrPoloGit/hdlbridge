@@ -1,0 +1,2 @@
+request(15 downto 8) - request(7 downto 0)
+request(15 downto 8) + request(7 downto 0)

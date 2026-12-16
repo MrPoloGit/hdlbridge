@@ -137,6 +137,7 @@ enum class binary_op : std::uint8_t {
     SHR, // numeric_std shift_right: emitted as SV's '>>>', which is arithmetic (sign-filling) for
          // a $signed(..)-wrapped operand and plain logical otherwise -- exactly shift_right's
          // signed/unsigned distinction, with no separate operator needed for the unsigned case
+    INTEGER_SHR, // Verilog's '>>' in parameter arithmetic: zeros come in, even for a negative
     CONCAT,
     EQ,
     NEQ,

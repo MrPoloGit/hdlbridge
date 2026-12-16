@@ -57,16 +57,17 @@ def sources_of(case_dir: Path) -> set[str]:
 
 
 def check_generated_outputs(case_dir: Path, update: bool) -> list[str]:
-    """For every '<name>.sv.golden' or '<name>.v.golden' in the case, diffs the file the run just
-    wrote and removes it -- a generated file is never checked in. In --update mode every '.sv' or
-    '.v' the run wrote gets a golden instead, so a new case's first run captures its own baseline."""
+    """For every '<name>.sv.golden', '.v.golden' or '.vhd.golden' in the case, diffs the file the
+    run just wrote and removes it -- a generated file is never checked in. In --update mode every
+    such file the run wrote gets a golden instead, so a new case's first run is its baseline."""
     errors: list[str] = []
-    written = {p.name for p in [*case_dir.glob("*.sv"), *case_dir.glob("*.v")]}
+    suffixes = (".sv", ".v", ".vhd")
+    written = {p.name for suffix in suffixes for p in case_dir.glob("*" + suffix)}
     written -= sources_of(case_dir)
     goldens = {
         p.name.removesuffix(".golden")
-        for suffix in (".sv.golden", ".v.golden")
-        for p in case_dir.glob("*" + suffix)
+        for suffix in suffixes
+        for p in case_dir.glob(f"*{suffix}.golden")
     }
     for name in sorted(written):
         path = case_dir / name
