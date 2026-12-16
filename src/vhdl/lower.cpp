@@ -4,6 +4,7 @@
 #include "vhdl/lower.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -77,10 +78,9 @@ ir::binary_op map_binary_op(binary_op op)
         return ir::binary_op::DIV;
     case binary_op::REM:
         return ir::binary_op::REM;
-    case binary_op::MOD:
-        break; // handled specially in lower_expr; see lowerer::lower_mod
-    case binary_op::POW:
-        break; // handled specially in lower_expr; see lowerer::lower_pow
+    case binary_op::MOD: // handled specially in lower_expr; see lowerer::lower_mod
+    case binary_op::POW: // handled specially in lower_expr; see lowerer::lower_pow
+        break;
     case binary_op::CONCAT:
         return ir::binary_op::CONCAT;
     case binary_op::EQ:
@@ -224,7 +224,7 @@ class lowerer
     // Whether `e`'s value can change with a parameter override.
     bool depends_on_generic(const expr &e) const;
     // Everything a conversion-time fold may name: constants, generics and loop variables.
-    constant_table constant_scope() const;
+    constant_view constant_scope() const;
     // A generic `e` depends on that has no value to convert with, else empty.
     std::string_view unvalued_generic_in(const expr &e) const;
     // Records that `condition`, built from generics, was assumed true by this conversion.
@@ -302,6 +302,7 @@ class lowerer
     ir::stmt *kept_loop(const stmt &s, bool ascending);
     void lower_generic_for_generate(const for_generate_decl &g, std::vector<type_decl> &all_types);
     // A function's parameters and locals: what they hide comes back when it ends.
+    // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions): an aggregate, built with braces
     struct function_scope {
         struct hidden {
             std::string name;
@@ -380,6 +381,7 @@ class lowerer
     bool connect_omitted_ports(const instance_decl &inst, const entity_signature &declared,
                                const entity_signature &entity, std::vector<ir::connection> &ports);
     ir::expr *constant_default(const expr &e);
+    static void give_fill_width(ir::expr *actual, const subtype_indication &type);
     void lower_component_decl(const component_decl &c);
 
     // Lowers one architecture-local 'function' into a separate ir::function (docs/CHECKLIST.md M4's
@@ -461,7 +463,7 @@ class lowerer
     // literals' original spellings in encoding order.
     struct enum_info {
         std::string_view name;
-        int width;
+        int width = 0;
         std::vector<std::string_view> literal_spellings;
     };
     std::unordered_map<std::string, enum_info> enum_types_;           // lowercase type name
@@ -479,7 +481,7 @@ class lowerer
         bool descending = false;    // declared with 'downto'
     };
     std::unordered_map<std::string, array_info> array_types_; // lowercase type name
-    ir::type array_of(const array_info &info, int left, int right) const;
+    static ir::type array_of(const array_info &info, int left, int right);
 
     // One declared record type's shape: `name` is its own original
     // spelling, `fields` its fields' (lowercase key, original spelling,
@@ -506,7 +508,7 @@ class lowerer
     struct local_constant {
         std::string_view name;
         std::optional<long long> value;
-        bool generic_dependent;
+        bool generic_dependent = false;
     };
     std::unordered_map<std::string, local_constant> local_constants_; // lowercase name
     std::vector<ir::expr *> elaboration_checks_;
@@ -524,7 +526,7 @@ class lowerer
     // spelling, not the call's own, as an instance uses its entity's name.
     struct function_info {
         std::string_view name;
-        std::size_t param_count;
+        std::size_t param_count = 0;
         // Each parameter's lowered type, parallel to param_count -- picks
         // the right literal reading for a call argument (see lower_expr_as).
         std::vector<ir::type> param_types;
@@ -550,6 +552,10 @@ class lowerer
     // they share a width, e.g. 'sel_suv_f's 't'/'f'), so 'length/'low/'high resolve.
     // Saved and restored around each one, like loop_vars_, in case one calls another.
     std::optional<std::pair<std::vector<std::string>, int>> unconstrained_param_width_;
+    int unconstrained_width() const
+    {
+        return unconstrained_param_width_ ? unconstrained_param_width_->second : 0;
+    }
 
     // The enclosing function's declared return type, so an ambiguous
     // literal 'return' picks the right reading (see lower_expr_as).
@@ -632,7 +638,7 @@ void lowerer::use_package_constant(const std::string &lname)
     ir::expr *value = t ? lower_expr_as(*c.value, *t) : nullptr;
     swap_scope();
     materializing_.erase(lname);
-    if (!value) {
+    if (!value || !t) {
         return;
     }
     if (value->kind == ir::expr_kind::BIT_VECTOR_CONST && t->width_expr.empty() &&
@@ -679,7 +685,7 @@ std::string_view lowerer::arena_string(const std::string &s)
         return {};
     }
     char *data = arena_.allocate_bytes(s.size(), 1);
-    std::memcpy(data, s.data(), s.size());
+    std::copy(s.begin(), s.end(), data);
     return std::string_view(data, s.size());
 }
 
@@ -781,7 +787,7 @@ std::optional<int> lowerer::resolve_for_loop_bound(std::string_view name,
                            attribute_base, attribute_base));
         return std::nullopt;
     }
-    return unconstrained_param_width_->second + offset;
+    return unconstrained_width() + offset;
 }
 
 // A bound that must be a general expression, e.g. '(d'length/4)-1' (a for loop bound or a
@@ -792,7 +798,7 @@ std::optional<int> lowerer::fold_bound_expr(const expr &e)
     const_eval_context context = eval_context();
     if (unconstrained_param_width_) {
         context.unconstrained_names = &unconstrained_param_width_->first;
-        context.unconstrained_width = unconstrained_param_width_->second;
+        context.unconstrained_width = unconstrained_width();
     }
     std::optional<long long> folded = fold_const_expr(e, constant_scope(), context);
     if (!folded) {
@@ -842,7 +848,7 @@ std::optional<int> lowerer::resolve_string_length(const subtype_indication &t)
                            t.string_length_base, t.string_length_base));
         return std::nullopt;
     }
-    int width = unconstrained_param_width_->second;
+    int width = unconstrained_width();
     int second = width;
     switch (t.string_length_op) {
     case '+':
@@ -895,7 +901,7 @@ std::optional<ir::type> lowerer::resolve_vector_width(const subtype_indication &
         if (!second) {
             return std::nullopt;
         }
-        long long first = unconstrained_param_width_->second + t.first_bound;
+        long long first = unconstrained_width() + t.first_bound;
         bool is_null_range = t.ascending ? (first > *second) : (first < *second);
         if (is_null_range) {
             report(t.line, t.column,
@@ -938,11 +944,11 @@ std::optional<ir::type> lowerer::resolve_vector_width(const subtype_indication &
             return result;
         }
     }
-    constant_table scope = constant_scope();
+    constant_view scope = constant_scope();
     const_eval_context context = eval_context();
     if (unconstrained_param_width_) {
         context.unconstrained_names = &unconstrained_param_width_->first;
-        context.unconstrained_width = unconstrained_param_width_->second;
+        context.unconstrained_width = unconstrained_width();
     }
     std::optional<long long> first = fold_const_expr(*t.first_expr, scope, context);
     std::optional<long long> second = fold_const_expr(*t.second_expr, scope, context);
@@ -1031,7 +1037,7 @@ void lowerer::lower_array_type_decl(const type_decl &t)
         info.right = static_cast<int>(index->second.literal_spellings.size()) - 1;
     } else {
         info.descending = !t.ascending;
-        constant_table scope = constant_scope();
+        constant_view scope = constant_scope();
         std::optional<long long> left = fold_const_expr(*t.first_bound, scope, eval_context());
         std::optional<long long> right = fold_const_expr(*t.second_bound, scope, eval_context());
         bool symbolic = depends_on_generic(*t.first_bound) || depends_on_generic(*t.second_bound);
@@ -1072,7 +1078,7 @@ void lowerer::lower_array_type_decl(const type_decl &t)
     array_types_[to_lower(t.name)] = info;
 }
 
-ir::type lowerer::array_of(const array_info &info, int left, int right) const
+ir::type lowerer::array_of(const array_info &info, int left, int right)
 {
     ir::type result = info.element;
     result.array_depth = std::abs(left - right) + 1;
@@ -1559,7 +1565,7 @@ ir::expr *lowerer::lower_expr(const expr &e)
         // width-1" indexing used for every vector (see is_vector_family_type_name).
         if (is_unconstrained_param_name(to_lower(e.text))) {
             std::string lattr = to_lower(e.callee);
-            int width = unconstrained_param_width_->second;
+            int width = unconstrained_width();
             std::optional<long long> value;
             if (lattr == "length") {
                 value = width;
@@ -1603,7 +1609,8 @@ ir::expr *lowerer::lower_expr(const expr &e)
         node->kind = ir::expr_kind::INDEX;
         node->a = lower_expr(*e.a);
         ir::expr *index = lower_expr(*e.args[0]);
-        node->b = prefix_type(*e.a)->is_string ? to_zero_based(index) : index;
+        std::optional<ir::type> indexed = prefix_type(*e.a);
+        node->b = indexed && indexed->is_string ? to_zero_based(index) : index;
         return node;
     }
     case expr_kind::FIELD: {
@@ -1657,6 +1664,7 @@ ir::expr *lowerer::lower_record_aggregate(const expr &e, std::string_view record
     };
     // Where the context doesn't name the type, take the record that has exactly these fields.
     const record_info *record = nullptr;
+    std::string_view found_name = record_name; // which record, for output without record types
     if (auto it = record_types_.find(to_lower(record_name)); it != record_types_.end()) {
         record = &it->second;
     } else {
@@ -1665,6 +1673,7 @@ ir::expr *lowerer::lower_record_aggregate(const expr &e, std::string_view record
                 std::all_of(e.field_names.begin(), e.field_names.end(),
                             [&](std::string_view n) { return field_of(candidate, to_lower(n)); })) {
                 record = &candidate;
+                found_name = arena_string(type_name);
                 break;
             }
         }
@@ -1683,6 +1692,7 @@ ir::expr *lowerer::lower_record_aggregate(const expr &e, std::string_view record
     }
     auto *node = arena_.make<ir::expr>();
     node->kind = ir::expr_kind::RECORD_CONSTRUCT;
+    node->text = found_name;
     node->args = hb::common::make_array<ir::expr *>(arena_, values);
     node->field_names = hb::common::make_array<std::string_view>(arena_, names);
     return node;
@@ -1902,7 +1912,10 @@ std::optional<int> lowerer::expression_width(const expr &e)
             return a && b ? std::optional<int>(*a + *b) : std::nullopt;
         }
         // A vector combined with a scalar or an integer keeps the vector's width.
-        return a && b ? std::optional<int>(std::max(*a, *b)) : (a ? a : b);
+        if (a && b) {
+            return std::max(*a, *b);
+        }
+        return a ? a : b;
     }
     case expr_kind::CALL: {
         std::string lcallee = to_lower(e.callee);
@@ -2129,7 +2142,7 @@ ir::expr *lowerer::lower_resize(const expr &e)
     }
     if (new_width > old_width) {
         int pad = new_width - old_width;
-        ir::expr *pad_bit;
+        ir::expr *pad_bit = nullptr;
         if (is_signed) {
             ir::expr *sign_bit =
                 bit_range(arg, info->low + old_width - 1, info->low + old_width - 1);
@@ -2364,11 +2377,11 @@ ir::expr *lowerer::symbolic_bound(const ir::type &t, const std::string &attribut
             return nullptr;
         }
         descending = t.array_descending;
-        high = const_cast<ir::expr *>(descending ? t.array_left_expr : t.array_right_expr);
-        low = const_cast<ir::expr *>(descending ? t.array_right_expr : t.array_left_expr);
+        high = ir::shared(descending ? t.array_left_expr : t.array_right_expr);
+        low = ir::shared(descending ? t.array_right_expr : t.array_left_expr);
     } else if (t.width_hi_expr) {
-        high = const_cast<ir::expr *>(t.width_hi_expr);
-        low = const_cast<ir::expr *>(t.width_lo_expr);
+        high = ir::shared(t.width_hi_expr);
+        low = ir::shared(t.width_lo_expr);
     } else if (!t.width_expr.empty()) {
         high = name_node(t.width_expr);
         low = int_literal(t.low);
@@ -2398,11 +2411,12 @@ ir::expr *lowerer::lower_bound_attribute(const expr &e)
         value = eval_context().bounds(to_lower(e.text), to_lower(e.callee));
     }
     if (!value) {
-        std::optional<ir::type> t =
-            e.a ? prefix_type(*e.a)
-                : (find_symbol(to_lower(e.text))
-                       ? std::optional<ir::type>(*find_symbol(to_lower(e.text)))
-                       : std::nullopt);
+        std::optional<ir::type> t;
+        if (e.a) {
+            t = prefix_type(*e.a);
+        } else if (const ir::type *symbol = find_symbol(to_lower(e.text))) {
+            t = *symbol;
+        }
         return t ? symbolic_bound(*t, to_lower(e.callee)) : nullptr;
     }
     auto *node = arena_.make<ir::expr>();
@@ -2591,7 +2605,7 @@ ir::expr *lowerer::lower_pattern(const expr &e, const ir::type &expected)
                     report(e.line, e.column,
                            "positional and named elements can't be mixed in this aggregate yet");
                 }
-                long long offset = static_cast<long long>(i);
+                auto offset = static_cast<long long>(i);
                 bool descending = expected.array_descending;
                 keys.push_back(int_literal(expected.array_left + (descending ? -offset : offset)));
             } else if (choice->kind == expr_kind::OTHERS_CHOICE) {
@@ -2603,6 +2617,7 @@ ir::expr *lowerer::lower_pattern(const expr &e, const ir::type &expected)
     }
     auto *node = arena_.make<ir::expr>();
     node->kind = ir::expr_kind::PATTERN;
+    node->text = expected.record_type_name;
     node->args = hb::common::make_array<ir::expr *>(arena_, values);
     node->keys = hb::common::make_array<ir::expr *>(arena_, keys);
     return node;
@@ -2881,9 +2896,11 @@ ir::stmt *lowerer::lower_stmt(const stmt &s)
         node->kind = ir::stmt_kind::RETURN_STMT;
         // s.value is null only after a bare 'return;' was already
         // reported; current_return_type_ picks the right literal reading.
-        node->value = !s.value               ? placeholder()
-                      : current_return_type_ ? lower_expr_as(*s.value, *current_return_type_)
-                                             : lower_expr(*s.value);
+        node->value = placeholder();
+        if (s.value) {
+            node->value = current_return_type_ ? lower_expr_as(*s.value, *current_return_type_)
+                                               : lower_expr(*s.value);
+        }
         return node;
     case stmt_kind::EXIT_LOOP:
     case stmt_kind::NEXT_LOOP: {
@@ -2917,7 +2934,7 @@ ir::stmt *lowerer::lower_stmt(const stmt &s)
 }
 
 // Whether `e` uses `var` as a number rather than only to pick an element of `param`.
-static bool uses_index_value(const expr &e, const std::string &var, const std::string &param)
+bool uses_index_value(const expr &e, const std::string &var, const std::string &param)
 {
     auto is = [](std::string_view name, const std::string &lower) {
         return to_lower(name) == lower;
@@ -2938,8 +2955,7 @@ static bool uses_index_value(const expr &e, const std::string &var, const std::s
                        [&](const expr *arg) { return uses_index_value(*arg, var, param); });
 }
 
-static bool uses_index_value(std::span<stmt *> body, const std::string &var,
-                             const std::string &param)
+bool uses_index_value(std::span<stmt *> body, const std::string &var, const std::string &param)
 {
     for (const stmt *s : body) {
         for (const expr *e : {s->index, s->target_expr, s->value, s->selector}) {
@@ -2966,7 +2982,7 @@ static bool uses_index_value(std::span<stmt *> body, const std::string &var,
 }
 
 // Whether a 'range loop over `param`, anywhere in `body`, uses its index as a number.
-static bool counts_positions(std::span<stmt *> body, const std::string &param)
+bool counts_positions(std::span<stmt *> body, const std::string &param)
 {
     for (const stmt *s : body) {
         if (s->kind == stmt_kind::FOR_LOOP && to_lower(s->loop_range_attribute_base) == param &&
@@ -2991,7 +3007,7 @@ static bool counts_positions(std::span<stmt *> body, const std::string &param)
 }
 
 // Whether this loop body has an 'exit' or 'next' of its own (not one of a nested loop).
-static bool leaves_early(std::span<stmt *> body)
+bool leaves_early(std::span<stmt *> body)
 {
     for (const stmt *s : body) {
         if (s->kind == stmt_kind::EXIT_LOOP || s->kind == stmt_kind::NEXT_LOOP) {
@@ -3014,44 +3030,47 @@ static bool leaves_early(std::span<stmt *> body)
 // Lowers a loop over generic bounds with no usable value as a real SV 'for', if this is one.
 bool lowerer::keep_symbolic_loop(const stmt &s, std::vector<ir::stmt *> &out)
 {
-    const expr *bounds[] = {s.loop_first_bound_expr, s.loop_second_bound_expr};
-    expr names[2];
-    for (int i = 0; i < 2; ++i) {
+    std::array<const expr *, 2> bounds{s.loop_first_bound_expr, s.loop_second_bound_expr};
+    std::array<expr, 2> names;
+    for (std::size_t i = 0; i < 2; ++i) {
         std::string_view name = i == 0 ? s.loop_first_bound_name : s.loop_second_bound_name;
         int offset = i == 0 ? s.loop_first_bound : s.loop_second_bound;
-        if (!bounds[i] && !name.empty() && offset == 0) {
-            names[i].text = name;
-            bounds[i] = &names[i];
+        if (!bounds.at(i) && !name.empty() && offset == 0) {
+            names.at(i).text = name;
+            bounds.at(i) = &names.at(i);
         }
     }
-    std::string_view named[] = {s.loop_first_bound_name, s.loop_second_bound_name};
-    int offsets[] = {s.loop_first_bound, s.loop_second_bound};
-    expr literals[2], sums[2];
-    std::string texts[2];
-    for (int i = 0; i < 2; ++i) {
-        if (bounds[i] || !s.loop_range_attribute_base.empty()) {
+    std::array<std::string_view, 2> named{s.loop_first_bound_name, s.loop_second_bound_name};
+    std::array<int, 2> offsets{s.loop_first_bound, s.loop_second_bound};
+    std::array<expr, 2> literals;
+    std::array<expr, 2> sums;
+    std::array<std::string, 2> texts;
+    for (std::size_t i = 0; i < 2; ++i) {
+        if (bounds.at(i) || !s.loop_range_attribute_base.empty()) {
             continue;
         }
-        literals[i].kind = expr_kind::INT_LITERAL;
-        texts[i] = std::to_string(std::abs(offsets[i]));
-        literals[i].text = arena_string(texts[i]);
-        if (named[i].empty()) {
-            bounds[i] = &literals[i];
+        literals.at(i).kind = expr_kind::INT_LITERAL;
+        texts.at(i) = std::to_string(std::abs(offsets.at(i)));
+        literals.at(i).text = arena_string(texts.at(i));
+        if (named.at(i).empty()) {
+            bounds.at(i) = &literals.at(i);
             continue;
         }
-        names[i].text = named[i];
-        sums[i].kind = expr_kind::BINARY;
-        sums[i].bop = offsets[i] < 0 ? binary_op::SUB : binary_op::ADD;
-        sums[i].a = &names[i];
-        sums[i].b = &literals[i];
-        bounds[i] = &sums[i];
+        names.at(i).text = named.at(i);
+        sums.at(i).kind = expr_kind::BINARY;
+        sums.at(i).bop = offsets.at(i) < 0 ? binary_op::SUB : binary_op::ADD;
+        sums.at(i).a = &names.at(i);
+        sums.at(i).b = &literals.at(i);
+        bounds.at(i) = &sums.at(i);
     }
-    if (!bounds[0] || !bounds[1] ||
-        (!depends_on_generic(*bounds[0]) && !depends_on_generic(*bounds[1]))) {
+    if (!bounds.at(0) || !bounds.at(1) ||
+        (!depends_on_generic(*bounds.at(0)) && !depends_on_generic(*bounds.at(1)))) {
         return false;
     }
-    std::optional<long long> first = fold_const_expr(*bounds[0], constant_scope(), eval_context());
-    std::optional<long long> last = fold_const_expr(*bounds[1], constant_scope(), eval_context());
+    std::optional<long long> first =
+        fold_const_expr(*bounds.at(0), constant_scope(), eval_context());
+    std::optional<long long> last =
+        fold_const_expr(*bounds.at(1), constant_scope(), eval_context());
     if (first && last && (s.loop_ascending ? *first <= *last : *first >= *last)) {
         return false; // unrolled, with a check that the generics give these bounds
     }
@@ -3117,9 +3136,9 @@ void lowerer::lower_for_loop_stmt(const stmt &s, std::vector<ir::stmt *> &out)
         // Of the parameter being specialized, '(width-1 downto 0)' like every vector: the loop
         // runs from its leftmost element, which matters once it can 'exit'.
         if (is_unconstrained_param_name(to_lower(s.loop_range_attribute_base)) &&
-            unconstrained_param_width_->second > 0) {
+            unconstrained_width() > 0) {
             ascending = false;
-            first = unconstrained_param_width_->second - 1;
+            first = unconstrained_width() - 1;
             second = 0;
         } else {
             const ir::type *t = lookup(s.loop_range_attribute_base);
@@ -3231,9 +3250,8 @@ ir::expr *lowerer::lower_symbolic_call(const expr &e, const function_decl &f, st
     ir::type param = arg;
     param.low = 0;
     if (arg.width_hi_expr) {
-        param.width_hi_expr =
-            binary_node(ir::binary_op::SUB, const_cast<ir::expr *>(arg.width_hi_expr),
-                        const_cast<ir::expr *>(arg.width_lo_expr));
+        param.width_hi_expr = binary_node(ir::binary_op::SUB, ir::shared(arg.width_hi_expr),
+                                          ir::shared(arg.width_lo_expr));
         param.width_lo_expr = int_literal(0);
     } else if (arg.low != 0) {
         report(e.line, e.column, "this argument's generic width isn't supported here yet");
@@ -3458,6 +3476,7 @@ void lowerer::lower_function_specialization(const function_decl &f,
     }
 
     std::vector<std::string> unconstrained_lnames;
+    unconstrained_lnames.reserve(param_indices.size());
     for (std::size_t idx : param_indices) {
         unconstrained_lnames.push_back(to_lower(f.params[idx].name));
     }
@@ -3524,7 +3543,7 @@ void lowerer::lower_function_specialization(const function_decl &f,
         }
     }
     fn.params = hb::common::make_array<ir::param>(arena_, params);
-    fn.return_type = *return_type;
+    fn.return_type = return_type.value_or(ir::type{}); // set: `ok` was checked
     fn.locals = hb::common::make_array<ir::signal>(arena_, locals);
     fn.body = hb::common::make_array<ir::stmt *>(arena_, body);
     functions_out_.push_back(fn);
@@ -3838,10 +3857,6 @@ void lowerer::collect_read_names(std::span<stmt *> body, std::unordered_set<std:
             collect_read_names(*s->value, out);
             break;
         case stmt_kind::RETURN_STMT:
-            if (s->value) {
-                collect_read_names(*s->value, out);
-            }
-            break;
         case stmt_kind::EXIT_LOOP:
         case stmt_kind::NEXT_LOOP:
             if (s->value) {
@@ -4048,6 +4063,7 @@ bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process
 {
     // Unscopes process-local variables (and their symbol-table entries)
     // on every exit path, however this function returns.
+    // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions): an aggregate, built with braces
     struct variable_scope {
         lowerer *self;
         std::vector<std::string> names;
@@ -4368,7 +4384,7 @@ std::optional<ir::function> lowerer::lower_function_decl(const function_decl &f)
     ir::function fn;
     fn.name = f.name;
     fn.params = hb::common::make_array<ir::param>(arena_, params);
-    fn.return_type = *return_type;
+    fn.return_type = return_type.value_or(ir::type{}); // set: `ok` was checked
     fn.locals = hb::common::make_array<ir::signal>(arena_, locals);
     fn.body = hb::common::make_array<ir::stmt *>(arena_, body);
 
@@ -4380,8 +4396,8 @@ std::optional<ir::function> lowerer::lower_function_decl(const function_decl &f)
     for (const ir::param &p : params) {
         param_types.push_back(p.kind);
     }
-    functions_[lname] =
-        function_info{f.name, f.params.size(), std::move(param_types), *return_type};
+    functions_[lname] = function_info{f.name, f.params.size(), std::move(param_types),
+                                      return_type.value_or(ir::type{})};
     return fn;
 }
 
@@ -4393,6 +4409,19 @@ ir::expr *lowerer::constant_default(const expr &e)
                     e.kind == expr_kind::INT_LITERAL || name == "true" || name == "false" ||
                     (e.kind == expr_kind::OTHERS_FILL && e.a->kind == expr_kind::BIT_LITERAL);
     return constant ? lower_expr(e) : nullptr;
+}
+
+// A port's '(others => ..)' default: Verilog has no unsized fill, so a literal-bounded port tells
+// the fill its width. Any other port leaves it to the emitter.
+void lowerer::give_fill_width(ir::expr *actual, const subtype_indication &type)
+{
+    bool literal = type.has_constant_range && type.first_expr && type.second_expr &&
+                   type.first_expr->kind == expr_kind::INT_LITERAL &&
+                   type.second_expr->kind == expr_kind::INT_LITERAL &&
+                   type.first_bound_name.empty() && type.second_bound_name.empty();
+    if (actual && actual->kind == ir::expr_kind::FILL && literal) {
+        actual->width = std::abs(type.first_bound - type.second_bound) + 1;
+    }
 }
 
 // VHDL gives an unassociated or 'open' input its default and lets an output stay unconnected.
@@ -4420,6 +4449,7 @@ bool lowerer::connect_omitted_ports(const instance_decl &inst, const entity_sign
         ir::expr *actual = nullptr;
         if (port->mode == port_mode::IN_MODE && value) {
             actual = constant_default(*value);
+            give_fill_width(actual, port->type);
             if (!actual) {
                 report(inst.line, inst.column,
                        std::format("input port '{}' is left unconnected and its default isn't a "
@@ -4546,6 +4576,27 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
     respell(generics, entity.generic_names);
     respell(ports, entity.port_names);
 
+    for (ir::connection &c : ports) {
+        // Verilog output needs to know which connections the instance drives.
+        for (const port_decl *declared : entity.ports) {
+            if (to_lower(declared->name) == to_lower(c.name)) {
+                c.dir = ir::port_dir::OUTPUT;
+                if (declared->mode == port_mode::IN_MODE) {
+                    c.dir = ir::port_dir::INPUT;
+                } else if (declared->mode == port_mode::INOUT_MODE) {
+                    c.dir = ir::port_dir::INOUT;
+                }
+                std::string lname = to_lower(declared->type.name);
+                if (auto record = record_types_.find(lname); record != record_types_.end()) {
+                    c.port_kind.record_type_name = record->second.name;
+                } else if (auto array = array_types_.find(lname);
+                           array != array_types_.end() && !array->second.unconstrained &&
+                           !declared->type.has_constant_range) {
+                    c.port_kind = array_of(array->second, array->second.left, array->second.right);
+                }
+            }
+        }
+    }
     ir::instance result;
     result.label = inst.label;
     result.module_name = entity.name;
@@ -4588,6 +4639,7 @@ ir::process lowerer::lower_concurrent_assert(const concurrent_assert &a)
 {
     auto *node = arena_.make<ir::stmt>();
     node->kind = ir::stmt_kind::ASSERT_STMT;
+    node->line = a.line;
     node->value = lower_expr(*a.condition);
     node->assert_message =
         a.assert_has_message ? a.assert_message : std::string_view("Assertion violation.");
@@ -5026,9 +5078,9 @@ std::optional<ir::type> lowerer::prefix_type(const expr &e)
         const_eval_context context = eval_context();
         if (unconstrained_param_width_) {
             context.unconstrained_names = &unconstrained_param_width_->first;
-            context.unconstrained_width = unconstrained_param_width_->second;
+            context.unconstrained_width = unconstrained_width();
         }
-        constant_table scope = constant_scope();
+        constant_view scope = constant_scope();
         std::optional<long long> first = fold_const_expr(*e.b, scope, context);
         std::optional<long long> second = fold_const_expr(*e.c, scope, context);
         if (t && (!first || !second) && (depends_on_generic(*e.b) || depends_on_generic(*e.c))) {
@@ -5163,32 +5215,33 @@ const_eval_context lowerer::eval_context() const
     auto prefix_bounds = [this](const expr &prefix,
                                 const std::string &attribute) -> std::optional<long long> {
         // Only reads types, but shares prefix_type with lowering, which can declare constants.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): prefix_type only reads here
         std::optional<ir::type> t = const_cast<lowerer *>(this)->prefix_type(prefix);
         return t ? type_bound(*t, attribute) : std::nullopt;
     };
     return {nullptr, 0, &constant_functions_, bounds, prefix_bounds};
 }
 
-constant_table lowerer::constant_scope() const
+constant_view lowerer::constant_scope() const
 {
-    constant_table scope = constants_;
-    for (const auto &[name, value] : scalar_param_values_) {
-        scope[name] = value;
-    }
-    for (const auto &[name, info] : generics_) {
-        if (info.value) {
-            scope[name] = *info.value;
+    // Innermost first; a generic or local constant without a value falls through to the next.
+    return constant_view([this](const std::string &name) -> std::optional<long long> {
+        if (auto it = loop_vars_.find(name); it != loop_vars_.end()) {
+            return it->second;
         }
-    }
-    for (const auto &[name, info] : local_constants_) {
-        if (info.value) {
-            scope[name] = *info.value;
+        if (auto it = local_constants_.find(name);
+            it != local_constants_.end() && it->second.value) {
+            return it->second.value;
         }
-    }
-    for (const auto &[name, value] : loop_vars_) {
-        scope[name] = value;
-    }
-    return scope;
+        if (auto it = generics_.find(name); it != generics_.end() && it->second.value) {
+            return it->second.value;
+        }
+        if (auto it = scalar_param_values_.find(name); it != scalar_param_values_.end()) {
+            return it->second;
+        }
+        auto it = constants_.find(name);
+        return it != constants_.end() ? std::optional<long long>(it->second) : std::nullopt;
+    });
 }
 
 bool lowerer::depends_on_generic(const expr &e) const
@@ -5366,6 +5419,8 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
     constant_table fold_scope = constants_;
     std::vector<ir::generic> generics_out;
     for (const generic_decl &g : entity.generics) {
+        // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions): an aggregate, built with
+        // braces
         struct at_line {
             std::vector<ir::generic> &out;
             std::size_t before;
@@ -5591,7 +5646,7 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
     std::vector<type_decl> all_types(visible_types_.begin(), visible_types_.end());
     all_types.insert(all_types.end(), architecture.types.begin(), architecture.types.end());
     // The architecture's constants and types were lowered above, in source order.
-    concurrent_region body = architecture;
+    concurrent_region body = static_cast<const concurrent_region &>(architecture);
     body.constants = {};
     body.types = {};
     lower_region(body, all_types);
@@ -5691,7 +5746,8 @@ bool fold_package_constants(hb::common::diagnostic_engine &diagnostics,
             // Kept to be declared where used. A boolean must be one bit there: as a bare integer
             // it would widen the expression around it, and SV's '~' of that isn't 'not'.
             constant_decl kept = c;
-            kept.value = const_cast<expr *>(value_expr);
+            kept.value =
+                const_cast<expr *>(value_expr); // NOLINT(cppcoreguidelines-pro-type-const-cast)
             out_vectors[to_lower(c.name)] = kept;
             if (ltype != "boolean") {
                 continue;

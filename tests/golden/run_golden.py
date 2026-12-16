@@ -52,21 +52,27 @@ def check_exit_code(case_dir: Path, actual_code: int, update: bool) -> list[str]
 
 
 def check_generated_outputs(case_dir: Path, update: bool) -> list[str]:
-    """For every '<name>.sv.golden' in the case, diffs the '<name>.sv' the run just wrote and
-    removes it -- a generated file is never checked in. In --update mode every '.sv' the run
-    wrote gets a golden instead, so a new case's first run captures its own baseline."""
+    """For every '<name>.sv.golden' or '<name>.v.golden' in the case, diffs the file the run just
+    wrote and removes it -- a generated file is never checked in. In --update mode every '.sv' or
+    '.v' the run wrote gets a golden instead, so a new case's first run captures its own baseline."""
     errors: list[str] = []
-    goldens = {p.name.removesuffix(".sv.golden") for p in case_dir.glob("*.sv.golden")}
-    written = {p.stem for p in case_dir.glob("*.sv")}
-    for sv_path in list(case_dir.glob("*.sv")):
-        if not update and sv_path.stem not in goldens:
-            errors.append(f"{case_dir.name}: unexpected generated file {sv_path.name}")
+    written = {p.name for p in [*case_dir.glob("*.sv"), *case_dir.glob("*.v")]}
+    goldens = {
+        p.name.removesuffix(".golden")
+        for suffix in (".sv.golden", ".v.golden")
+        for p in case_dir.glob("*" + suffix)
+    }
+    for name in sorted(written):
+        path = case_dir / name
+        if not update and name not in goldens:
+            errors.append(f"{case_dir.name}: unexpected generated file {name}")
+            path.unlink()
             continue
-        errors += check_stream(case_dir, sv_path.name, sv_path.read_text(), update)
-        sv_path.unlink()
+        errors += check_stream(case_dir, name, path.read_text(), update)
+        path.unlink()
     if not update:
-        for name in goldens - written:
-            errors.append(f"{case_dir.name}: expected generated file {name}.sv was not written")
+        for name in sorted(goldens - written):
+            errors.append(f"{case_dir.name}: expected generated file {name} was not written")
     return errors
 
 

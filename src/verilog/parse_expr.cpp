@@ -50,7 +50,13 @@ std::string unescaped(std::string_view text)
             --i;
             out += static_cast<char>(value & 0xffU);
         } else {
-            out += c == 'n' ? '\n' : c == 't' ? '\t' : c;
+            char escaped = c;
+            if (c == 'n') {
+                escaped = '\n';
+            } else if (c == 't') {
+                escaped = '\t';
+            }
+            out += escaped;
         }
     }
     return out;
@@ -61,7 +67,7 @@ std::string decimal_bits(std::string_view digits)
 {
     std::string reversed; // LSB first
     for (char d : digits) {
-        unsigned carry = static_cast<unsigned>(d - '0');
+        auto carry = static_cast<unsigned>(d - '0');
         for (char &bit : reversed) {
             unsigned sum = static_cast<unsigned>(bit - '0') * 10U + carry;
             bit = static_cast<char>('0' + (sum & 1U));
@@ -145,8 +151,9 @@ expr *parser::parse_binary(int min_precedence)
 {
     expr *left = parse_unary();
     while (peek().kind == token_kind::PUNCT) {
-        auto found = std::find_if(binary_operators.begin(), binary_operators.end(),
-                                  [&](const operator_level &o) { return o.text == peek().text; });
+        const auto *found =
+            std::find_if(binary_operators.begin(), binary_operators.end(),
+                         [&](const operator_level &o) { return o.text == peek().text; });
         if (found == binary_operators.end() || found->precedence < min_precedence) {
             break;
         }
@@ -192,7 +199,7 @@ expr *parser::parse_string()
     }
     bits = bits.empty() ? "00000000" : bits;
     char *copy = arena_.allocate_bytes(bits.size(), 1);
-    std::memcpy(copy, bits.data(), bits.size());
+    std::copy(bits.begin(), bits.end(), copy);
     e->bits = {copy, bits.size()};
     e->is_sized = true;
     return e;
@@ -215,9 +222,9 @@ expr *parser::parse_primary()
         expr *call = make(expr_kind::SYSTEM_CALL, loc, next().text);
         std::vector<expr *> args;
         if (accept("(")) {
-            do {
+            for (bool again = true; again; again = accept(",")) {
                 args.push_back(parse_expression());
-            } while (accept(","));
+            }
             expect(")");
         }
         call->args = hb::common::make_array<expr *>(arena_, args);
@@ -290,9 +297,9 @@ expr *parser::parse_concatenation()
     if (at("{")) { // {count{a, b}}
         next();
         std::vector<expr *> repeated;
-        do {
+        for (bool again = true; again; again = accept(",")) {
             repeated.push_back(parse_expression());
-        } while (accept(","));
+        }
         expect("}");
         result = make(expr_kind::REPLICATE, loc, {}, parts.front());
         result->args = hb::common::make_array<expr *>(arena_, repeated);
@@ -319,7 +326,7 @@ expr *parser::parse_number()
             std::string bits = "0" + decimal_bits(size); // signed, so keep a zero sign bit
             bits = fit(bits, std::max<std::size_t>(bits.size(), 32));
             char *copy = arena_.allocate_bytes(bits.size(), 1);
-            std::memcpy(copy, bits.data(), bits.size());
+            std::copy(bits.begin(), bits.end(), copy);
             e->bits = {copy, bits.size()};
             e->is_signed = true;
             return e;
@@ -332,14 +339,20 @@ expr *parser::parse_number()
     char base = static_cast<char>(text[i] | 0x20);
     std::string digits(text.substr(i + 1));
     std::erase_if(digits, [](char c) { return c == '_' || c == ' ' || c == '\t'; });
-    std::string bits = base == 'd' && digits.find_first_not_of("0123456789") == std::string::npos
-                           ? (digits.empty() ? std::string{} : decimal_bits(digits))
-                           : (base == 'b'                      ? based_bits(digits, 1)
-                              : base == 'o'                    ? based_bits(digits, 3)
-                              : base == 'h'                    ? based_bits(digits, 4)
-                              : digits == "x" || digits == "X" ? std::string("x")
-                              : digits == "z" || digits == "?" ? std::string("z")
-                                                               : std::string{});
+    std::string bits;
+    if (base == 'd' && digits.find_first_not_of("0123456789") == std::string::npos) {
+        bits = digits.empty() ? std::string{} : decimal_bits(digits);
+    } else if (base == 'b') {
+        bits = based_bits(digits, 1);
+    } else if (base == 'o') {
+        bits = based_bits(digits, 3);
+    } else if (base == 'h') {
+        bits = based_bits(digits, 4);
+    } else if (digits == "x" || digits == "X") {
+        bits = "x";
+    } else if (digits == "z" || digits == "?") {
+        bits = "z";
+    }
     if (bits.empty()) {
         error("this number has no digits, or digits that don't fit its base");
         bits = "0";
@@ -355,7 +368,7 @@ expr *parser::parse_number()
     }
     bits = fit(bits, width);
     char *copy = arena_.allocate_bytes(bits.size(), 1);
-    std::memcpy(copy, bits.data(), bits.size());
+    std::copy(bits.begin(), bits.end(), copy);
     e->bits = {copy, bits.size()};
     return e;
 }

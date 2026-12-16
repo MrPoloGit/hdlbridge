@@ -29,7 +29,7 @@ std::string next_word(std::string_view text, std::size_t &pos)
         if (is_comment) {
             bool is_line = text[pos + 1] == '/';
             std::size_t end = text.find(is_line ? "\n" : "*/", pos + 2);
-            pos = end == text.npos ? text.size() : end + (is_line ? 1 : 2);
+            pos = end == std::string_view::npos ? text.size() : end + (is_line ? 1 : 2);
         } else if (std::isspace(static_cast<unsigned char>(c)) != 0) {
             ++pos;
         } else {
@@ -59,9 +59,12 @@ std::string word_bits(const std::string &word, unsigned digit_width, std::size_t
             bits.append(digit_width, lower);
             continue;
         }
-        unsigned value = lower >= '0' && lower <= '9'   ? static_cast<unsigned>(lower - '0')
-                         : lower >= 'a' && lower <= 'f' ? static_cast<unsigned>(lower - 'a') + 10U
-                                                        : 16U;
+        unsigned value = 16U;
+        if (lower >= '0' && lower <= '9') {
+            value = static_cast<unsigned>(lower - '0');
+        } else if (lower >= 'a' && lower <= 'f') {
+            value = static_cast<unsigned>(lower - 'a') + 10U;
+        }
         if (value >= (1U << digit_width)) {
             return {};
         }
@@ -98,9 +101,12 @@ void lowerer::initial_assignment(const stmt &s)
 {
     const expr &to = *s.target;
     bool is_word = to.kind == expr_kind::BIT_SELECT && to.a->kind == expr_kind::NAME;
-    symbol *signal = to.kind == expr_kind::NAME ? find(to.text)
-                     : is_word                  ? find(to.a->text)
-                                                : nullptr;
+    symbol *signal = nullptr;
+    if (to.kind == expr_kind::NAME) {
+        signal = find(to.text);
+    } else if (is_word) {
+        signal = find(to.a->text);
+    }
     if (!signal || signal->is_constant() || signal->is_memory != is_word ||
         !is_constant_expression(*s.value) || (is_word && !is_constant_expression(*to.b))) {
         error(s.loc, "'initial' can only set a whole signal, or a memory word, to a constant");

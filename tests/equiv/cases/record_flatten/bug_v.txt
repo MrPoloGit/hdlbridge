@@ -1,0 +1,2 @@
+assign mirror[3:0] = (~req[3:0]);
+assign mirror[3:0] = req[3:0];

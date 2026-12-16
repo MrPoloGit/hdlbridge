@@ -1,0 +1,2 @@
+assign mid[1] = y;
+assign mid[1] = x;

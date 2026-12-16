@@ -214,9 +214,12 @@ std::string vhdl_writer::procedure_text(const hb::ir::procedure &made, int level
     std::string before = "\n" + indent(level + 1);
     for (const hb::ir::param &p : made.params) {
         declare_variable(p.name, p.kind);
-        std::string_view mode = p.dir == hb::ir::port_dir::INPUT    ? "constant {} : in {}"
-                                : p.dir == hb::ir::port_dir::OUTPUT ? "variable {} : out {}"
-                                                                    : "variable {} : inout {}";
+        std::string_view mode = "variable {} : inout {}";
+        if (p.dir == hb::ir::port_dir::INPUT) {
+            mode = "constant {} : in {}";
+        } else if (p.dir == hb::ir::port_dir::OUTPUT) {
+            mode = "variable {} : out {}";
+        }
         std::string name = names_.ref(p.name);
         std::string type = signal_type_text(p.kind);
         params += (params.empty() ? "" : ";") + before;

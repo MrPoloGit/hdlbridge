@@ -1,0 +1,2 @@
+assign picked = words[sel];
+assign picked = words[0];

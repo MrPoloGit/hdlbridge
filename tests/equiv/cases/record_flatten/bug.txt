@@ -1,0 +1,2 @@
+assign mirror.addr = (~req.addr);
+assign mirror.addr = req.addr;

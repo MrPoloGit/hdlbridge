@@ -257,7 +257,7 @@ void lowerer::call_task(const stmt &s, const routine &task, std::vector<hb::ir::
         // A signal the body writes is copied first: VHDL may pass a vector by reference.
         bool is_by_value =
             made->params[i].dir == hb::ir::port_dir::INPUT &&
-            !(value->kind == hb::ir::expr_kind::NAME && is_assigned_in(made->body, value->text));
+            (value->kind != hb::ir::expr_kind::NAME || !is_assigned_in(made->body, value->text));
         if (is_by_value) {
             args.push_back(value);
             continue;

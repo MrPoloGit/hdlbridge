@@ -39,6 +39,20 @@ std::string emit_systemverilog(const hb::ir::module &module, std::string_view so
                                const style_options &style = {},
                                const hb::common::comment_table *comments = nullptr);
 
+// What `emit_verilog` returns: `errors` is non-empty when the IR holds something Verilog-2005
+// cannot say, and `text` must not be written then.
+struct verilog_result {
+    std::string text;
+    std::vector<std::string> errors;
+};
+
+// Renders `module` as Verilog-2005, after `hb::ir::lower_for_verilog` removed what that language
+// lacks (packages, enums, records, size casts, `return`, `break`). Otherwise as above.
+verilog_result emit_verilog(const hb::ir::module &module, std::string_view source_file,
+                            std::vector<name_mapping> *name_map = nullptr,
+                            const style_options &style = {},
+                            const hb::common::comment_table *comments = nullptr);
+
 // Renders a type package, which must be compiled ahead of the modules importing it.
 std::string emit_type_package(const hb::ir::type_package &package, std::string_view source_file,
                               std::vector<name_mapping> *name_map = nullptr,

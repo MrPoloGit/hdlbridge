@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "driver/options_catalog.hpp"
 
+#include <memory>
 #include <algorithm>
 #include <charconv>
 #include <format>
@@ -103,9 +104,9 @@ const std::vector<catalog_entry> &conv_catalog()
          "an unrelated parse error"},
         {"array-port",
          {"flatten", "split", "error"},
-         "flatten",
-         "only '--to sv' is implemented so far (docs/CHECKLIST.md M6 is Verilog output), so this "
-         "V-output-only option is never actually consulted yet"},
+         "error",
+         "Verilog output has no array ports; 'flatten' makes one a single vector and 'split' one "
+         "port per element"},
         // General
         {"keyword-name", {"escape", "suffix"}, "escape", ""},
         {"helpers",
@@ -161,13 +162,19 @@ bool resolve_verilog(std::string_view key, std::string_view value, hb::verilog::
     using hb::verilog::initial_style;
     using hb::verilog::task_style;
     if (key == "task") {
-        out.tasks = value == "inline"  ? task_style::INLINE
-                    : value == "error" ? task_style::ERROR
-                                       : task_style::PROCEDURE;
+        out.tasks = task_style::PROCEDURE;
+        if (value == "inline") {
+            out.tasks = task_style::INLINE;
+        } else if (value == "error") {
+            out.tasks = task_style::ERROR;
+        }
     } else if (key == "initial") {
-        out.initial = value == "drop"    ? initial_style::DROP
-                      : value == "error" ? initial_style::ERROR
-                                         : initial_style::VALUES;
+        out.initial = initial_style::VALUES;
+        if (value == "drop") {
+            out.initial = initial_style::DROP;
+        } else if (value == "error") {
+            out.initial = initial_style::ERROR;
+        }
     } else if (key == "wildcard-case") {
         out.matching_case = value == "matching";
     } else if (key == "implicit-net") {
@@ -293,11 +300,29 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
             // 'last' (this project's default) and 'error' are implemented; 'all' is not (it needs
             // separate outputs per architecture).
             if (kv.value == "all") {
-                errors.push_back(
+                errors.emplace_back(
                     "--opt multi-arch=all: not implemented yet (only 'last' and 'error' are)");
             } else if (kv.value == "error") {
                 out.multi_arch_error = true;
             }
+            continue;
+        }
+        if (kv.key == "array-port" && (kv.value == "flatten" || kv.value == "split")) {
+            if (opts.to != target_language::VERILOG) {
+                errors.push_back(std::format("--opt array-port={}: only Verilog output has array "
+                                             "ports to change",
+                                             kv.value));
+            }
+            out.flatten_array_ports = kv.value == "flatten";
+            out.split_array_ports = kv.value == "split";
+            continue;
+        }
+        if (kv.key == "record" && kv.value == "flatten") {
+            if (opts.to != target_language::VERILOG) {
+                errors.emplace_back("--opt record=flatten: only Verilog output has records to "
+                                    "flatten; SystemVerilog keeps them as packed structs");
+            }
+            out.flatten_records = true;
             continue;
         }
         if (kv.key == "assert") {
@@ -356,8 +381,8 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         if (kv.key == "indent") {
             int width = 0;
             auto [ptr, ec] =
-                std::from_chars(kv.value.data(), kv.value.data() + kv.value.size(), width);
-            if (ec != std::errc{} || ptr != kv.value.data() + kv.value.size() || width < 1 ||
+                std::from_chars(kv.value.data(), std::to_address(kv.value.end()), width);
+            if (ec != std::errc{} || ptr != std::to_address(kv.value.end()) || width < 1 ||
                 width > 8) {
                 errors.push_back(
                     std::format("--style indent={}: expected a number from 1 to 8", kv.value));
@@ -381,8 +406,8 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         if (kv.key == "line-width") {
             int width = 0;
             auto [ptr, ec] =
-                std::from_chars(kv.value.data(), kv.value.data() + kv.value.size(), width);
-            if (ec != std::errc{} || ptr != kv.value.data() + kv.value.size() || width < 0) {
+                std::from_chars(kv.value.data(), std::to_address(kv.value.end()), width);
+            if (ec != std::errc{} || ptr != std::to_address(kv.value.end()) || width < 0) {
                 errors.push_back(
                     std::format("--style line-width={}: expected a non-negative number", kv.value));
                 continue;

@@ -53,8 +53,8 @@ class preprocessor
     void define_macro(const std::vector<token> &in, std::size_t &i);
     void include(const std::vector<token> &in, std::size_t &i, std::vector<token> &out);
     void expand(const std::vector<token> &in, std::size_t &i, std::vector<token> &out);
-    bool read_arguments(const std::vector<token> &in, std::size_t &i,
-                        std::vector<std::vector<token>> &arguments);
+    static bool read_arguments(const std::vector<token> &in, std::size_t &i,
+                               std::vector<std::vector<token>> &arguments);
 
     hb::common::arena &arena_;
     hb::common::diagnostic_engine &diagnostics_;

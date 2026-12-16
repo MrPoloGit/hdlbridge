@@ -1,0 +1,2 @@
+localparam [2:0] tag_c = 3'b101;
+localparam [2:0] tag_c = 3'b100;

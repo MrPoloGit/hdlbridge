@@ -1,0 +1,2 @@
+assign q = rsp[7:0];
+assign q = req[11:4];

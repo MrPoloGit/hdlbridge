@@ -87,14 +87,15 @@ bool keeps_low_bits(binary_op op)
 // A number that fits a VHDL integer and reads the same as one.
 bool is_small_literal(const expr &e, bool is_signed)
 {
-    if (e.kind != hb::verilog::expr_kind::NUMBER || e.bits.find_first_of("xz") != e.bits.npos) {
+    if (e.kind != hb::verilog::expr_kind::NUMBER ||
+        e.bits.find_first_of("xz") != std::string_view::npos) {
         return false;
     }
     if (is_signed && e.bits.front() == '1') {
         return false;
     }
     std::size_t first = e.bits.find('1');
-    return first == e.bits.npos || e.bits.size() - first <= 30;
+    return first == std::string_view::npos || e.bits.size() - first <= 30;
 }
 
 } // namespace
@@ -544,9 +545,12 @@ hb::ir::expr *lowerer::lower_unary(const expr &e, const amount &width, bool is_s
     char base = e.text.back() == '~' ? e.text.front() : e.text.back();
     hb::ir::expr *result = lower_own(*e.a);
     if (!width_of(result).is_same(one)) {
-        unary_op op = base == '&'   ? unary_op::REDUCE_AND
-                      : base == '|' ? unary_op::REDUCE_OR
-                                    : unary_op::REDUCE_XOR;
+        unary_op op = unary_op::REDUCE_XOR;
+        if (base == '&') {
+            op = unary_op::REDUCE_AND;
+        } else if (base == '|') {
+            op = unary_op::REDUCE_OR;
+        }
         result = unary(op, result, one);
     }
     if (is_inverted) {
@@ -597,7 +601,8 @@ hb::ir::expr *lowerer::lower_arithmetic(const expr &e, binary_op op, const amoun
 hb::ir::expr *lowerer::lower_comparison(const expr &e, binary_op op)
 {
     for (const expr *side : {e.a, e.b}) {
-        if (side->kind == expr_kind::NUMBER && side->bits.find_first_of("xz") != side->bits.npos) {
+        if (side->kind == expr_kind::NUMBER &&
+            side->bits.find_first_of("xz") != std::string_view::npos) {
             error(side->loc, "comparing with x or z means nothing in hardware");
         }
     }

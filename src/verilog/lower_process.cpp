@@ -194,7 +194,7 @@ void lowerer::use_variables(hb::ir::process &p, const process_use &use)
 
 void lowerer::lower_always(const item &it)
 {
-    std::size_t edges = static_cast<std::size_t>(
+    auto edges = static_cast<std::size_t>(
         std::count_if(it.events.begin(), it.events.end(),
                       [](const event &e) { return e.edge != edge_kind::LEVEL; }));
     if (edges != 0 && edges != it.events.size()) {

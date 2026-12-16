@@ -294,7 +294,7 @@ decl parser::parse_declaration_prefix()
 void parser::parse_declaration(std::vector<item> &items)
 {
     decl prefix = parse_declaration_prefix();
-    do {
+    for (bool again = true; again; again = accept(",")) {
         item it;
         it.loc = here();
         auto *d = arena_.make<decl>(prefix);
@@ -307,7 +307,7 @@ void parser::parse_declaration(std::vector<item> &items)
         d->init = accept("=") ? parse_expression() : nullptr;
         it.declaration = d;
         items.push_back(it);
-    } while (accept(","));
+    }
     if (!expect(";")) {
         skip_statement();
     }
@@ -351,7 +351,7 @@ void parser::parse_continuous_assign(std::vector<item> &items)
         skip_statement();
         return;
     }
-    do {
+    for (bool again = true; again; again = accept(",")) {
         item it;
         it.kind = item_kind::ASSIGN;
         it.loc = here();
@@ -359,7 +359,7 @@ void parser::parse_continuous_assign(std::vector<item> &items)
         expect("=");
         it.value = parse_expression();
         items.push_back(it);
-    } while (accept(","));
+    }
     if (!expect(";")) {
         skip_statement();
     }
@@ -383,7 +383,7 @@ void parser::parse_always(std::vector<item> &items)
         if (accept("*")) {
             it.is_star = true;
         } else {
-            do {
+            for (bool again = true; again; again = accept("or") || accept(",")) {
                 event e;
                 if (accept("posedge")) {
                     e.edge = edge_kind::POSEDGE;
@@ -392,7 +392,7 @@ void parser::parse_always(std::vector<item> &items)
                 }
                 e.signal = parse_expression();
                 events.push_back(e);
-            } while (accept("or") || accept(","));
+            }
         }
         expect(")");
     }
@@ -447,7 +447,7 @@ void parser::parse_instances(std::vector<item> &items)
             parameters = parse_connections();
         }
     }
-    do {
+    for (bool again = true; again; again = accept(",")) {
         item it;
         it.kind = item_kind::INSTANCE;
         it.loc = here();
@@ -465,7 +465,7 @@ void parser::parse_instances(std::vector<item> &items)
         inst->ports = parse_connections();
         it.inst = inst;
         items.push_back(it);
-    } while (accept(","));
+    }
     if (!expect(";")) {
         skip_statement();
     }

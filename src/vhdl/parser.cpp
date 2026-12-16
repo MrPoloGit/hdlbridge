@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "vhdl/parser.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstring>
 #include <format>
@@ -276,11 +277,16 @@ std::string_view parser::parse_optional_constraint_text(subtype_indication &out)
             if (second->kind == expr_kind::BINARY && second->b->kind == expr_kind::INT_LITERAL) {
                 length = second->a;
                 operand = second->b;
-                op = second->bop == binary_op::ADD   ? '+'
-                     : second->bop == binary_op::SUB ? '-'
-                     : second->bop == binary_op::MUL ? '*'
-                     : second->bop == binary_op::DIV ? '/'
-                                                     : '\0';
+                op = '\0';
+                if (second->bop == binary_op::ADD) {
+                    op = '+';
+                } else if (second->bop == binary_op::SUB) {
+                    op = '-';
+                } else if (second->bop == binary_op::MUL) {
+                    op = '*';
+                } else if (second->bop == binary_op::DIV) {
+                    op = '/';
+                }
             }
             if (length->kind == expr_kind::ATTRIBUTE && !length->a &&
                 case_insensitive_equal(length->callee, "length") &&
@@ -804,7 +810,7 @@ expr *parser::parse_relational_expression()
 
 expr *parser::parse_additive_expression()
 {
-    expr *left;
+    expr *left = nullptr;
     if (check(token_kind::MINUS)) {
         token minus_tok = advance();
         expr *node = arena_.make<expr>();
@@ -996,7 +1002,7 @@ expr *parser::parse_parenthesized()
     std::vector<expr *> choices;
     bool any_choice = false;
     bool all_names = true;
-    do {
+    for (bool again = true; again; again = accept(token_kind::COMMA)) {
         expr *choice = nullptr;
         expr *value = nullptr;
         if (check(token_kind::KW_OTHERS)) {
@@ -1018,7 +1024,7 @@ expr *parser::parse_parenthesized()
         all_names = all_names && choice != nullptr && choice->kind == expr_kind::NAME;
         choices.push_back(choice);
         values.push_back(value);
-    } while (accept(token_kind::COMMA));
+    }
     expect(token_kind::RIGHT_PAREN, "')'");
 
     if (values.size() == 1 && !any_choice) {
@@ -1036,6 +1042,7 @@ expr *parser::parse_parenthesized()
     if (all_names) {
         node->kind = expr_kind::RECORD_AGGREGATE;
         std::vector<std::string_view> names;
+        names.reserve(choices.size());
         for (const expr *choice : choices) {
             names.push_back(choice->text);
         }
@@ -1334,7 +1341,7 @@ std::string_view parser::unescape_string_literal(token t)
         return {};
     }
     char *data = arena_.allocate_bytes(unescaped.size(), 1);
-    std::memcpy(data, unescaped.data(), unescaped.size());
+    std::copy(unescaped.begin(), unescaped.end(), data);
     return {data, unescaped.size()};
 }
 
@@ -1344,7 +1351,14 @@ std::string_view parser::decode_based_bit_string(token t)
     std::size_t quote = spelling.find('"');
     std::string_view content = spelling.substr(quote + 1, spelling.size() - quote - 2);
     char base = hb::common::to_lower(spelling[quote - 1]);
-    int bits_per_digit = base == 'b' ? 1 : base == 'o' ? 3 : base == 'x' ? 4 : 0;
+    int bits_per_digit = 0;
+    if (base == 'b') {
+        bits_per_digit = 1;
+    } else if (base == 'o') {
+        bits_per_digit = 3;
+    } else if (base == 'x') {
+        bits_per_digit = 4;
+    }
     if (bits_per_digit == 0) {
         diagnostics_.report(hb::common::severity::ERROR, {file_name_, t.line, t.column},
                             std::format("'{}': decimal ('D') bit-string literals aren't "
@@ -1359,9 +1373,12 @@ std::string_view parser::decode_based_bit_string(token t)
             continue;
         }
         char lc = hb::common::to_lower(c);
-        int value = lc >= '0' && lc <= '9'   ? lc - '0'
-                    : lc >= 'a' && lc <= 'f' ? 10 + (lc - 'a')
-                                             : -1;
+        int value = -1;
+        if (lc >= '0' && lc <= '9') {
+            value = lc - '0';
+        } else if (lc >= 'a' && lc <= 'f') {
+            value = 10 + (lc - 'a');
+        }
         if (value < 0 || value >= (1 << bits_per_digit)) {
             diagnostics_.report(
                 hb::common::severity::ERROR, {file_name_, t.line, t.column},
@@ -1379,7 +1396,7 @@ std::string_view parser::decode_based_bit_string(token t)
     }
     std::string quoted = std::format("\"{}\"", bits);
     char *data = arena_.allocate_bytes(quoted.size(), 1);
-    std::memcpy(data, quoted.data(), quoted.size());
+    std::copy(quoted.begin(), quoted.end(), data);
     return {data, quoted.size()};
 }
 
@@ -1622,7 +1639,7 @@ std::vector<std::string_view> parser::parse_sensitivity_list()
         return names;
     }
     // An item may name part of a signal ('ctrl.ir', 'irq(0)'); only the signal is recorded.
-    do {
+    for (bool again = true; again; again = accept(token_kind::COMMA)) {
         token item = expect(token_kind::IDENTIFIER, "a signal name");
         if (item.kind != token_kind::IDENTIFIER) {
             break;
@@ -1632,7 +1649,7 @@ std::vector<std::string_view> parser::parse_sensitivity_list()
         name->kind = expr_kind::NAME;
         name->text = item.spelling;
         parse_name_suffixes(name);
-    } while (accept(token_kind::COMMA));
+    }
     return names;
 }
 
@@ -2148,18 +2165,18 @@ void parser::parse_selected_assignment(std::vector<concurrent_assign> &assigns)
         return node;
     };
     std::vector<std::pair<expr *, expr *>> arms; // condition (null for 'others'), value
-    do {
+    for (bool again = true; again; again = accept(token_kind::COMMA)) {
         expr *value = parse_expression();
         expect(token_kind::KW_WHEN, "'when'");
         expr *condition = nullptr;
         if (!accept(token_kind::KW_OTHERS)) {
-            do {
+            for (bool more_choices = true; more_choices; more_choices = accept(token_kind::BAR)) {
                 expr *equals = binary(binary_op::EQ, selector, parse_expression());
                 condition = condition ? binary(binary_op::LOGICAL_OR, condition, equals) : equals;
-            } while (accept(token_kind::BAR));
+            }
         }
         arms.emplace_back(condition, value);
-    } while (accept(token_kind::COMMA));
+    }
     expect(token_kind::SEMICOLON, "';'");
 
     ca.value = arms.back().second;

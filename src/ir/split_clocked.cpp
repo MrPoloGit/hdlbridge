@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -276,8 +277,8 @@ class splitter
                 return &s.kind;
             }
         }
-        for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
-            for (const signal &s : (*it)->signals) {
+        for (const auto *it : std::ranges::reverse_view(scope_)) {
+            for (const signal &s : it->signals) {
                 if (to_lower(s.name) == name) {
                     return &s.kind;
                 }
@@ -428,7 +429,7 @@ class splitter
     std::string_view copy(const std::string &text)
     {
         char *data = arena_.allocate_bytes(text.size(), 1);
-        std::memcpy(data, text.data(), text.size());
+        std::copy(text.begin(), text.end(), data);
         return {data, text.size()};
     }
 
@@ -684,8 +685,8 @@ class splitter
     // The declaration's own spelling of a lowercase name.
     std::string_view spelling(const std::string &name) const
     {
-        for (auto it = scope_.rbegin(); it != scope_.rend(); ++it) {
-            for (const signal &s : (*it)->signals) {
+        for (const auto *it : std::ranges::reverse_view(scope_)) {
+            for (const signal &s : it->signals) {
                 if (to_lower(s.name) == name) {
                     return s.name;
                 }

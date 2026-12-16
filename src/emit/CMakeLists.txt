@@ -1,5 +1,7 @@
 add_library(hb_emit STATIC
     sv_emitter.cpp
+    sv_expr.cpp
+    sv_stmt.cpp
     vhdl_93.cpp
     vhdl_emitter.cpp
     vhdl_expr.cpp

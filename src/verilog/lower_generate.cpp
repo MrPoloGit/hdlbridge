@@ -17,7 +17,7 @@ const item *chained_if(const generate_block *other)
 {
     bool is_chain = other && other->name.empty() && other->items.size() == 1 &&
                     other->items[0].kind == item_kind::GENERATE_IF;
-    return is_chain ? &other->items[0] : nullptr;
+    return is_chain ? other->items.data() : nullptr;
 }
 
 } // namespace
@@ -176,9 +176,11 @@ void lowerer::lower_generate_for(const item &it)
     g->genvar = made.index;
     g->first =
         made.first.is_constant() ? integer_constant(made.first.value) : amount_tree(made.first);
-    g->last = made.last_tree            ? made.last_tree
-              : made.last.is_constant() ? integer_constant(made.last.value)
-                                        : amount_tree(made.last);
+    g->last = made.last_tree;
+    if (!g->last) {
+        g->last =
+            made.last.is_constant() ? integer_constant(made.last.value) : amount_tree(made.last);
+    }
     g->ascending = made.index != counter->name || made.is_ascending;
     g->line = line_of(it.loc);
     binding names(symbols_);

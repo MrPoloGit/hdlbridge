@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "verilog/lowerer.hpp"
 
+#include <algorithm>
 #include <format>
 #include <utility>
 
@@ -120,21 +121,18 @@ bool lowerer::is_constant_expression(const expr &e)
             return false;
         }
     }
-    for (const expr *child : e.args) {
-        if (!is_constant_expression(*child)) {
-            return false;
-        }
-    }
-    return true;
+    return std::ranges::all_of(
+        e.args, [this](const expr *child) { return is_constant_expression(*child); });
 }
 
 amount lowerer::evaluate(const expr &e)
 {
     if (e.kind == expr_kind::NUMBER || e.kind == expr_kind::STRING) {
-        if (e.bits.size() > 63 && e.bits.substr(0, e.bits.size() - 63).find('1') != e.bits.npos) {
+        if (e.bits.size() > 63 &&
+            e.bits.substr(0, e.bits.size() - 63).find('1') != std::string_view::npos) {
             error(e.loc, "this constant doesn't fit 64 bits");
         }
-        if (e.bits.find_first_of("xz") != e.bits.npos) {
+        if (e.bits.find_first_of("xz") != std::string_view::npos) {
             error(e.loc, "a constant used as a number can't hold x or z");
         }
         return constant_amount(bits_value(e.bits, e.is_signed));

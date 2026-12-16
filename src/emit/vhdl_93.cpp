@@ -155,7 +155,12 @@ std::string vhdl_writer::qualified_selector(const hb::ir::expr &selector, rep ki
     if (kind == rep::BIT) {
         return text;
     }
-    std::string_view word = kind == rep::VEC ? "slv" : kind == rep::UNS ? "uns" : "sgn";
+    std::string_view word = "sgn";
+    if (kind == rep::VEC) {
+        word = "slv";
+    } else if (kind == rep::UNS) {
+        word = "uns";
+    }
     std::string name = names_.ref(std::format("hb_{}{}", word, selector.width));
     helpers_.insert(
         std::format("subtype:{} is {}({} downto 0)", name, type_name(kind), selector.width - 1));
@@ -195,7 +200,14 @@ std::string vhdl_writer::separate_generates(const hb::ir::generate &g, int level
         std::string declared = constant_declarations(arm.body.localparams, level + 1) +
                                signal_declarations(arm.body.signals, level + 1);
         std::string body = region_text(arm.body, level + 1);
-        out += declared.empty() ? body : declared + indent(level) + "begin\n" + body;
+        if (declared.empty()) {
+            out += body;
+        } else {
+            out += declared;
+            out += indent(level);
+            out += "begin\n";
+            out += body;
+        }
         out += indent(level) + "end generate;\n";
     }
     return out;

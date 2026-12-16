@@ -26,6 +26,9 @@ VHDL to SystemVerilog comes first. SystemVerilog input goes through
 # VHDL to SystemVerilog
 hdlbridge --to sv --top-module top pkg.vhd top.vhd -o out/
 
+# VHDL to Verilog-2005; record and array ports as one port per field or element
+hdlbridge --to verilog --opt record=flatten --opt array-port=split pkg.vhd top.vhd -o out/
+
 # Verilog to VHDL
 hdlbridge --to vhdl --std 08 top.v -o out/
 
@@ -33,11 +36,24 @@ hdlbridge --to vhdl --std 08 top.v -o out/
 hdlbridge --to vhdl --std 93 -D SYNTHESIS -I include top.v -o out/
 
 # Set conversion options and output style
-hdlbridge --to sv --opt record=flatten --style indent=2 top.vhd -o out/
+hdlbridge --to sv --opt clocked-process=split --style indent=2 top.vhd -o out/
 
 # Read arguments from a file
 hdlbridge -F project.f
 ```
+
+## VHDL to Verilog-2005
+
+One `.v` per entity. Packages, enums, records, size casts, `return` and `break` are rewritten
+into what Verilog-2005 can say. A record is one packed vector; with `--opt record=flatten` a
+record port becomes one port per field (`bus_addr`, `bus_data`). An array port is an error unless
+`--opt array-port=flatten` (one vector) or `split` (`words_0`, `words_1`, ...). Inside the
+module the original name stays, as a packed signal; for an `inout` port it does not, so its
+fields and elements must be used one by one.
+
+A message built from VHDL strings loses those pieces (Verilog has no string to build them from),
+with a `STRINGMSG` warning; a string function used anywhere else is an error. A generic with no
+default gets `= 0`, since Verilog requires one.
 
 ## Verilog to VHDL
 

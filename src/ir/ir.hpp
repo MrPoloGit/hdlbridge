@@ -175,7 +175,8 @@ enum class expr_kind : std::uint8_t {
                  // emitted as SV's $signed(a) (unlike unsigned(..), which is a no-op passthrough:
                  // a plain, undeclared-signed SV value already behaves as unsigned)
     SIZE_CAST,   // text'(a): a's value at the width 'text', as SV's size cast
-    REPLICATE,   // {count{a}}: a's value repeated count times, e.g. for sign/zero extension
+    REPLICATE,   // {count{a}}: a's value repeated count times (or `b` times, if set), e.g. for
+                 // sign/zero extension
     SLICE,       // a[hi:lo] (a[hi] when hi == lo)
     COND,        // a ? b : c; see lower.cpp's lower_mod for why this exists
     INDEX,       // a[b]: an array element read, b an arbitrary expression (unlike slice, whose
@@ -185,9 +186,10 @@ enum class expr_kind : std::uint8_t {
                  // "subprograms") -- never a built-in operation, which always lowers straight to
                  // one of this enum's other, more specific kinds instead.
     RECORD_CONSTRUCT, // a record-typed package constant's own value (docs/CHECKLIST.md M4's
-                      // "NEORV32 whole core"); field_names[i] names args[i]'s own field.
+                      // "NEORV32 whole core"); field_names[i] names args[i]'s own field, and
+                      // `text` the record type.
     PATTERN,          // SV's "'{..}": positional if `keys` is empty, else 'key: value' with a null
-                      // key meaning 'default
+                      // key meaning 'default; `text` names the record type, if it is one
     RESIZE,           // a at 'width' bits: cut to the low bits, or extended by a's sign bit when
                       // this node is_signed and by zeros otherwise
 };
@@ -207,6 +209,7 @@ struct expr {
     int slice_lo = 0;                        // slice: low bit index
     expr *slice_hi_expr = nullptr;           // slice: set, with slice_lo_expr, when a bound
     expr *slice_lo_expr = nullptr;           // depends on a generic; emitted instead of the above
+    int indexed_width = 0;                   // slice: if > 0, 'a[slice_lo_expr +: indexed_width]'
     std::span<expr *> args;                  // call: argument list; record_construct: value list
     std::span<std::string_view> field_names; // record_construct only, parallel to 'args'
     std::span<expr *> keys;                  // pattern only, parallel to 'args'
@@ -342,6 +345,10 @@ struct process {
 struct connection {
     std::string_view name;
     expr *actual = nullptr;
+    port_dir dir = port_dir::INPUT; // of a port connection: the submodule's own direction
+    // Of a port connection: the submodule's port type when it is a record or an array, else
+    // empty. An 'open' or constant actual does not say, and a split port needs to.
+    type port_kind = {};
 };
 
 // A direct entity instantiation; `module_name` is also the emitted SV module name. `generics`
@@ -373,6 +380,7 @@ struct function {
     type return_type;
     std::span<signal> locals;
     std::span<stmt *> body;
+    bool narrows = false; // made by lowering, and drops argument bits on purpose
 };
 
 // A procedure declared inside the process that calls it, so that it reads and writes that
@@ -406,6 +414,7 @@ struct generate;
 
 // The declarations and concurrent statements of a module, or of one generate block.
 struct region {
+    std::span<function> functions; // only Verilog output: helpers a generate block's constants need
     std::span<signal> signals;
     std::span<localparam> localparams;
     std::span<concurrent_assign> assigns;
@@ -447,5 +456,12 @@ struct module : region {
     int architecture_line = 0;
     int line = 0; // in the source, to place its comments
 };
+
+// Trees built from others share their nodes (types keep their bounds as const), and an edit
+// copies a node first, so the const is only dropped to store a pointer.
+inline expr *shared(const expr *e)
+{
+    return const_cast<expr *>(e); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+}
 
 } // namespace hb::ir

@@ -329,9 +329,12 @@ void lowerer::build_interface(hb::ir::module &m)
         }
         hb::ir::port p;
         p.name = s->name;
-        p.dir = s->dir == direction::INPUT    ? hb::ir::port_dir::INPUT
-                : s->dir == direction::OUTPUT ? hb::ir::port_dir::OUTPUT
-                                              : hb::ir::port_dir::INOUT;
+        p.dir = hb::ir::port_dir::INOUT;
+        if (s->dir == direction::INPUT) {
+            p.dir = hb::ir::port_dir::INPUT;
+        } else if (s->dir == direction::OUTPUT) {
+            p.dir = hb::ir::port_dir::OUTPUT;
+        }
         p.kind = ir_type(*s);
         p.line = line_of(s->loc);
         if (auto init = initial_values_.find(name); init != initial_values_.end()) {

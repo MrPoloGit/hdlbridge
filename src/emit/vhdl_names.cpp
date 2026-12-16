@@ -198,7 +198,7 @@ std::string cleaned(std::string_view text)
     while (!out.empty() && out.back() == '_') {
         out.pop_back();
     }
-    bool starts_with_letter = !out.empty() && !(out.front() >= '0' && out.front() <= '9');
+    bool starts_with_letter = !out.empty() && (out.front() < '0' || out.front() > '9');
     return starts_with_letter ? out : "n_" + out;
 }
 

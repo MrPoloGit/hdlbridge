@@ -66,7 +66,7 @@ class vhdl_writer
     rendered name_value(const hb::ir::expr &e, rep want);
     rendered literal(const hb::ir::expr &e, rep want);
     rendered unary_value(const hb::ir::expr &e, rep want);
-    rendered typed(rendered operand, const hb::ir::expr &e);
+    static rendered typed(rendered operand, const hb::ir::expr &e);
     rendered binary_value(const hb::ir::expr &e, rep want);
     rendered bit_operation(const hb::ir::expr &e, rep want);
     rendered arithmetic(const hb::ir::expr &e);
@@ -78,7 +78,7 @@ class vhdl_writer
     rendered replication(const hb::ir::expr &e, rep want);
     rendered resized(const hb::ir::expr &e);
     rendered selected(const hb::ir::expr &e);
-    std::string small_number(const hb::ir::expr &e, bool is_signed) const;
+    static std::string small_number(const hb::ir::expr &e, bool is_signed);
     rep natural_rep(const hb::ir::expr &e) const;
     std::string select_suffix(const hb::ir::expr &e);
     std::string use_helper(std::string_view helper);

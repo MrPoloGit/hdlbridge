@@ -16,11 +16,14 @@ namespace hb::driver
 // `style_preset` against the docs/PLAN.md section 5 catalog. Other keys are still validated,
 // but have no field here: they match this pipeline's one behavior or are not implemented.
 struct resolved_settings {
-    bool multi_arch_error = false; // '--opt multi-arch=error'
-    bool drop_asserts = false;     // '--opt assert=drop'
-    bool drop_init_values = false; // '--opt init-value=drop'
-    bool split_clocked = false;    // '--opt clocked-process=split'
-    bool strip_comments = false;   // '--style comments=strip'
+    bool multi_arch_error = false;    // '--opt multi-arch=error'
+    bool drop_asserts = false;        // '--opt assert=drop'
+    bool drop_init_values = false;    // '--opt init-value=drop'
+    bool split_clocked = false;       // '--opt clocked-process=split'
+    bool strip_comments = false;      // '--style comments=strip'
+    bool flatten_array_ports = false; // '--opt array-port=flatten' (Verilog output)
+    bool split_array_ports = false;   // '--opt array-port=split' (Verilog output)
+    bool flatten_records = false;     // '--opt record=flatten' (Verilog output)
 
     hb::verilog::lower_options verilog; // '--opt' choices for Verilog input
 

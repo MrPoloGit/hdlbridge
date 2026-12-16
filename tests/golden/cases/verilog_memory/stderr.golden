@@ -1,0 +1,1 @@
+design.vhd:11:27: warning: signal 'rom' has an initial value; an ASIC target needs a vendor memory macro for this (docs/PLAN.md section 6; '--target fpga' keeps it as-is) [INITVAL]

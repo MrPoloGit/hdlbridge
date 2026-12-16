@@ -1,0 +1,2 @@
+always @(posedge clk or negedge rstn) begin
+always @(posedge clk) begin

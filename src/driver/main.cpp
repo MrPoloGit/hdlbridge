@@ -18,6 +18,7 @@
 #include "common/source_manager.hpp"
 #include "driver/args.hpp"
 #include "driver/convert_verilog.hpp"
+#include "ir/to_verilog.hpp"
 #include "driver/options_catalog.hpp"
 #include "emit/sv_emitter.hpp"
 #include "vhdl/lexer.hpp"
@@ -41,7 +42,10 @@ void print_help()
                  "See docs/PLAN.md section 5 for the full option reference.\n";
 }
 
-void print_version() { std::cout << "hdlbridge 0.0.0 (VHDL to SystemVerilog, Verilog to VHDL)\n"; }
+void print_version()
+{
+    std::cout << "hdlbridge 0.0.0 (VHDL to SystemVerilog and Verilog, Verilog to VHDL)\n";
+}
 
 using hb::common::case_insensitive_equal;
 
@@ -211,12 +215,8 @@ void merge_used_packages(std::span<const hb::vhdl::use_ref> uses,
 // it is written out inline wherever it is used.
 bool has_named_types(const package_contents &package)
 {
-    for (const hb::vhdl::type_decl &t : package.types) {
-        if (!t.is_array) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::any_of(package.types,
+                               [](const hb::vhdl::type_decl &t) { return !t.is_array; });
 }
 
 // Makes `m` import the SV packages for the used packages' types, adding each package's file to
@@ -254,6 +254,31 @@ void add_type_packages(hb::ir::module &m, std::span<const hb::vhdl::use_ref> use
     m.imports = hb::common::make_array<std::string_view>(arena, imports);
 }
 
+// The type packages the `uses` name, for Verilog output, which has no packages: their types are
+// copied into each module instead.
+std::vector<const hb::ir::type_package *>
+used_type_packages(std::span<const hb::vhdl::use_ref> uses,
+                   const std::unordered_map<std::string, package_contents> &packages,
+                   hb::common::arena &arena, hb::common::diagnostic_engine &diagnostics)
+{
+    std::vector<const hb::ir::type_package *> found;
+    std::vector<std::string_view> seen;
+    for (const hb::vhdl::use_ref &u : uses) {
+        auto it = packages.find(to_lower(u.package_name));
+        if (it == packages.end() || !has_named_types(it->second) ||
+            std::find(seen.begin(), seen.end(), it->second.name) != seen.end()) {
+            continue;
+        }
+        const package_contents &package = it->second;
+        seen.push_back(package.name);
+        if (hb::ir::type_package *types = hb::vhdl::lower_package_types(
+                arena, diagnostics, package.path, package.name, package.types, package.constants)) {
+            found.push_back(types);
+        }
+    }
+    return found;
+}
+
 // Lowers and emits every entity (with a matching architecture) in `file`, appending {path, text}
 // to `outputs`. Nothing touches disk here: each entity that fails is skipped individually (see
 // each `continue` below), so a half-lowered entity never reaches `outputs` at all.
@@ -263,7 +288,8 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
                    const std::unordered_map<std::string, std::string> &arch_overrides,
                    const hb::vhdl::lower_options &lower_opts,
                    const hb::emit::style_options &style_opts, bool multi_arch_error,
-                   bool split_clocked, const hb::common::comment_table *comments,
+                   bool split_clocked, const hb::ir::verilog_options *verilog_options,
+                   const hb::common::comment_table *comments,
                    const std::filesystem::path &output_dir, hb::common::arena &arena,
                    hb::common::diagnostic_engine &diagnostics,
                    std::vector<std::pair<std::filesystem::path, std::string>> &outputs,
@@ -306,18 +332,42 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
         std::vector<hb::vhdl::use_ref> uses(entity->used_packages.begin(),
                                             entity->used_packages.end());
         uses.insert(uses.end(), arch->used_packages.begin(), arch->used_packages.end());
-        add_type_packages(*m, uses, packages, style_opts, output_dir, arena, diagnostics, outputs,
-                          name_map);
-        std::string sv =
-            hb::emit::emit_systemverilog(*m, source_path, &name_map, style_opts, comments);
+        std::string sv;
+        bool verilog = verilog_options != nullptr;
+        if (verilog) {
+            std::vector<const hb::ir::type_package *> types =
+                used_type_packages(uses, packages, arena, diagnostics);
+            std::vector<hb::ir::lowering_warning> notes;
+            std::vector<std::string> problems =
+                hb::ir::lower_for_verilog(*m, types, arena, notes, *verilog_options);
+            for (const hb::ir::lowering_warning &note : notes) {
+                diagnostics.report(hb::common::severity::WARNING, {source_path, note.line, 0},
+                                   note.text, "STRINGMSG");
+            }
+            if (problems.empty()) {
+                hb::emit::verilog_result result =
+                    hb::emit::emit_verilog(*m, source_path, &name_map, style_opts, comments);
+                sv = std::move(result.text);
+                problems = std::move(result.errors);
+            }
+            for (const std::string &problem : problems) {
+                diagnostics.report(hb::common::severity::ERROR, {source_path, 0, 0},
+                                   std::format("entity '{}' can't be written as Verilog: {}",
+                                               entity->name, problem));
+            }
+        } else {
+            add_type_packages(*m, uses, packages, style_opts, output_dir, arena, diagnostics,
+                              outputs, name_map);
+            sv = hb::emit::emit_systemverilog(*m, source_path, &name_map, style_opts, comments);
+        }
         // '-Werror-RENAME' needs a real RENAME diagnostic to promote;
         // the emitter has no diagnostic_engine, so it's reported here,
         // as 'warning' since promotion only looks at that level.
         for (std::size_t i = name_map_before; i < name_map.size(); ++i) {
             diagnostics.report(
                 hb::common::severity::WARNING, {source_path, 0, 0},
-                std::format("'{}' is renamed to '{}' in the generated SV (see --name-map)",
-                            name_map[i].original, name_map[i].renamed),
+                std::format("'{}' is renamed to '{}' in the generated {} (see --name-map)",
+                            name_map[i].original, name_map[i].renamed, verilog ? "Verilog" : "SV"),
                 "RENAME");
         }
         // Not written if this entity's own file had a parse error, or its own processing
@@ -326,7 +376,8 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
         if (file_has_errors || diagnostics.error_count() != errors_before) {
             continue;
         }
-        std::filesystem::path out_path = output_dir / (std::string(entity->name) + ".sv");
+        std::filesystem::path out_path =
+            output_dir / (std::string(entity->name) + (verilog ? ".v" : ".sv"));
         outputs.emplace_back(std::move(out_path), std::move(sv));
     }
 }
@@ -379,7 +430,7 @@ std::string format_name_map(const std::vector<hb::emit::name_mapping> &name_map)
 {
     std::string out = "[\n";
     for (std::size_t i = 0; i < name_map.size(); ++i) {
-        out += std::format("  {{\"from\": \"{}\", \"to\": \"{}\"}}", name_map[i].original,
+        out += std::format(R"(  {{"from": "{}", "to": "{}"}})", name_map[i].original,
                            name_map[i].renamed);
         out += (i + 1 < name_map.size()) ? ",\n" : "\n";
     }
@@ -416,7 +467,7 @@ std::string format_report(const hb::driver::options &opts,
         }
     }
     std::string out = "{\n";
-    out += "  \"target\": \"" + std::string(target_text(opts.target)) + "\",\n";
+    out += R"(  "target": ")" + std::string(target_text(opts.target)) + "\",\n";
     out += "  \"inputs\": [\n";
     for (std::size_t i = 0; i < opts.inputs.size(); ++i) {
         out += std::format("    \"{}\"", opts.inputs[i]);
@@ -466,8 +517,9 @@ int main(int argc, char **argv)
     }
     bool is_to_vhdl = result.opts.to == hb::driver::target_language::VHDL;
     if (!result.opts.lint_only && !is_to_vhdl &&
-        result.opts.to != hb::driver::target_language::SYSTEMVERILOG) {
-        std::cerr << "hdlbridge: error: only --to sv and --to vhdl are implemented so far\n";
+        result.opts.to != hb::driver::target_language::SYSTEMVERILOG &&
+        result.opts.to != hb::driver::target_language::VERILOG) {
+        std::cerr << "hdlbridge: error: only --to sv, verilog and vhdl are implemented so far\n";
         return exit_usage_error;
     }
     // Only the Verilog front end applies '-G'; ignored, it would leave the defaults in silence.
@@ -535,7 +587,7 @@ int main(int argc, char **argv)
             all_loaded = false;
             continue;
         }
-        files.emplace_back(input, std::move(*file));
+        files.emplace_back(input, *file);
     }
     // Deliberately not gated on '!diagnostics.has_errors()': an unrelated error (e.g. a
     // package constant no entity here uses) must not block a different entity that itself
@@ -557,12 +609,23 @@ int main(int argc, char **argv)
         }
         hb::vhdl::entity_registry entities =
             hb::vhdl::build_entity_registry(all_entities, all_architectures);
+        std::optional<hb::ir::verilog_options> verilog_options;
+        if (result.opts.to == hb::driver::target_language::VERILOG) {
+            hb::ir::array_ports arrays = hb::ir::array_ports::ERROR;
+            if (settings.split_array_ports) {
+                arrays = hb::ir::array_ports::SPLIT;
+            } else if (settings.flatten_array_ports) {
+                arrays = hb::ir::array_ports::FLATTEN;
+            }
+            verilog_options = hb::ir::verilog_options{arrays, settings.flatten_records};
+        }
         hb::vhdl::generic_value_map instance_generics =
             collect_instance_generics(files, packages, entities, arch_overrides, lower_opts, arena);
         lower_opts.instance_generics = &instance_generics;
         for (const auto &[path, file] : files) {
             convert_to_sv(file, path, packages, entities, arch_overrides, lower_opts, style_opts,
                           settings.multi_arch_error, settings.split_clocked,
+                          verilog_options.has_value() ? &*verilog_options : nullptr,
                           settings.strip_comments ? nullptr : &comments[path], output_dir, arena,
                           diagnostics, outputs, name_map);
         }

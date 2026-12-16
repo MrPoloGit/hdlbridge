@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "verilog/parser.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 
@@ -75,9 +76,13 @@ stmt *parser::parse_statement()
     } else if (at("case") || at("casez") || at("casex")) {
         bool is_full_case = peek().is_full_case;
         std::string_view word = next().text;
-        s = parse_case(word == "casez"   ? case_kind::Z
-                       : word == "casex" ? case_kind::X
-                                         : case_kind::EXACT);
+        case_kind kind = case_kind::EXACT;
+        if (word == "casez") {
+            kind = case_kind::Z;
+        } else if (word == "casex") {
+            kind = case_kind::X;
+        }
+        s = parse_case(kind);
         s->is_full_case = is_full_case;
     } else if (at("for")) {
         s = parse_for();
@@ -133,7 +138,7 @@ stmt *parser::parse_block()
 void parser::parse_block_declaration(std::vector<decl *> &locals)
 {
     decl prefix = parse_declaration_prefix();
-    do {
+    for (bool again = true; again; again = accept(",")) {
         auto *d = arena_.make<decl>(prefix);
         d->loc = here();
         d->name = expect_name();
@@ -149,7 +154,7 @@ void parser::parse_block_declaration(std::vector<decl *> &locals)
             return;
         }
         locals.push_back(d);
-    } while (accept(","));
+    }
     if (!expect(";")) {
         skip_statement();
     }
@@ -181,7 +186,7 @@ std::string_view parser::hoisted_name(std::string_view block, std::string_view l
         name = std::format("{}_{}", base, i);
     }
     char *copy = arena_.allocate_bytes(name.size(), 1);
-    std::memcpy(copy, name.data(), name.size());
+    std::copy(name.begin(), name.end(), copy);
     return {copy, name.size()};
 }
 
@@ -219,9 +224,9 @@ stmt *parser::parse_case(case_kind matching)
         if (accept("default")) {
             accept(":");
         } else {
-            do {
+            for (bool again = true; again; again = accept(",")) {
                 values.push_back(parse_expression());
-            } while (accept(","));
+            }
             expect(":");
         }
         item.values = hb::common::make_array<expr *>(arena_, values);

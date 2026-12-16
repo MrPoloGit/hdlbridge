@@ -1,0 +1,1 @@
+--to verilog --opt record=flatten --opt array-port=split design.vhd -o .

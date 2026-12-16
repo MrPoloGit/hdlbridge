@@ -4,6 +4,7 @@
 
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
@@ -156,7 +157,7 @@ class lowerer
                            process_use &use);
     template <typename Body> void unroll(const stmt &s, const Body &body);
     symbol *loop_counter(const stmt &s);
-    symbol counter_value(const symbol &counter, long long value) const;
+    static symbol counter_value(const symbol &counter, long long value);
     bool loop_step(const stmt &s, const expr *&size, bool &is_ascending);
     bool vhdl_loop_for(const stmt &s, const symbol &counter, vhdl_loop &out);
     void count_iterations(const stmt &s, const amount &size, const amount &first,
@@ -179,8 +180,8 @@ class lowerer
     symbol temporary(std::string_view base, const decl &d);
     const hb::ir::function *lower_function(std::string_view name, location loc);
     expression_type return_type(const routine &r);
-    void drop_unused_counters(std::vector<hb::ir::signal> &locals,
-                              const std::vector<std::string_view> &counters);
+    static void drop_unused_counters(std::vector<hb::ir::signal> &locals,
+                                     const std::vector<std::string_view> &counters);
     void lower_function_body(const routine &r, std::vector<hb::ir::stmt *> &body);
     void lift_signals(const routine &r, std::span<hb::ir::stmt *const> body,
                       std::vector<hb::ir::param> &params);
@@ -343,11 +344,11 @@ class binding
     binding &operator=(binding &&) = delete;
     ~binding()
     {
-        for (auto it = saved_.rbegin(); it != saved_.rend(); ++it) {
-            if (it->second) {
-                symbols_[it->first] = *it->second;
+        for (auto &it : std::ranges::reverse_view(saved_)) {
+            if (it.second) {
+                symbols_[it.first] = *it.second;
             } else {
-                symbols_.erase(it->first);
+                symbols_.erase(it.first);
             }
         }
     }

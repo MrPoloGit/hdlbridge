@@ -342,7 +342,7 @@ void lowerer::narrow_case(const stmt &s, expression_type &type)
                 auto extra = static_cast<long long>(value->bits.size()) - own.width.value;
                 if (extra > 0 &&
                     value->bits.substr(0, static_cast<std::size_t>(extra)).find_first_not_of('0') !=
-                        value->bits.npos) {
+                        std::string_view::npos) {
                     return;
                 }
                 continue;
@@ -430,7 +430,7 @@ hb::ir::expr *lowerer::match_condition(const stmt &s, const expr &value,
     amount one = constant_amount(1);
     hb::ir::expr *selector = lower_expr(*s.value, type.width, type.is_signed);
     bool has_unknown =
-        value.kind == expr_kind::NUMBER && value.bits.find_first_of("xz") != value.bits.npos;
+        value.kind == expr_kind::NUMBER && value.bits.find_first_of("xz") != std::string_view::npos;
     if (!has_unknown) {
         hb::ir::expr *item = lower_expr(value, type.width, type.is_signed);
         bool is_flipped = s.value->kind == expr_kind::NUMBER;

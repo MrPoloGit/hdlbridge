@@ -241,7 +241,9 @@ rendered vhdl_writer::literal(const expr &e, rep want)
 {
     std::string bits(e.text);
     for (char &c : bits) {
-        c = c == 'x' ? 'X' : c == 'z' ? 'Z' : c;
+        if (c == 'x' || c == 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
     }
     if (want == rep::BIT) {
         return {std::format("'{}'", bits.back()), rep::BIT, true};
@@ -280,22 +282,24 @@ rendered vhdl_writer::literal(const expr &e, rep want)
         for (std::size_t j = i; j < i + 4; ++j) {
             digit = digit * 2 + (bits[j] - '0');
         }
-        hex += "0123456789ABCDEF"[digit];
+        hex += std::string_view("0123456789ABCDEF").at(static_cast<std::size_t>(digit));
     }
     return {std::format("x\"{}\"", hex), want, true};
 }
 
 // A literal as a VHDL integer, or "" if it is too big or has x or z.
-std::string vhdl_writer::small_number(const expr &e, bool is_signed) const
+std::string vhdl_writer::small_number(const expr &e, bool is_signed)
 {
     std::string_view bits = e.text;
-    if (e.kind != expr_kind::BIT_VECTOR_CONST || bits.find_first_not_of("01") != bits.npos) {
+    if (e.kind != expr_kind::BIT_VECTOR_CONST ||
+        bits.find_first_not_of("01") != std::string_view::npos) {
         return {};
     }
     bool is_negative = is_signed && bits.front() == '1';
     char sign = is_negative ? '1' : '0';
     std::size_t first = bits.find_first_not_of(sign);
-    std::string_view significant = first == bits.npos ? std::string_view{} : bits.substr(first);
+    std::string_view significant =
+        first == std::string_view::npos ? std::string_view{} : bits.substr(first);
     if (significant.size() > 30) {
         return {};
     }
@@ -329,9 +333,12 @@ rendered vhdl_writer::unary_value(const expr &e, rep want)
         rendered operand = typed(convert(natural(*e.a, rep::SGN), rep::SGN, *e.a), *e.a);
         return {"-" + operand.operand(), rep::SGN, false};
     }
-    std::string_view op = e.uop == unary_op::REDUCE_AND  ? "and"
-                          : e.uop == unary_op::REDUCE_OR ? "or"
-                                                         : "xor";
+    std::string_view op = "xor";
+    if (e.uop == unary_op::REDUCE_AND) {
+        op = "and";
+    } else if (e.uop == unary_op::REDUCE_OR) {
+        op = "or";
+    }
     rep kind = natural_rep(*e.a);
     if (style_.vhdl93) { // no reduction operators
         rendered vector = convert(natural(*e.a, kind), rep::VEC, *e.a);
@@ -574,7 +581,7 @@ rendered vhdl_writer::selected(const expr &e)
         is_word = found != signals_.end() && found->second.is_memory;
     }
     // A bit of a vector is a std_logic; a word of a memory or a slice keeps the base's type.
-    rep kind = is_word ? base.kind : is_bit(e) ? rep::BIT : base.kind;
+    rep kind = !is_word && is_bit(e) ? rep::BIT : base.kind;
     return {base.text + select_suffix(e), kind, true};
 }
 

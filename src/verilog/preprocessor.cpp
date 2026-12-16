@@ -232,7 +232,7 @@ bool preprocessor::read_arguments(const std::vector<token> &in, std::size_t &i,
     ++i;
     arguments.emplace_back();
     int depth = 0;
-    while (++i < in.size() && in[i].kind != token_kind::END) {
+    for (++i; i < in.size() && in[i].kind != token_kind::END; ++i) {
         std::string_view text = in[i].kind == token_kind::PUNCT ? in[i].text : std::string_view{};
         if (depth == 0 && text == ")") {
             return true;

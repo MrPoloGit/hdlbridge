@@ -1,0 +1,1 @@
+design.vhd:0:0: error: entity 'array_port' can't be written as Verilog: port 'words' is an array, which Verilog output cannot have; '--opt array-port=flatten' makes it one vector and '--opt array-port=split' one port per element

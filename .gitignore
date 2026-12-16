@@ -11,3 +11,6 @@ oom-*
 timeout-*
 scripts/__pycache__
 tests/neorv32/__pycache__/
+tests/equiv/__pycache__/
+# Editor settings
+.vscode/

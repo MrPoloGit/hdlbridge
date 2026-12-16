@@ -85,8 +85,15 @@ std::string vhdl_writer::generate_text(const hb::ir::generate &g, int level)
                                signal_declarations(arm.body.signals, level + 1);
         std::string body = region_text(arm.body, level + 1);
         if (!declared.empty()) {
-            std::string close = style_.vhdl93 ? std::string{} : indent(level) + "end;\n";
-            out += declared + indent(level) + "begin\n" + body + close;
+            std::string close;
+            if (!style_.vhdl93) {
+                close = indent(level);
+                close += "end;\n";
+            }
+            out += declared;
+            out += indent(level) + "begin\n";
+            out += body;
+            out += close;
         } else {
             out += body;
         }

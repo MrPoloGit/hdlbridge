@@ -1,0 +1,1 @@
+--to verilog --opt array-port=split design.vhd -o .

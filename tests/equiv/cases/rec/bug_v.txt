@@ -1,0 +1,2 @@
+assign ctrl[8:1] = data_in;
+assign ctrl[8:1] = ~data_in;

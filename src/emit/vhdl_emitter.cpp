@@ -20,7 +20,8 @@ constexpr std::string_view rtl_name = "rtl";
 bool starts_like_a_pragma(std::string_view text)
 {
     std::size_t first = text.find_first_not_of(" \t");
-    std::string_view rest = first == text.npos ? std::string_view{} : text.substr(first);
+    std::string_view rest =
+        first == std::string_view::npos ? std::string_view{} : text.substr(first);
     return rest.starts_with("synthesis") || rest.starts_with("synopsys") ||
            rest.starts_with("pragma") || rest.starts_with("translate") || rest.starts_with("rtl_");
 }
@@ -139,7 +140,10 @@ rep rep_of(const hb::ir::type &type)
     if (type.width == 1 && !type.is_vector) {
         return rep::BIT;
     }
-    return type.is_signed ? rep::SGN : type.is_numeric ? rep::UNS : rep::VEC;
+    if (type.is_signed) {
+        return rep::SGN;
+    }
+    return type.is_numeric ? rep::UNS : rep::VEC;
 }
 
 std::string_view type_name(rep kind)
@@ -166,6 +170,7 @@ vhdl_writer::vhdl_writer(const hb::ir::module &module, const ir_modules &modules
 
 std::string vhdl_writer::indent(int level) const
 {
+    // NOLINTNEXTLINE(modernize-return-braced-init-list): braces would make (count, char) a list
     return std::string(static_cast<std::size_t>(level * style_.indent_width), style_.indent_char);
 }
 
@@ -268,9 +273,12 @@ std::string vhdl_writer::entity_text()
         out += indent(1) + "port (\n";
         for (std::size_t i = 0; i < module_.ports.size(); ++i) {
             const hb::ir::port &p = module_.ports[i];
-            const char *mode = p.dir == hb::ir::port_dir::INPUT    ? "in"
-                               : p.dir == hb::ir::port_dir::OUTPUT ? "out"
-                                                                   : "inout";
+            const char *mode = "inout";
+            if (p.dir == hb::ir::port_dir::INPUT) {
+                mode = "in";
+            } else if (p.dir == hb::ir::port_dir::OUTPUT) {
+                mode = "out";
+            }
             std::string init = p.init ? " := " + value(*p.init, rep_of(p.kind)) : "";
             out += std::format("{}{}{} : {} {}{}{}{}\n", lead(p.line, 2), indent(2),
                                names_.ref(p.name), mode, signal_type_text(p.kind), init,
@@ -331,7 +339,11 @@ std::string vhdl_writer::initial_words(const hb::ir::signal &s)
     }
     std::string out = "(";
     for (std::size_t i = 0; i < words.size(); ++i) {
-        out += i == 0 ? "" : i % 8 == 0 ? ",\n" + indent(2) : ", ";
+        if (i % 8 == 0 && i != 0) {
+            out += ",\n" + indent(2);
+        } else if (i != 0) {
+            out += ", ";
+        }
         out += words[i];
     }
     return out + ")";

@@ -55,7 +55,7 @@ symbol *lowerer::loop_counter(const stmt &s)
 }
 
 // The counter as a constant with a fixed value.
-symbol lowerer::counter_value(const symbol &counter, long long value) const
+symbol lowerer::counter_value(const symbol &counter, long long value)
 {
     symbol s;
     s.kind = symbol_kind::LOCALPARAM;

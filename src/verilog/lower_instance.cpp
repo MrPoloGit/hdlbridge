@@ -62,9 +62,11 @@ bool lowerer::child_ports(const module_decl &child,
         if (it.kind == item_kind::PARAMETER) {
             // Left alone, a public parameter has its default here, not an unknown value.
             auto found = values.find(it.param->name);
-            amount value = found != values.end() ? found->second
-                           : it.param->is_local  ? constant_amount(0)
-                                                 : inner.evaluate(*it.param->value);
+            amount value =
+                it.param->is_local ? constant_amount(0) : inner.evaluate(*it.param->value);
+            if (found != values.end()) {
+                value = found->second;
+            }
             inner.declare_parameter(*it.param, it.param->is_local ? nullptr : &value);
         } else if (it.kind == item_kind::DECL) {
             inner.declare_signal(*it.declaration);
@@ -94,6 +96,7 @@ bool lowerer::lower_generics(const item &it, const module_decl &child,
 {
     std::vector<const parameter *> parameters = public_parameters(child);
     std::vector<std::string_view> names;
+    names.reserve(parameters.size());
     for (const parameter *p : parameters) {
         names.push_back(p->name);
     }

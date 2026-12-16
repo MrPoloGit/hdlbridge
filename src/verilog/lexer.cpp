@@ -102,7 +102,7 @@ class scanner
         while (!body.empty() && is_space(body.back())) {
             body.remove_suffix(1);
         }
-        auto &table = comments_->code.count(line) != 0 ? comments_->trailing : comments_->own;
+        auto &table = comments_->code.contains(line) ? comments_->trailing : comments_->own;
         std::string &slot = table[line];
         slot += slot.empty() ? "" : "\n";
         slot += body;
@@ -122,7 +122,7 @@ class scanner
         int line = line_;
         pos_ += 2;
         std::size_t start = pos_;
-        while (pos_ < text_.size() && !(peek() == '*' && peek(1) == '/')) {
+        while (pos_ < text_.size() && (peek() != '*' || peek(1) != '/')) {
             advance();
         }
         std::string_view body = text_.substr(start, pos_ - start);
@@ -153,7 +153,7 @@ class scanner
     {
         std::size_t start = pos_;
         pos_ += 2;
-        while (pos_ < text_.size() && !(peek() == '*' && peek(1) == ')')) {
+        while (pos_ < text_.size() && (peek() != '*' || peek(1) != ')')) {
             advance();
         }
         std::string_view body = text_.substr(start, pos_ - start);

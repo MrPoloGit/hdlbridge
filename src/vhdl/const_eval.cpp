@@ -26,14 +26,14 @@ struct evaluator {
     int depth = 0;
     int steps = 0;
 
-    std::optional<long long> fold(const expr &e, const constant_table &known);
-    std::optional<double> fold_real(const expr &e, const constant_table &known);
-    std::optional<long long> call(const expr &e, const constant_table &known);
+    std::optional<long long> fold(const expr &e, const constant_view &known);
+    std::optional<double> fold_real(const expr &e, const constant_view &known);
+    std::optional<long long> call(const expr &e, const constant_view &known);
     std::optional<long long> attribute(const expr &e) const;
 
     // Runs `body`; `result` is set once a 'return' is reached. False means "can't evaluate".
-    bool run(std::span<stmt *> body, constant_table &scope, std::optional<long long> &result);
-    bool run_for(const stmt &s, constant_table &scope, std::optional<long long> &result);
+    bool run(std::span<stmt *> body, constant_view &scope, std::optional<long long> &result);
+    bool run_for(const stmt &s, constant_view &scope, std::optional<long long> &result);
 };
 
 std::optional<long long> checked_pow(long long base, long long exponent)
@@ -60,7 +60,7 @@ std::optional<long long> checked_pow(long long base, long long exponent)
 std::optional<long long> fold_binary(binary_op op, long long a, long long b)
 {
     long long result = 0;
-    bool divisible = b != 0 && !(b == -1 && a == std::numeric_limits<long long>::min());
+    bool divisible = b != 0 && (b != -1 || a != std::numeric_limits<long long>::min());
     switch (op) {
     case binary_op::ADD:
         return __builtin_add_overflow(a, b, &result) ? std::nullopt : std::optional(result);
@@ -135,7 +135,7 @@ std::optional<long long> evaluator::attribute(const expr &e) const
     return std::nullopt;
 }
 
-std::optional<long long> evaluator::fold(const expr &e, const constant_table &known)
+std::optional<long long> evaluator::fold(const expr &e, const constant_view &known)
 {
     if (++steps > max_steps) {
         return std::nullopt;
@@ -148,8 +148,7 @@ std::optional<long long> evaluator::fold(const expr &e, const constant_table &kn
         if (lname == "true" || lname == "false") {
             return lname == "true" ? 1 : 0;
         }
-        auto it = known.find(lname);
-        return it != known.end() ? std::optional<long long>(it->second) : std::nullopt;
+        return known.get(lname);
     }
     case expr_kind::ATTRIBUTE:
         return attribute(e);
@@ -175,7 +174,7 @@ std::optional<long long> evaluator::fold(const expr &e, const constant_table &kn
     }
 }
 
-std::optional<long long> evaluator::call(const expr &e, const constant_table &known)
+std::optional<long long> evaluator::call(const expr &e, const constant_view &known)
 {
     std::string name = to_lower(e.callee);
     if (name == "integer" && e.args.size() == 1) {
@@ -194,22 +193,22 @@ std::optional<long long> evaluator::call(const expr &e, const constant_table &kn
         return std::nullopt;
     }
     const function_decl &f = *it->second;
-    constant_table scope = known;
+    constant_view scope = known;
     for (std::size_t i = 0; i < e.args.size(); ++i) {
         std::optional<long long> v = fold(*e.args[i], known);
         if (!v) {
             return std::nullopt;
         }
-        scope[to_lower(f.params[i].name)] = *v;
+        scope.set(to_lower(f.params[i].name), *v);
     }
     // A local without a known initial value starts out unknown, hiding any outer name.
     for (const variable_decl &v : f.locals) {
         std::string local = to_lower(v.name);
         std::optional<long long> initial =
             v.default_value ? fold(*v.default_value, scope) : std::nullopt;
-        scope.erase(local);
+        scope.hide(local);
         if (initial) {
-            scope[local] = *initial;
+            scope.set(local, *initial);
         }
     }
     std::optional<long long> result;
@@ -219,7 +218,7 @@ std::optional<long long> evaluator::call(const expr &e, const constant_table &kn
     return ok ? result : std::nullopt;
 }
 
-bool evaluator::run(std::span<stmt *> body, constant_table &scope, std::optional<long long> &result)
+bool evaluator::run(std::span<stmt *> body, constant_view &scope, std::optional<long long> &result)
 {
     for (const stmt *s : body) {
         if (result) {
@@ -237,7 +236,7 @@ bool evaluator::run(std::span<stmt *> body, constant_table &scope, std::optional
             if (!v || s->index || !s->field.empty() || s->target_expr) {
                 return false;
             }
-            scope[to_lower(s->target)] = *v;
+            scope.set(to_lower(s->target), *v);
             break;
         }
         case stmt_kind::IF_STMT:
@@ -269,7 +268,7 @@ bool evaluator::run(std::span<stmt *> body, constant_table &scope, std::optional
     return true;
 }
 
-bool evaluator::run_for(const stmt &s, constant_table &scope, std::optional<long long> &result)
+bool evaluator::run_for(const stmt &s, constant_view &scope, std::optional<long long> &result)
 {
     if (!s.loop_range_attribute_base.empty() || !s.loop_first_bound_attribute_base.empty() ||
         !s.loop_second_bound_attribute_base.empty()) {
@@ -283,8 +282,8 @@ bool evaluator::run_for(const stmt &s, constant_table &scope, std::optional<long
         if (name.empty()) {
             return offset;
         }
-        auto it = scope.find(to_lower(name));
-        return it != scope.end() ? std::optional<long long>(it->second + offset) : std::nullopt;
+        std::optional<long long> value = scope.get(to_lower(name));
+        return value ? std::optional<long long>(*value + offset) : std::nullopt;
     };
     std::optional<long long> first =
         bound(s.loop_first_bound_expr, s.loop_first_bound_name, s.loop_first_bound);
@@ -299,7 +298,7 @@ bool evaluator::run_for(const stmt &s, constant_table &scope, std::optional<long
         if (++steps > max_steps) {
             return false;
         }
-        scope[var] = i;
+        scope.set(var, i);
         if (!run(s.body, scope, result)) {
             return false;
         }
@@ -312,7 +311,7 @@ bool evaluator::run_for(const stmt &s, constant_table &scope, std::optional<long
 
 // The ieee.math_real side: a narrow real-valued mirror of fold(), e.g.
 // "integer(ceil(log2(real(DEPTH))))". Every value ends at 'integer(..)'.
-std::optional<double> evaluator::fold_real(const expr &e, const constant_table &known)
+std::optional<double> evaluator::fold_real(const expr &e, const constant_view &known)
 {
     switch (e.kind) {
     case expr_kind::UNARY: {
@@ -390,7 +389,35 @@ int parse_int_literal(std::string_view spelling)
     return value;
 }
 
-std::optional<long long> fold_const_expr(const expr &e, const constant_table &known,
+std::optional<long long> constant_view::get(const std::string &name) const
+{
+    if (auto it = own_.find(name); it != own_.end()) {
+        return it->second;
+    }
+    if (hidden_.contains(name)) {
+        return std::nullopt;
+    }
+    if (base_) {
+        if (auto it = base_->find(name); it != base_->end()) {
+            return it->second;
+        }
+    }
+    return lookup_ ? lookup_(name) : std::nullopt;
+}
+
+void constant_view::set(const std::string &name, long long value)
+{
+    hidden_.erase(name);
+    own_[name] = value;
+}
+
+void constant_view::hide(const std::string &name)
+{
+    own_.erase(name);
+    hidden_.insert(name);
+}
+
+std::optional<long long> fold_const_expr(const expr &e, const constant_view &known,
                                          const const_eval_context &context)
 {
     evaluator ev{context};

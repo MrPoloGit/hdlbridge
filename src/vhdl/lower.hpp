@@ -26,7 +26,7 @@ using constant_table = std::unordered_map<std::string, long long>;
 // fold_package_constants never builds.
 struct record_constant_info {
     std::string_view type_name;
-    const expr *aggregate;
+    const expr *aggregate = nullptr;
 };
 using record_constant_table = std::unordered_map<std::string, record_constant_info>;
 

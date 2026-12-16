@@ -28,12 +28,12 @@ bool parser::parse_generate_item(std::vector<item> &items)
         return true;
     }
     if (accept("genvar")) {
-        do {
+        for (bool again = true; again; again = accept(",")) {
             it.kind = item_kind::GENVAR;
             it.loc = here();
             it.name = expect_name();
             items.push_back(it);
-        } while (accept(","));
+        }
         expect(";");
         return true;
     }
@@ -92,12 +92,12 @@ void parser::parse_case_generate(std::vector<item> &items)
             accept(":");
             fallback = parse_generate_block();
         } else {
-            do {
+            for (bool again = true; again; again = accept(",")) {
                 expr *value = parse_expression();
                 expr *test = make(expr_kind::BINARY, arm.loc, "==", selector, value);
                 arm.value =
                     arm.value ? make(expr_kind::BINARY, arm.loc, "||", arm.value, test) : test;
-            } while (accept(","));
+            }
             expect(":");
             arm.then_block = parse_generate_block();
             arms.push_back(arm);
@@ -160,13 +160,13 @@ generate_block *parser::parse_generate_block()
 void parser::parse_routine_declaration(std::vector<decl *> &ports, std::vector<decl *> &locals)
 {
     decl prefix = parse_declaration_prefix();
-    do {
+    for (bool again = true; again; again = accept(",")) {
         auto *d = arena_.make<decl>(prefix);
         d->loc = here();
         d->name = expect_name();
         d->unpacked = parse_range();
         (d->dir == direction::NONE ? locals : ports).push_back(d);
-    } while (accept(","));
+    }
     if (!expect(";")) {
         skip_statement();
     }

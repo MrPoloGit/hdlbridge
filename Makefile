@@ -15,7 +15,7 @@ CLANG_TIDY ?= $(shell command -v clang-tidy || echo clang-tidy-18)
 GCC_DIR ?= $(dir $(shell g++ -print-libgcc-file-name 2>/dev/null))
 
 .PHONY: all configure build test format format-check lint fuzz equiv sim corpus neorv32 \
-	picorv32 clean
+	picorv32 neorv32-verilog clean
 
 all: build
 
@@ -55,6 +55,9 @@ fuzz:
 equiv: build
 	python3 tests/equiv/run_equiv.py $(BUILD_DIR)/src/driver/hdlbridge
 	python3 tests/equiv/run_equiv.py $(BUILD_DIR)/src/driver/hdlbridge --opt clocked-process=split
+	python3 tests/equiv/run_equiv.py $(BUILD_DIR)/src/driver/hdlbridge --to verilog
+	python3 tests/equiv/run_equiv.py $(BUILD_DIR)/src/driver/hdlbridge --to verilog \
+		--opt clocked-process=split
 	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge
 	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --std93
 
@@ -80,6 +83,11 @@ submodules/%/README.md:
 # Slow. Another checkout of the pinned commit: `make neorv32 NEORV32=~/neorv32`.
 neorv32: build $(NEORV32)/README.md
 	python3 tests/neorv32/run_neorv32.py $(BUILD_DIR)/src/driver/hdlbridge $(NEORV32)
+
+# The same for the Verilog output, read by Yosys's own parser; one job, so little memory.
+neorv32-verilog: build $(NEORV32)/README.md
+	python3 tests/neorv32/run_neorv32.py $(BUILD_DIR)/src/driver/hdlbridge $(NEORV32) \
+		--to verilog --jobs 1 --memory 3
 
 # PicoRV32: convert, prove each module and run a program on both cores. Slow.
 picorv32: build $(PICORV32)/README.md
