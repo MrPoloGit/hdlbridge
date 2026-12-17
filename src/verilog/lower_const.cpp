@@ -87,7 +87,7 @@ bool bit_operator_of(std::string_view text, hb::ir::binary_op &out)
 {
     using hb::ir::binary_op;
     static const std::map<std::string_view, binary_op> table = {
-        {"<<", binary_op::SHL},       {">>", binary_op::INTEGER_SHR}, {"&", binary_op::LOGICAL_AND},
+        {"<<", binary_op::SHL},       {">>", binary_op::SHR_ZERO},   {"&", binary_op::LOGICAL_AND},
         {"|", binary_op::LOGICAL_OR}, {"^", binary_op::LOGICAL_XOR},
     };
     auto found = table.find(text);
@@ -459,7 +459,7 @@ hb::ir::expr *lowerer::integer_tree(const expr &e)
     if ((e.kind == expr_kind::BIT_SELECT || e.kind == expr_kind::UP_SELECT) &&
         is_constant_expression(e)) {
         // VHDL slices the constant itself, and reads the slice as a number where one is needed.
-        return options_.to_verilog ? select_tree(e) : lower_select(e);
+        return options_.keeps_verilog ? select_tree(e) : lower_select(e);
     }
     if (e.kind == expr_kind::CALL && constant_body(e)) {
         binding names(symbols_);
@@ -523,7 +523,7 @@ hb::ir::expr *lowerer::integer_operator(const expr &e)
     // A single bit is compared as one too: a conversion to integer is not static in VHDL.
     auto is_one_bit = [this](const expr &side) { return self_type(side).width.value == 1; };
     bool is_equality = op == binary_op::EQ || op == binary_op::NEQ;
-    if (is_equality && !options_.to_verilog &&
+    if (is_equality && !options_.keeps_verilog &&
         (is_wide(*e.a) || is_wide(*e.b) || is_one_bit(*e.a) || is_one_bit(*e.b))) {
         return lower_own(e);
     }

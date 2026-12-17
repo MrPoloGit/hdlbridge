@@ -1,0 +1,2 @@
+assign shift_ari = (s >>> 
+assign shift_ari = (s >> 

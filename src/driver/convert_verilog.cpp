@@ -1,4 +1,4 @@
-// convert_verilog.cpp - the run for Verilog input: to VHDL or back to Verilog-2005.
+// convert_verilog.cpp - the run for Verilog input: to VHDL, SystemVerilog or Verilog-2005.
 // SPDX-License-Identifier: Apache-2.0
 #include "driver/convert_verilog.hpp"
 
@@ -9,6 +9,7 @@
 
 #include "emit/vhdl_emitter.hpp"
 #include "ir/to_verilog.hpp"
+#include "ir/upgrade.hpp"
 #include "verilog/desugar.hpp"
 #include "verilog/lower.hpp"
 #include "verilog/parser.hpp"
@@ -232,15 +233,17 @@ hb::ir::verilog_options verilog_output_options(const resolved_settings &settings
     return {arrays, settings.flatten_records};
 }
 
-// Like emit_modules, for Verilog-2005: each module is first rewritten into what that can say.
+// Like emit_modules, for Verilog-2005 or SV: each module is first rewritten into what Verilog can
+// say, which spells out the signedness and widths the IR only records.
 void emit_verilog_modules(const std::vector<hb::verilog::module_decl *> &parsed,
                           const hb::emit::ir_modules &lowered, const resolved_settings &settings,
                           const hb::emit::style_options &style, comment_map *comments,
                           const std::filesystem::path &output_dir, hb::common::arena &arena,
-                          hb::common::diagnostic_engine &diagnostics,
+                          hb::common::diagnostic_engine &diagnostics, bool is_sv,
                           std::vector<std::pair<std::filesystem::path, std::string>> &outputs,
                           std::vector<hb::emit::name_mapping> &name_map)
 {
+    std::string_view language = is_sv ? "SystemVerilog" : "Verilog";
     for (const hb::verilog::module_decl *m : parsed) {
         auto found = lowered.find(m->name);
         if (found == lowered.end()) {
@@ -261,25 +264,30 @@ void emit_verilog_modules(const std::vector<hb::verilog::module_decl *> &parsed,
             rewritten, {}, arena, notes, verilog_output_options(settings));
         std::string text;
         if (problems.empty()) {
-            hb::emit::verilog_result result = hb::emit::emit_verilog(
-                rewritten, file, &name_map, style, comments ? &(*comments)[file] : nullptr);
+            if (is_sv) {
+                hb::ir::upgrade_for_systemverilog(rewritten, arena);
+            }
+            auto *emit = is_sv ? hb::emit::emit_upgraded : hb::emit::emit_verilog;
+            hb::emit::verilog_result result =
+                emit(rewritten, file, &name_map, style, comments ? &(*comments)[file] : nullptr);
             text = std::move(result.text);
             problems = std::move(result.errors);
         }
         for (const std::string &problem : problems) {
             diagnostics.report(
                 hb::common::severity::ERROR, at,
-                std::format("module '{}' can't be written as Verilog: {}", m->name, problem));
+                std::format("module '{}' can't be written as {}: {}", m->name, language, problem));
         }
         for (std::size_t i = names_before; i < name_map.size(); ++i) {
             diagnostics.report(
                 hb::common::severity::WARNING, at,
-                std::format("'{}' is renamed to '{}' in the generated Verilog (see --name-map)",
-                            name_map[i].original, name_map[i].renamed),
+                std::format("'{}' is renamed to '{}' in the generated {} (see --name-map)",
+                            name_map[i].original, name_map[i].renamed, language),
                 "RENAME");
         }
         if (diagnostics.error_count() == errors_before) {
-            outputs.emplace_back(output_dir / (std::string(m->name) + ".v"), std::move(text));
+            outputs.emplace_back(output_dir / (std::string(m->name) + (is_sv ? ".sv" : ".v")),
+                                 std::move(text));
         }
     }
 }
@@ -299,10 +307,11 @@ bool convert_verilog(const options &opts, const resolved_settings &settings,
     hb::verilog::lower_options lower_options = settings.verilog;
     bool is_vhdl93 = opts.std_name.starts_with("93");
     bool to_verilog = opts.to == target_language::VERILOG;
+    bool to_vhdl = opts.to == target_language::VHDL;
     lower_options.matching_case =
-        lower_options.matching_case && !is_vhdl93 && !to_verilog; // VHDL-2008's 'case?'
-    lower_options.is_vhdl93 = is_vhdl93 && !to_verilog;
-    lower_options.to_verilog = to_verilog;
+        lower_options.matching_case && !is_vhdl93 && to_vhdl; // VHDL-2008's 'case?'
+    lower_options.is_vhdl93 = is_vhdl93 && to_vhdl;
+    lower_options.keeps_verilog = !to_vhdl;
     comment_map comments;
     std::vector<hb::verilog::token> tokens;
     bool all_loaded = read_inputs(opts, settings, arena, diagnostics, comments, tokens);
@@ -346,11 +355,11 @@ bool convert_verilog(const options &opts, const resolved_settings &settings,
     style.upper_keywords = settings.upper_keywords;
     style.vhdl93 = is_vhdl93;
     comment_map *kept = settings.strip_comments ? nullptr : &comments;
-    if (to_verilog) {
-        emit_verilog_modules(parsed, lowered, settings, style, kept, output_dir, arena, diagnostics,
-                             outputs, name_map);
-    } else {
+    if (to_vhdl) {
         emit_modules(parsed, lowered, style, kept, output_dir, diagnostics, outputs, name_map);
+    } else {
+        emit_verilog_modules(parsed, lowered, settings, style, kept, output_dir, arena, diagnostics,
+                             !to_verilog, outputs, name_map);
     }
     return all_loaded;
 }

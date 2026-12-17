@@ -482,6 +482,19 @@ void verilog_lowerer::lower_region(region &r, bool is_module)
     for (localparam &p : r.localparams) {
         p.value = rewrite(p.value, &p.kind);
     }
+    for (signal &s : r.signals) { // a starting value may be a constant at another width
+        type word = s.kind;
+        word.array_depth = 0;
+        for (expr *&value : s.init_values) {
+            value = rewrite(value, &word);
+        }
+    }
+    if (is_module) {
+        for (port &p : m_.ports) {
+            // NOLINTNEXTLINE(*-const-cast): rewrite() copies what it changes
+            p.init = p.init ? rewrite(const_cast<expr *>(p.init), &p.kind) : nullptr;
+        }
+    }
     std::vector<concurrent_assign> assigns;
     std::vector<generate *> generates(r.generates.begin(), r.generates.end());
     for (concurrent_assign &a : r.assigns) {

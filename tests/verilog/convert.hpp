@@ -1,4 +1,4 @@
-// convert.hpp - the whole Verilog to VHDL pipeline on a string, for tests and fuzzing.
+// convert.hpp - the whole pipeline from a Verilog string, for tests and fuzzing.
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
@@ -9,7 +9,10 @@
 
 #include "common/arena.hpp"
 #include "common/diagnostics.hpp"
+#include "emit/sv_emitter.hpp"
 #include "emit/vhdl_emitter.hpp"
+#include "ir/to_verilog.hpp"
+#include "ir/upgrade.hpp"
 #include "verilog/lower.hpp"
 #include "verilog/parser.hpp"
 #include "verilog/preprocessor.hpp"
@@ -68,6 +71,39 @@ inline conversion convert(std::string_view source, const hb::verilog::lower_opti
     }
     out.diagnostics = diagnostics.diagnostics();
     return out;
+}
+
+// The same, to SystemVerilog: empty if a module has an error.
+inline std::string upgrade(std::string_view source)
+{
+    hb::common::arena arena;
+    hb::common::diagnostic_engine diagnostics;
+    hb::verilog::preprocessor preprocessor(arena, diagnostics, {});
+    std::vector<hb::verilog::token> tokens;
+    preprocessor.add_text("test.v", source, nullptr, tokens);
+    tokens.emplace_back();
+    auto parsed = hb::verilog::parser(tokens, arena, diagnostics).parse_source();
+    hb::verilog::module_map modules;
+    for (const hb::verilog::module_decl *m : parsed) {
+        modules.emplace(m->name, m);
+    }
+    hb::verilog::lower_options options;
+    options.keeps_verilog = true;
+    options.matching_case = false;
+    std::string out;
+    for (const hb::verilog::module_decl *m : parsed) {
+        if (diagnostics.has_errors()) {
+            return {};
+        }
+        if (hb::ir::module *ir = hb::verilog::lower(arena, diagnostics, modules, *m, options)) {
+            std::vector<hb::ir::lowering_warning> notes;
+            if (hb::ir::lower_for_verilog(*ir, {}, arena, notes).empty()) {
+                hb::ir::upgrade_for_systemverilog(*ir, arena);
+                out += hb::emit::emit_upgraded(*ir, "test.v").text;
+            }
+        }
+    }
+    return diagnostics.has_errors() ? std::string{} : out;
 }
 
 } // namespace hb::testing

@@ -444,6 +444,12 @@ bool is_verilog_file(const std::string &path)
     return ext == ".v" || ext == ".sv" || ext == ".vh" || ext == ".svh";
 }
 
+bool is_systemverilog_file(const std::string &path)
+{
+    std::string ext = to_lower(std::filesystem::path(path).extension().string());
+    return ext == ".sv" || ext == ".svh";
+}
+
 std::string_view target_text(hb::driver::target_device target)
 {
     return target == hb::driver::target_device::FPGA ? "fpga" : "asic";
@@ -528,8 +534,9 @@ int main(int argc, char **argv)
         std::cerr << "hdlbridge: error: VHDL and Verilog inputs can't be converted together\n";
         return exit_usage_error;
     }
-    if (reads_verilog && result.opts.to == hb::driver::target_language::SYSTEMVERILOG) {
-        std::cerr << "hdlbridge: error: --to sv takes VHDL input\n";
+    if (reads_verilog && result.opts.to == hb::driver::target_language::SYSTEMVERILOG &&
+        std::ranges::any_of(result.opts.inputs, is_systemverilog_file)) {
+        std::cerr << "hdlbridge: error: --to sv takes VHDL or Verilog input, not SystemVerilog\n";
         return exit_usage_error;
     }
     if (!result.opts.lint_only && !is_to_vhdl &&

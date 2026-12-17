@@ -56,7 +56,7 @@ hb::ir::expr *lowerer::lower_index(const expr &e, const amount &low, const amoun
     bool can_be_outside = !low.is_constant() || !high.is_constant() || low.value != 0 ||
                           !type.width.is_constant() || type.width.value > 30 ||
                           (1LL << type.width.value) - 1 > high.value;
-    if (can_be_outside && !options_.to_verilog) { // Verilog output does what its source did
+    if (can_be_outside && !options_.keeps_verilog) { // Verilog output does what its source did
         warn(e.loc,
              "this index can leave the declared range: Verilog then reads x and writes nothing, "
              "but a VHDL simulation stops",
@@ -157,7 +157,7 @@ hb::ir::expr *lowerer::lower_part(const expr &e, hb::ir::expr *base, const symbo
         return part;
     }
     hb::ir::expr *start = lower_own(*e.b);
-    if (!options_.to_verilog) {
+    if (!options_.keeps_verilog) {
         warn(e.loc, "a VHDL simulation stops if this moving part-select leaves the signal",
              "INDEX");
     }

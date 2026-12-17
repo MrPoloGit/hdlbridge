@@ -38,7 +38,7 @@ struct lower_options {
     bool error_on_system_task = false;
     bool error_on_inout = false;
     bool is_vhdl93 = false;
-    bool to_verilog = false; // no warnings about how VHDL would differ
+    bool keeps_verilog = false; // Verilog or SV out: no warnings about VHDL
 };
 
 // '-G': `value` replaces the default of `module`'s parameter `name`. False if it has none.

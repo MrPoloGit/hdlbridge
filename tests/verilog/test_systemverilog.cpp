@@ -3,6 +3,7 @@
 #include <string>
 #include <string_view>
 
+#include "convert.hpp"
 #include "systemverilog.hpp"
 #include "testing.hpp"
 
@@ -278,4 +279,65 @@ HB_TEST(test_systemverilog_to_vhdl_puts_what_an_entity_calls_in_a_package)
     HB_EXPECT(out.messages.empty());
     HB_EXPECT(out.writes("package m_helpers is"));
     HB_EXPECT(out.writes("use work.m_helpers.all;"));
+}
+
+// Verilog to SystemVerilog, where a wrong sign or a lost starting value would go unnoticed.
+HB_TEST(test_upgrade_keeps_what_each_shift_fills_with)
+{
+    std::string out = hb::testing::upgrade(
+        "module m(input signed [3:0] s, input [3:0] u, output [3:0] a, b, c, d);\n"
+        "  assign a = s >> 1;\n  assign b = $signed(u) >>> 1;\n"
+        "  assign c = $unsigned(s >>> 1) + u;\n  assign d = $unsigned(s) < $unsigned(s);\n"
+        "endmodule\n");
+    HB_EXPECT(out.find("a = (s >> ") != std::string::npos);
+    HB_EXPECT(out.find("($signed(u) >>> ") != std::string::npos);
+    HB_EXPECT(out.find("$unsigned((s >>> ") != std::string::npos);
+    HB_EXPECT(out.find("($unsigned(s) < s)") != std::string::npos);
+}
+
+HB_TEST(test_upgrade_keeps_starting_values_and_drives_inouts_from_nets)
+{
+    std::string out = hb::testing::upgrade(
+        "module p(inout io); assign io = 1'bz; endmodule\n"
+        "module m(input c, output reg q = 1'b1);\n  reg [3:0] ram [0:3];\n  wire w;\n"
+        "  initial ram[2] = 4'd7;\n  always @(posedge c) q <= ram[0][0];\n  p u(.io(w));\n"
+        "endmodule\n");
+    HB_EXPECT(out.find("output logic q = 1'b1") != std::string::npos);
+    HB_EXPECT(out.find("ram [0:3] = '{2: 4'b0111, default: 'x};") != std::string::npos);
+    HB_EXPECT(out.find("wire logic w;") != std::string::npos);
+    HB_EXPECT(out.find("always_ff @(posedge c)") != std::string::npos);
+}
+
+HB_TEST(test_upgrade_makes_an_enum_only_of_a_signal_that_holds_nothing_but_constants)
+{
+    std::string out = hb::testing::upgrade(
+        "module m(input c, input g, output o);\n  localparam A = 0, B = 1, C = 2;\n"
+        "  localparam [1:0] LOW = 1, HIGH = 2;\n  reg [1:0] s = A, n, counted, peeked;\n"
+        "  always @(posedge c) s <= g ? B : C;\n  always @* case (s) A: n = LOW; default: n = HIGH;"
+        " endcase\n  always @(posedge c) counted <= g ? LOW : counted + 1'b1;\n"
+        "  always @(posedge c) peeked <= g ? LOW : HIGH;\n"
+        "  assign o = peeked[0] ^ (n == HIGH);\nendmodule\n");
+    HB_EXPECT(out.find("typedef enum logic [1:0] {A = 2'b00, B = 2'b01, C = 2'b10} s_t;") !=
+              std::string::npos);
+    HB_EXPECT(out.find("s_t s = A;") != std::string::npos);
+    HB_EXPECT(out.find("s <= s_t'(g ? B : C);") != std::string::npos);
+    HB_EXPECT(out.find("logic [1:0] counted;") != std::string::npos);
+    HB_EXPECT(out.find("logic [1:0] peeked;") != std::string::npos);
+    HB_EXPECT(out.find("logic [1:0] n;") != std::string::npos); // LOW and HIGH also reach 'peeked'
+}
+
+HB_TEST(test_upgrade_says_unique_only_where_one_branch_is_bound_to_match)
+{
+    auto converted = [](std::string_view items) {
+        return hb::testing::upgrade(std::string("module m(input [1:0] s, output reg y);\n"
+                                                "  always @* begin y = 0; case (s) ") +
+                                    std::string(items) + " endcase end\nendmodule\n");
+    };
+    auto is_unique = [&](std::string_view items) {
+        return converted(items).find("unique case") != std::string::npos;
+    };
+    HB_EXPECT(is_unique("0: y = 1; 1: y = 0; default: y = 1;"));
+    HB_EXPECT(is_unique("0: y = 1; 1: y = 0; 2: y = 1; 3: y = 0;"));
+    HB_EXPECT(!is_unique("0: y = 1; 1: y = 0;"));                    // nothing may match
+    HB_EXPECT(!is_unique("0, 1: y = 1; 1: y = 0; default: y = 1;")); // two may
 }

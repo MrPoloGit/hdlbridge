@@ -202,7 +202,7 @@ bool lowerer::lower_generics(const item &it, const module_decl &child,
         hb::ir::expr *actual = nullptr;
         // VHDL's actual has the formal's type: its width, whatever the value's own is.
         std::optional<amount> typed;
-        if (!options_.to_verilog) {
+        if (!options_.keeps_verilog) {
             typed = child_parameter_width(child, values, *p);
         } else if (p->packed.msb && p->packed.msb->kind == expr_kind::NUMBER) {
             typed = add(subtract(evaluate(*p->packed.msb), evaluate(*p->packed.lsb)),
@@ -210,7 +210,7 @@ bool lowerer::lower_generics(const item &it, const module_decl &child,
         }
         if (typed) {
             actual = assigned_value(value, *typed);
-        } else if (options_.to_verilog && p->packed.msb && value.kind == expr_kind::NUMBER) {
+        } else if (options_.keeps_verilog && p->packed.msb && value.kind == expr_kind::NUMBER) {
             // Its own size says it all: a decimal integer would be cut at 32 bits.
             actual = assigned_value(value, self_type(value).width);
         } else {
@@ -326,6 +326,11 @@ void lowerer::lower_instance(const item &it)
             error(it.loc, std::format("input '{}' of '{}' is left unconnected", name, inst.name));
         }
         ports.push_back({name, actual});
+        if (port.dir == direction::INOUT) {
+            ports.back().dir = hb::ir::port_dir::INOUT; // SV output joins it to a net
+        } else if (port.dir == direction::OUTPUT) {
+            ports.back().dir = hb::ir::port_dir::OUTPUT;
+        }
     }
     hb::ir::instance lowered;
     lowered.label = inst.name;

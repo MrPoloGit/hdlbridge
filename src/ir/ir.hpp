@@ -61,6 +61,8 @@ struct enum_type {
     std::string_view name;
     int width = 1;
     std::span<std::string_view> literals;
+    // NOLINTNEXTLINE(readability-redundant-member-init): else aggregate init warns
+    std::span<std::string_view> values = {}; // each literal's encoding; empty: 0, 1, 2, ..
 };
 
 // One entity 'generic' (docs/CHECKLIST.md M4): a real SV 'parameter', not folded to a literal (see
@@ -137,7 +139,7 @@ enum class binary_op : std::uint8_t {
     SHR, // numeric_std shift_right: emitted as SV's '>>>', which is arithmetic (sign-filling) for
          // a $signed(..)-wrapped operand and plain logical otherwise -- exactly shift_right's
          // signed/unsigned distinction, with no separate operator needed for the unsigned case
-    INTEGER_SHR, // Verilog's '>>' in parameter arithmetic: zeros come in, even for a negative
+    SHR_ZERO, // Verilog's '>>': zeros come in, whatever the operand's sign
     CONCAT,
     EQ,
     NEQ,
@@ -283,6 +285,7 @@ struct stmt {
     bool is_matching = false;      // case_stmt: '-' in a choice matches any bit (VHDL 'case?')
     // case_stmt: the selector is an enumeration whose bits can hold more than its literals.
     bool has_spare_codes = false;
+    bool is_unique = false; // case_stmt: SV 'unique case', set only where it is certainly true
     // assert_stmt only: 'value' above holds the condition.
     std::string_view assert_message; // already resolved to its final text (the source's own
                                      // 'report' string, or VHDL's default "Assertion violation.")

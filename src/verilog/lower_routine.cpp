@@ -128,7 +128,7 @@ void lowerer::lower_task(const stmt &s, std::vector<hb::ir::stmt *> &out, proces
 bool lowerer::needs_inlining(const routine &task)
 {
     // The procedures use a block's variables, which a task declared in the module can't see.
-    if (options_.to_verilog) {
+    if (options_.keeps_verilog) {
         return true;
     }
     return std::any_of(symbols_.begin(), symbols_.end(), [&](const auto &entry) {
@@ -351,7 +351,7 @@ const hb::ir::function *lowerer::lower_function(std::string_view name, location 
         process_locals_.push_back(signal_of(made));
     }
     // VHDL declares the function outside any generate block, where its constants aren't known.
-    bool outer_expands = std::exchange(expands_, expands_ || !options_.to_verilog);
+    bool outer_expands = std::exchange(expands_, expands_ || !options_.keeps_verilog);
     std::vector<hb::ir::stmt *> body;
     expression_type result_type{result.width, result.is_signed};
     const expression_type *outer_result = std::exchange(result_, &result_type);
@@ -405,7 +405,7 @@ void lowerer::lift_signals(const routine &r, std::span<hb::ir::stmt *const> body
         }
     }
     for (std::string_view signal : lifted) {
-        if (options_.to_verilog) {
+        if (options_.keeps_verilog) {
             break; // the Verilog output does what the source did
         }
         warn(r.loc,

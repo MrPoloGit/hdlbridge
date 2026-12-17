@@ -181,7 +181,8 @@ std::optional<long long> verilog_lowerer::known_width(const expr *e)
         if (is_comparison(e->bop)) {
             return 1;
         }
-        if (e->bop == binary_op::SHL || e->bop == binary_op::SHR || e->bop == binary_op::POW) {
+        if (e->bop == binary_op::SHL || e->bop == binary_op::SHR || e->bop == binary_op::SHR_ZERO ||
+            e->bop == binary_op::POW) {
             return known_width(e->a);
         }
         return widest(e->a, e->b);
@@ -299,7 +300,8 @@ bool verilog_lowerer::is_signed_value(const expr *e)
         if (is_comparison(e->bop) || e->bop == binary_op::CONCAT) {
             return false;
         }
-        if (e->bop == binary_op::SHL || e->bop == binary_op::SHR || e->bop == binary_op::POW) {
+        if (e->bop == binary_op::SHL || e->bop == binary_op::SHR || e->bop == binary_op::SHR_ZERO ||
+            e->bop == binary_op::POW) {
             return is_signed_value(e->a);
         }
         return is_signed_value(e->a) && is_signed_value(e->b);
@@ -609,6 +611,63 @@ expr *verilog_lowerer::rewrite_aggregate(expr &e, const type *expected)
     return lower_pattern(e, *expected);
 }
 
+expr *verilog_lowerer::unsigned_of(expr *value)
+{
+    expr *cast = make(expr_kind::CALL);
+    cast->text = "$unsigned";
+    cast->args = make_array<expr *>(arena_, std::vector<expr *>{value});
+    return cast;
+}
+
+// Verilog reads these operators' signedness off the operands; the IR records it on the operator.
+void verilog_lowerer::match_signedness(expr &node)
+{
+    if (node.is_signed) {
+        for (expr **side : {&node.a, &node.b}) {
+            if (!is_signed_value(*side)) {
+                *side = signed_of(*side);
+            }
+        }
+    } else if (m_.is_case_sensitive && is_signed_value(node.a) && is_signed_value(node.b)) {
+        // Only Verilog input (case-sensitive) records "unsigned" reliably: '$unsigned' was there.
+        node.a = unsigned_of(node.a);
+    }
+}
+
+// Does `e` keep a sign that unsigned surroundings would take away: '>>>', or signed '/' or '%'?
+bool verilog_lowerer::keeps_sign(const expr *e) const
+{
+    if (e->kind == expr_kind::UNARY) {
+        return keeps_sign(e->a);
+    }
+    if (e->kind == expr_kind::COND) {
+        return keeps_sign(e->b) || keeps_sign(e->c);
+    }
+    if (e->kind != expr_kind::BINARY || e->bop == binary_op::CONCAT || is_comparison(e->bop)) {
+        return false;
+    }
+    if (e->bop == binary_op::SHR || e->bop == binary_op::DIV || e->bop == binary_op::REM) {
+        if (e->is_signed) {
+            return true;
+        }
+    }
+    return keeps_sign(e->a) || (e->bop != binary_op::SHL && keeps_sign(e->b));
+}
+
+// Beside an unsigned operand such a value needs the '$unsigned(..)' its source had: without it,
+// the whole expression's unsignedness reaches inside and the sign is lost.
+void verilog_lowerer::isolate_sign(expr *&a, expr *&b)
+{
+    if (!m_.is_case_sensitive || (is_signed_value(a) && is_signed_value(b))) {
+        return;
+    }
+    for (expr **side : {&a, &b}) {
+        if (is_signed_value(*side) && keeps_sign(*side)) {
+            *side = unsigned_of(*side);
+        }
+    }
+}
+
 expr *verilog_lowerer::rewrite_binary(expr &e, const type *expected)
 {
     expr *node = copy_with_children(e);
@@ -622,14 +681,24 @@ expr *verilog_lowerer::rewrite_binary(expr &e, const type *expected)
         left_expected = left ? &*left : nullptr;
         right_expected = right ? &*right : nullptr;
     } else if (e.bop == binary_op::CONCAT || e.bop == binary_op::POW || e.bop == binary_op::SHL ||
-               e.bop == binary_op::SHR) {
+               e.bop == binary_op::SHR || e.bop == binary_op::SHR_ZERO) {
         right_expected = nullptr;
         left_expected = e.bop == binary_op::CONCAT || e.bop == binary_op::POW ? nullptr : expected;
     }
     node->a = rewrite(e.a, left_expected);
     node->b = rewrite(e.b, right_expected);
-    if (e.bop == binary_op::SHL || e.bop == binary_op::SHR) {
+    if (e.bop == binary_op::SHL || e.bop == binary_op::SHR || e.bop == binary_op::SHR_ZERO) {
         node->b = spell_out_extension(node->b, 32); // a shift amount is sized on its own
+    }
+    if (e.bop == binary_op::SHR && e.is_signed && !is_signed_value(node->a)) {
+        node->a = signed_of(node->a); // else '>>>' fills with zeros
+    }
+    if (is_comparison(e.bop) || e.bop == binary_op::DIV || e.bop == binary_op::REM) {
+        match_signedness(*node);
+    }
+    if (e.bop != binary_op::CONCAT && e.bop != binary_op::SHL && e.bop != binary_op::SHR &&
+        e.bop != binary_op::SHR_ZERO && e.bop != binary_op::POW) {
+        isolate_sign(node->a, node->b);
     }
     return node;
 }
@@ -710,6 +779,7 @@ expr *verilog_lowerer::rewrite(expr *e, const type *expected)
         node->a = rewrite(e->a, nullptr);
         node->b = rewrite(e->b, expected);
         node->c = rewrite(e->c, expected);
+        isolate_sign(node->b, node->c);
         return node;
     }
     case expr_kind::CALL:

@@ -170,6 +170,7 @@ std::string emit_enum_typedef(emitter &ctx, const hb::ir::enum_type &e)
     out += " {";
     for (std::size_t i = 0; i < e.literals.size(); ++i) {
         out += ctx.resolve(e.literals[i]);
+        out += e.values.empty() ? "" : std::format(" = {}", e.values[i]);
         out += (i + 1 < e.literals.size()) ? ", " : "";
     }
     out += std::format("}} {};\n", ctx.resolve(e.name));
@@ -213,7 +214,8 @@ std::string emit_decl(emitter &ctx, const hb::ir::type &t, std::string_view name
     } else if (t.is_char && !ctx.verilog) {
         out = "byte"; // SV's own 8-bit character type; see ir::type::is_char
     } else if (t.width == 0 && !t.width_hi_expr && t.width_expr.empty()) {
-        out = ctx.verilog ? "integer" : "int"; // a Verilog constant with no range
+        bool four_state = ctx.verilog || (ctx.rewritten && role != net_role::PARAM);
+        out = four_state ? "integer" : "int"; // a Verilog constant with no range
     } else {
         out = std::string(ctx.net_word(name, role));
         if (t.is_signed) {
@@ -261,7 +263,11 @@ namespace
 std::string emit_port(emitter &ctx, const hb::ir::port &p)
 {
     std::string direction = std::format("{:<6} ", port_dir_text(p.dir));
-    return direction + emit_decl(ctx, p.kind, p.name);
+    std::string out = direction + emit_decl(ctx, p.kind, p.name);
+    if (p.init && !ctx.verilog) { // Verilog-2005 sets it in an 'initial' block instead
+        out += " = " + emit_expr(ctx, *p.init);
+    }
+    return out;
 }
 
 namespace
@@ -301,7 +307,7 @@ std::string_view binary_op_text(hb::ir::binary_op op)
         return ">";
     case hb::ir::binary_op::GTE:
         return ">=";
-    case hb::ir::binary_op::INTEGER_SHR:
+    case hb::ir::binary_op::SHR_ZERO:
         return ">>";
     case hb::ir::binary_op::LOGICAL_AND:
         return "&";
@@ -409,7 +415,8 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
         // e.a is guaranteed to be bit_const by IR lowering; SV's unsized
         // fill literal ('0, '1, 'x, 'z) replicates it to the target's
         // width.
-        return ctx.verilog ? emit_verilog_fill(ctx, e) : std::format("'{}", e.a->text);
+        return ctx.verilog || ctx.rewritten ? emit_verilog_fill(ctx, e)
+                                            : std::format("'{}", e.a->text);
     case hb::ir::expr_kind::UNARY:
         switch (e.uop) {
         case hb::ir::unary_op::LOGICAL_NOT:
@@ -463,7 +470,11 @@ std::string emit_expr(emitter &ctx, const hb::ir::expr &e)
     case hb::ir::expr_kind::INDEX:
         return std::format("{}[{}]", emit_expr(ctx, *e.a), emit_expr(ctx, *e.b));
     case hb::ir::expr_kind::CALL: {
-        if (ctx.verilog && e.text == "$at_least_one") { // the Verilog front end's own guard
+        // 'name'(..)', a cast to an enum: the '?:' it takes brings its own parentheses.
+        if (e.text.ends_with('\'')) {
+            return std::string(e.text) + emit_expr(ctx, *e.args[0]);
+        }
+        if (e.text == "$at_least_one") { // the Verilog front end's own guard
             std::string value = emit_expr(ctx, *e.args[0]);
             return std::format("(({0}) > 0 ? ({0}) : 1)", value);
         }

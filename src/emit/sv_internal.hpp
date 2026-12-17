@@ -44,6 +44,9 @@ struct emitter {
     const hb::common::comment_table *comments = nullptr;
     std::unordered_set<int> led, trailed; // source lines whose comments are already out
     bool verilog = false;                 // Verilog-2005 rather than SystemVerilog
+    // The IR came through the Verilog rewrite: fills are spelled out, 'integer' stays 4-state.
+    bool rewritten = false;
+    std::unordered_set<std::string> nets; // signals on an instance's inout: SV needs a net there
     std::unordered_set<std::string> regs; // lowercase names a process assigns, so 'reg' not 'wire'
     std::unordered_set<std::string_view> genvars; // already declared
     std::vector<std::string> errors;              // what Verilog cannot say
@@ -75,7 +78,7 @@ struct emitter {
     std::string_view net_word(std::string_view name, net_role role) const
     {
         if (!verilog) {
-            return "logic";
+            return role == net_role::SIGNAL && nets.contains(key(name)) ? "wire logic" : "logic";
         }
         if (role != net_role::SIGNAL) {
             return role == net_role::LOCAL ? "reg" : "";

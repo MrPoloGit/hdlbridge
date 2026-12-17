@@ -65,6 +65,7 @@ equiv: build
 		--opt clocked-process=split
 	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge
 	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --std93
+	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --to sv
 	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --to verilog
 	python3 tests/equiv/run_equiv_v.py $(BUILD_DIR)/src/driver/hdlbridge --to verilog \
 		--cases-dir tests/equiv/cases_sv
@@ -103,6 +104,8 @@ neorv32-verilog: build $(NEORV32)/README.md
 # PicoRV32: convert, prove each module and run a program on both cores. Slow.
 picorv32: build $(PICORV32)/README.md
 	python3 tests/picorv32/run_picorv32.py $(BUILD_DIR)/src/driver/hdlbridge $(PICORV32)
+	python3 tests/picorv32/run_picorv32.py $(BUILD_DIR)/src/driver/hdlbridge $(PICORV32) \
+		--to sv
 
 # Ibex to Verilog, proven module by module (hours; one solver at a time, capped in memory).
 ibex: build submodules/ibex/README.md

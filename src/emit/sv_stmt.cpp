@@ -40,7 +40,8 @@ void emit_if(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool sequent
 
 void emit_case(emitter &ctx, std::string &out, const hb::ir::stmt &s, bool sequential, int level)
 {
-    out += ctx.indent(level) + "case (" + emit_expr(ctx, *s.selector) + ")\n";
+    std::string_view head = s.is_unique ? "unique case (" : "case (";
+    out += ctx.indent(level) + std::string(head) + emit_expr(ctx, *s.selector) + ")\n";
     for (const hb::ir::case_choice &c : s.cases) {
         std::string lead = ctx.lead(c.line, level + 1);
         std::string trail = ctx.trail(c.line);
@@ -504,6 +505,34 @@ std::string emit_generate(emitter &ctx, const hb::ir::generate &g)
 namespace
 {
 
+// The starting value written with a declaration: one value, or '{..} for a memory's words. A
+// memory set only in part is keyed by index, the rest staying unknown as in the source.
+std::string declared_value(emitter &ctx, const hb::ir::signal &s)
+{
+    const hb::ir::expr *first = s.init_values[0];
+    bool is_array = s.kind.array_depth > 0 || s.kind.array_left_expr || s.kind.array_right_expr;
+    if (first && (!is_array || first->kind == hb::ir::expr_kind::PATTERN)) {
+        return emit_expr(ctx, *first);
+    }
+    bool has_gaps = std::ranges::any_of(s.init_values, [](const auto *v) { return v == nullptr; });
+    int step = s.kind.array_descending ? -1 : 1;
+    std::string values;
+    for (std::size_t i = 0; i < s.init_values.size(); ++i) {
+        if (!s.init_values[i]) {
+            continue;
+        }
+        std::string value = emit_expr(ctx, *s.init_values[i]);
+        if (has_gaps) {
+            value = std::format("{}: {}", s.kind.array_left + step * static_cast<int>(i), value);
+        }
+        append_item(values, value);
+    }
+    if (has_gaps) {
+        append_item(values, "default: 'x");
+    }
+    return "'{" + values + "}";
+}
+
 std::string emit_signals(emitter &ctx, const hb::ir::region &r)
 {
     std::string out;
@@ -512,15 +541,7 @@ std::string emit_signals(emitter &ctx, const hb::ir::region &r)
         out += ctx.lead(s.line, 1);
         out += ctx.indent(1) + emit_decl(ctx, s.kind, s.name);
         if (!s.init_values.empty() && !ctx.verilog) {
-            // SV's own unpacked-array literal initializer (docs/
-            // CHECKLIST.md M4's "memory init"): '= '{v0, v1, ..}'.
-            bool whole = s.init_values[0]->kind == hb::ir::expr_kind::PATTERN;
-            out += whole ? " = " : " = '{";
-            std::string values;
-            for (const hb::ir::expr *value : s.init_values) {
-                append_item(values, emit_expr(ctx, *value));
-            }
-            out += values + (whole ? "" : "}");
+            out += " = " + declared_value(ctx, s);
         }
         // No pre-size initializer here, unlike a function local: a module-level 'string' signal
         // is always driven by a continuous assign or process, so supported code never needs one

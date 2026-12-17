@@ -59,7 +59,8 @@ region_parts lowerer::lower_block(const generate_block &block, bool stays_a_bloc
             declare_range(s, d);
             // A block that stays one is a scope of its own: only hiding an outer name needs a
             // new one. A block that dissolves into its parent can't reuse any.
-            bool is_hiding = options_.to_verilog ? symbols_.contains(d.name) : is_visible(d.name);
+            bool is_hiding =
+                options_.keeps_verilog ? symbols_.contains(d.name) : is_visible(d.name);
             if (stays_a_block && !is_hiding) {
                 taken_.insert(hb::common::to_lower(d.name));
                 s.name = d.name;

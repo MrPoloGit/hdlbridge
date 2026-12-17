@@ -1,0 +1,2 @@
+shift_right(s, to_integer
+shift_right(unsigned(s), to_integer

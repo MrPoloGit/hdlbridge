@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # run_picorv32.py - converts PicoRV32, proves its modules and runs a program on both cores.
 # SPDX-License-Identifier: Apache-2.0
-"""usage: run_picorv32.py <hdlbridge> <picorv32-checkout> [--no-proof]
+"""usage: run_picorv32.py <hdlbridge> <picorv32-checkout> [--no-proof] [--to sv]
 Proves each module equivalent, then tests by simulation, `parallel_case` overlaps included.
 Needs `ghdl`, `yosys`, `eqy`, `iverilog`, `vvp`, `verilator`, and the checkout at COMMIT."""
 
@@ -28,13 +28,18 @@ MODULES = ["picorv32_regs", "picorv32_axi_adapter", "picorv32_pcpi_fast_mul",
            "picorv32_pcpi_div", "picorv32_pcpi_mul", "picorv32", "picorv32_axi", "picorv32_wb"]
 CYCLES = 6000
 PLANTED = ("else reg_op1 + reg_op2", "else reg_op1 or reg_op2")  # an add that must be noticed
+PLANTED_SV = (": (reg_op1 + reg_op2)", ": (reg_op1 | reg_op2)")  # the same in SystemVerilog
 MEMORY_WORDS = 256
 
 # With COMPRESSED_ISA=0 both name one mux, which Yosys also uses as the load of mem_rdata_q. Cut
 # there, EQY gives them values the core can't produce; unmatched, they stay logic.
 UNMATCHED = ("*mem_rdata_latched", "*mem_rdata_latched_noshuffle")
+# The SystemVerilog side reads `pcpi_wr` from `active`, the Verilog through its alias
+# `pcpi_ready`. Cut apart, EQY compares two free values; one partition keeps the alias's driver.
+TOGETHER_SV = {"picorv32_pcpi_fast_mul": "pcpi_*"}
 # The proof of the core must refute a wrong load of that register.
 PLANTED_PROOF = ("else unsigned(mem_rdata);", "else unsigned(not mem_rdata);")
+PLANTED_PROOF_SV = ("mem_rdata_latched : mem_rdata);", "mem_rdata_latched : ~mem_rdata);")
 # The attribute, with the 'case' it is on.
 PARALLEL_CASE = r"\(\*\s*parallel_case\s*(,\s*full_case\s*)?\*\)(\s*)case\b"
 # Two items that match together, for the overlap check to catch.
@@ -193,8 +198,10 @@ def prove(workdir: Path, files: list[Path]) -> list[str]:
         without_parallel_case((workdir / "picorv32.v").read_text()))
     gate = " ".join(str(f.relative_to(workdir)) for f in files)
     for module in MODULES:
-        ok, log = run_equiv_v.run_eqy(workdir, f"run_{module}", module, "gold.v", gate, "08",
-                                      unmatched=UNMATCHED)
+        ok, log = run_equiv_v.run_eqy(workdir, f"run_{module}", module, "gold.v", gate,
+                                      standard(files), unmatched=UNMATCHED,
+                                      together=TOGETHER_SV.get(module, "")
+                                      if standard(files) == "sv" else "")
         print(f"  {module}: {'PROVEN' if ok else 'NOT PROVEN'}", flush=True)
         if not ok:
             errors.append(f"{module}: not proven equivalent:\n{log[-3000:]}")
@@ -204,17 +211,29 @@ def prove(workdir: Path, files: list[Path]) -> list[str]:
 
 
 def planted_proof_bug(workdir: Path, files: list[Path], gate: str) -> list[str]:
-    core = next(f for f in files if f.name == "picorv32.vhd")
+    core = next(f for f in files if f.stem == "picorv32")
     good = core.read_text()
-    if PLANTED_PROOF[0] not in good:
-        return [f"planted bug: {PLANTED_PROOF[0]!r} is not in the output"]
-    core.write_text(good.replace(PLANTED_PROOF[0], PLANTED_PROOF[1], 1))
-    ok, log = run_equiv_v.run_eqy(workdir, "run_bug", "picorv32", "gold.v", gate, "08",
+    find, replace = PLANTED_PROOF_SV if core.suffix == ".sv" else PLANTED_PROOF
+    if find not in good:
+        return [f"planted bug: {find!r} is not in the output"]
+    core.write_text(good.replace(find, replace, 1))
+    ok, log = run_equiv_v.run_eqy(workdir, "run_bug", "picorv32", "gold.v", gate, standard(files),
                                   unmatched=UNMATCHED)
     core.write_text(good)
     caught = not ok and "Failed to prove equivalence" in log
     print(f"  planted bug in the proof: {'caught' if caught else 'NOT caught'}", flush=True)
     return [] if caught else [f"planted bug was NOT refuted by the proof:\n{log[-3000:]}"]
+
+
+def standard(files: list[Path]) -> str:
+    """What the proof reads the output as."""
+    return "sv" if files[0].suffix == ".sv" else "08"
+
+
+def run_output(workdir: Path, gate: list[str]) -> list[str]:
+    if gate[-1] == "tb.v":  # SystemVerilog, under the Verilog bench
+        return simulate.run_verilog(workdir, gate)
+    return simulate.run_vhdl(workdir, gate, "tb")
 
 
 def simulate_core(workdir: Path, files: list[Path]) -> list[str]:
@@ -225,8 +244,9 @@ def simulate_core(workdir: Path, files: list[Path]) -> list[str]:
         (workdir / "tb.v").write_text(verilog_bench(words, parameters))
         (workdir / "tb.vhd").write_text(vhdl_bench(words, parameters))
         gold = simulate.run_verilog(workdir, ["picorv32.v", "tb.v"])
-        gate = [str(f.relative_to(workdir)) for f in files] + ["tb.vhd"]
-        found = simulate.run_vhdl(workdir, gate, "tb")
+        bench = "tb.v" if standard(files) == "sv" else "tb.vhd"
+        gate = [str(f.relative_to(workdir)) for f in files] + [bench]
+        found = run_output(workdir, gate)
         difference = simulate.first_difference(gold, found)
         transfers = sum(line.startswith("@0") for line in gold)
         if not difference and not any(line.startswith("@trap 1") for line in gold):
@@ -242,12 +262,13 @@ def simulate_core(workdir: Path, files: list[Path]) -> list[str]:
 
 def planted_bug(workdir: Path, gate: list[str], gold: list[str]) -> list[str]:
     """The comparison must notice a changed core, or it says nothing about an unchanged one."""
-    core = next(workdir / name for name in gate if name.endswith("picorv32.vhd"))
+    core = next(workdir / name for name in gate if Path(name).stem == "picorv32")
     good = core.read_text()
-    if PLANTED[0] not in good:
-        return [f"planted bug: {PLANTED[0]!r} is not in the output"]
-    core.write_text(good.replace(PLANTED[0], PLANTED[1]))
-    caught = simulate.first_difference(gold, simulate.run_vhdl(workdir, gate, "tb"))
+    find, replace = PLANTED_SV if core.suffix == ".sv" else PLANTED
+    if find not in good:
+        return [f"planted bug: {find!r} is not in the output"]
+    core.write_text(good.replace(find, replace))
+    caught = simulate.first_difference(gold, run_output(workdir, gate))
     core.write_text(good)
     print(f"  planted bug: {'caught' if caught else 'NOT caught'}", flush=True)
     return [] if caught else ["planted bug was NOT caught"]
@@ -293,6 +314,7 @@ def main() -> int:
     parser.add_argument("binary", type=Path, help="path to the hdlbridge binary")
     parser.add_argument("checkout", type=Path, help="PicoRV32 at the pinned commit")
     parser.add_argument("--no-proof", action="store_true", help="only simulate")
+    parser.add_argument("--to", choices=["vhdl", "sv"], default="vhdl", help="output language")
     args = parser.parse_args()
     for tool in ("ghdl", "yosys", "eqy", "iverilog", "vvp", "verilator"):
         if not shutil.which(tool):
@@ -303,8 +325,8 @@ def main() -> int:
         tmp = Path(tmp_str)
         shutil.copy(args.checkout / "picorv32.v", tmp / "picorv32.v")
         converted = run_equiv_v.convert(args.binary.resolve(), [tmp / "picorv32.v"],
-                                        tmp / "out", [])
-        files = run_equiv_v.analysis_order(converted)
+                                        tmp / "out", [], args.to)
+        files = converted if args.to == "sv" else run_equiv_v.analysis_order(converted)
         errors = [] if args.no_proof else prove(tmp, files)
         errors += simulate_core(tmp, files)
         errors += check_overlaps(tmp)

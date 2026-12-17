@@ -124,6 +124,10 @@ class verilog_lowerer
     expr *pattern_value(expr &e, const type &kind, std::size_t i, const std::string &key);
     expr *pattern_replicate(expr &e, const type &expected);
     expr *rewrite_aggregate(expr &e, const type *expected);
+    expr *unsigned_of(expr *value);
+    void match_signedness(expr &node);
+    bool keeps_sign(const expr *e) const;
+    void isolate_sign(expr *&a, expr *&b);
     expr *rewrite_binary(expr &e, const type *expected);
     expr *rewrite_call(expr &e);
     expr *spell_out_extension(expr *e, long long to);

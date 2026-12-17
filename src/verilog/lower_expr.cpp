@@ -593,7 +593,7 @@ hb::ir::expr *lowerer::lower_fill(const expr &e, const amount &width)
 {
     std::string_view bit = e.bits.substr(0, 1);
     // VHDL says a parameter's width in the literal itself; Verilog needs a replication.
-    if (width.is_constant() || !options_.to_verilog) {
+    if (width.is_constant() || !options_.keeps_verilog) {
         long long count = std::max(width.value, 1LL);
         std::string bits(static_cast<std::size_t>(count), bit.front());
         return literal(keep(bits), width);
@@ -747,8 +747,12 @@ hb::ir::expr *lowerer::lower_shift(const expr &e, const amount &width, bool is_s
     bool is_left = e.text.starts_with("<<");
     bool is_arithmetic = e.text == ">>>" && is_signed;
     hb::ir::expr *value = lower_expr(*e.a, width, is_signed);
-    return binary(is_left ? binary_op::SHL : binary_op::SHR, value, lower_own(*e.b), width,
-                  is_arithmetic);
+    binary_op op = is_left ? binary_op::SHL : binary_op::SHR;
+    // Written back to Verilog or SV, '>>>' would keep the sign of a signed operand.
+    if (op == binary_op::SHR && !is_arithmetic && options_.keeps_verilog) {
+        op = binary_op::SHR_ZERO;
+    }
+    return binary(op, value, lower_own(*e.b), width, is_arithmetic);
 }
 
 hb::ir::expr *lowerer::lower_concat(const expr &e)

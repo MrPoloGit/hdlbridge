@@ -1,6 +1,7 @@
 add_library(hb_ir STATIC
     split_clocked.cpp
     to_verilog.cpp
+    upgrade.cpp
     verilog_casts.cpp
     verilog_expr.cpp
     verilog_jumps.cpp

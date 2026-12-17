@@ -53,7 +53,7 @@ inline sv_result to_verilog(std::string_view source, bool flatten_ports = false)
         modules.emplace(m->name, m);
     }
     hb::verilog::lower_options options;
-    options.to_verilog = true;
+    options.keeps_verilog = true;
     options.matching_case = false;
     for (const hb::verilog::module_decl *m : plain) {
         hb::ir::module *ir = hb::verilog::lower(arena, diagnostics, modules, *m, options);

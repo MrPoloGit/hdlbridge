@@ -14,7 +14,7 @@ A lightweight command-line converter between VHDL, Verilog, and SystemVerilog.
 | From | To |
 |---|---|
 | VHDL | SystemVerilog, Verilog |
-| Verilog | VHDL |
+| Verilog | SystemVerilog, VHDL |
 | SystemVerilog | Verilog, VHDL |
 
 VHDL to SystemVerilog comes first. Every reader is hdlbridge's own. Only synthesizable RTL is
@@ -34,6 +34,9 @@ hdlbridge --to verilog -D SYNTHESIS -I include pkg.sv top.sv -o out/
 
 # SystemVerilog to VHDL-2008; array ports become one vector each
 hdlbridge --to vhdl --opt array-port=flatten -D SYNTHESIS -I include pkg.sv top.sv -o out/
+
+# Verilog to SystemVerilog
+hdlbridge --to sv -D SYNTHESIS -I include top.v -o out/
 
 # Verilog to VHDL
 hdlbridge --to vhdl --std 08 top.v -o out/
@@ -74,6 +77,25 @@ where the type isn't known. Some things are written out for one set of parameter
 `{<<8{x}}`.
 
 `.v` files can go to `--to verilog` as well, which rewrites them through the same path.
+
+## Verilog to SystemVerilog
+
+One `.sv` per module. `reg` and `wire` become `logic` (a signal on an `inout` port stays a
+`wire`), and `always` blocks become `always_ff`, `always_comb` or `always_latch`. Loops declare
+their own `int`. Names that SystemVerilog reserves are escaped, with a warning. Starting values
+are written with the declarations.
+
+A signal that only ever holds named constants (a state register and its `localparam`s) gets an
+`enum` type of them. It stays `logic` if anything else reaches it: arithmetic, a bit of it read or
+written, a value no constant names, a submodule driving it, or a port. A `case` becomes
+`unique case` only where that is certain: its labels are constants that all differ, and it has a
+`default` or names every value. So neither changes what the design does or what synthesis may
+assume.
+
+The code is written again, not edited: `` `define ``, `` `include `` and `` `ifdef `` come out
+expanded for the `-D` and `-I` of the run, the layout is the converter's, and comments follow their
+lines. Signedness and widths that Verilog implies are often written out (`$signed(..)`,
+replications). Icarus compiles `unique case` but says it ignores the word.
 
 ## SystemVerilog to VHDL
 

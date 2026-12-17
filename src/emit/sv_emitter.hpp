@@ -53,6 +53,13 @@ verilog_result emit_verilog(const hb::ir::module &module, std::string_view sourc
                             const style_options &style = {},
                             const hb::common::comment_table *comments = nullptr);
 
+// SystemVerilog for a module `hb::ir::lower_for_verilog` rewrote: Verilog input, so the output
+// only spells it anew ('logic', 'always_ff', 'always_comb'). `errors` as for `emit_verilog`.
+verilog_result emit_upgraded(const hb::ir::module &module, std::string_view source_file,
+                             std::vector<name_mapping> *name_map = nullptr,
+                             const style_options &style = {},
+                             const hb::common::comment_table *comments = nullptr);
+
 // Renders a type package, which must be compiled ahead of the modules importing it.
 std::string emit_type_package(const hb::ir::type_package &package, std::string_view source_file,
                               std::vector<name_mapping> *name_map = nullptr,

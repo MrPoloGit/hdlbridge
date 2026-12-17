@@ -1,4 +1,4 @@
-// fuzz_converter.cpp - libFuzzer harness for Verilog to VHDL: success means no crash or hang.
+// fuzz_converter.cpp - libFuzzer harness for Verilog to VHDL or SV: no crash or hang passes.
 // `make fuzz` (Clang only) starts from the equivalence cases' Verilog.
 // SPDX-License-Identifier: Apache-2.0
 #include <cstddef>
@@ -21,5 +21,6 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data, std::size_t size
     inlined.tasks = hb::verilog::task_style::INLINE;
     inlined.matching_case = false;
     hb::testing::convert(text, inlined, old_style);
+    hb::testing::upgrade(text);
     return 0;
 }

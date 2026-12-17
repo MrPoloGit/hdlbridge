@@ -78,7 +78,7 @@ std::string_view operator_text(binary_op op)
         return "**";
     case binary_op::SHL:
     case binary_op::SHR:
-    case binary_op::INTEGER_SHR:
+    case binary_op::SHR_ZERO:
     case binary_op::CONCAT:
         break;
     }
@@ -695,7 +695,7 @@ std::string vhdl_writer::integer(const expr &e)
         return "-(" + integer(*e.a) + ")";
     }
     bool is_bit_operator = is_logic_op(e) && !is_truth(e);
-    if (is_bit_operator || e.bop == binary_op::SHL || e.bop == binary_op::INTEGER_SHR) {
+    if (is_bit_operator || e.bop == binary_op::SHL || e.bop == binary_op::SHR_ZERO) {
         std::string_view helper = "hb_int_shr";
         if (e.bop == binary_op::SHL) {
             helper = "hb_int_shl";

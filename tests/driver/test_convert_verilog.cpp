@@ -25,6 +25,7 @@ run convert_with(const std::vector<hb::driver::key_value> &generics, const std::
                              "  leaf #(.W(W)) u (.q(q));\nendmodule\n";
     hb::driver::options opts;
     opts.inputs = {source.string()};
+    opts.to = hb::driver::target_language::VHDL;
     opts.generics = generics;
     opts.top_module = top;
     hb::common::arena arena;
