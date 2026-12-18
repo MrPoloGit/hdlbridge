@@ -9,15 +9,26 @@
 
 using hb::common::platform::write_atomic;
 
+namespace
+{
+
+// Closed on return: Windows won't remove a file that is still open.
+std::string contents(const std::filesystem::path &path)
+{
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    return buffer.str();
+}
+
+} // namespace
+
 HB_TEST(write_atomic_creates_file_with_content)
 {
     std::filesystem::path path =
         std::filesystem::temp_directory_path() / "hdlbridge_test_atomic.txt";
     HB_EXPECT(write_atomic(path, "hello\n"));
-    std::ifstream in(path, std::ios::binary);
-    std::ostringstream buffer;
-    buffer << in.rdbuf();
-    HB_EXPECT(buffer.str() == "hello\n");
+    HB_EXPECT(contents(path) == "hello\n");
     std::filesystem::remove(path);
 }
 
@@ -27,10 +38,7 @@ HB_TEST(write_atomic_overwrites_existing_content)
         std::filesystem::temp_directory_path() / "hdlbridge_test_atomic2.txt";
     HB_EXPECT(write_atomic(path, "first\n"));
     HB_EXPECT(write_atomic(path, "second\n"));
-    std::ifstream in(path, std::ios::binary);
-    std::ostringstream buffer;
-    buffer << in.rdbuf();
-    HB_EXPECT(buffer.str() == "second\n");
+    HB_EXPECT(contents(path) == "second\n");
     std::filesystem::remove(path);
 }
 

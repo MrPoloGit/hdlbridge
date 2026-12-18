@@ -20,6 +20,40 @@ A lightweight command-line converter between VHDL, Verilog, and SystemVerilog.
 VHDL to SystemVerilog comes first. Every reader is hdlbridge's own. Only synthesizable RTL is
 converted, not testbenches.
 
+## Install
+
+A release has a `.tar.gz` for Linux x86_64, a `.tar.gz` for macOS on Apple Silicon (13.3 or
+later) and a `.zip` for Windows x86_64 (Windows 10 1903 or later), with `SHA256SUMS`. Unpack it
+and run `bin/hdlbridge`; it needs nothing else installed.
+
+### macOS: "cannot be opened"
+
+The macOS binary isn't notarized by Apple, so macOS blocks a downloaded copy. In the unpacked
+folder, clear the download mark once:
+
+```sh
+xattr -d com.apple.quarantine bin/hdlbridge
+```
+
+## Building
+
+Needs CMake 3.19 or newer, Python 3 for the tests, and a C++20 compiler: GCC 13 or Clang 17 on
+Linux, Xcode 16 or newer on macOS, Visual Studio 2022 17.8 or newer on Windows. The same commands
+work in a Linux or macOS shell and in PowerShell:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+cpack -C Release --config build/CPackConfig.cmake   # optional: the release archive
+```
+
+The binary is `build/src/driver/hdlbridge`, or `build\src\driver\Release\hdlbridge.exe` with
+Visual Studio. The `Makefile` and the equivalence checks under `tests/` are used on Linux.
+
+To release, set the version in `project()` in `CMakeLists.txt`, commit, and push the tag
+`v<version>`. The workflow refuses a tag that doesn't match.
+
 ## Usage
 
 ```sh
@@ -50,6 +84,27 @@ hdlbridge --to sv --opt clocked-process=split --style indent=2 top.vhd -o out/
 # Read arguments from a file
 hdlbridge -F project.f
 ```
+
+Windows shells don't expand `*.vhd`: name each file, or list them in a `-F` file. Line endings
+and byte-order marks of the inputs don't matter; outputs have LF unless
+`--style line-ending=crlf`. Two outputs whose names differ only in capitals are refused on every
+platform, since a Windows disk would keep one of them.
+
+## Testing on real cores
+
+[NEORV32](https://github.com/stnolting/neorv32) (VHDL),
+[PicoRV32](https://github.com/YosysHQ/picorv32) (Verilog) and
+[Ibex](https://github.com/lowRISC/ibex) (SystemVerilog) are submodules under `submodules/`,
+pinned to the commits the checks expect. Their licenses are their own.
+
+```
+make neorv32     # fetches the submodule on first use
+make picorv32
+make ibex        # Ibex to Verilog
+make ibex-vhdl   # Ibex to VHDL
+```
+
+All need [oss-cad-suite](https://github.com/YosysHQ/oss-cad-suite-build) on `PATH` and are slow.
 
 ## VHDL to Verilog-2005
 
@@ -125,22 +180,6 @@ Behaviour to know about, each with a warning:
 - A `full_case` in combinational logic takes its last branch when nothing matches.
 - A function reading a signal that is not an argument updates when that signal changes, as
   synthesis does; a Verilog simulation may not.
-
-## Testing on real cores
-
-[NEORV32](https://github.com/stnolting/neorv32) (VHDL),
-[PicoRV32](https://github.com/YosysHQ/picorv32) (Verilog) and
-[Ibex](https://github.com/lowRISC/ibex) (SystemVerilog) are submodules under `submodules/`,
-pinned to the commits the checks expect. Their licenses are their own.
-
-```
-make neorv32     # fetches the submodule on first use
-make picorv32
-make ibex        # Ibex to Verilog
-make ibex-vhdl   # Ibex to VHDL
-```
-
-All need [oss-cad-suite](https://github.com/YosysHQ/oss-cad-suite-build) on `PATH` and are slow.
 
 ## License
 

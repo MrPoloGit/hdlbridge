@@ -9,6 +9,8 @@
 #include <optional>
 #include <sstream>
 
+#include "common/source_manager.hpp"
+
 namespace hb::driver
 {
 
@@ -34,7 +36,7 @@ std::vector<std::string> read_file_tokens(const std::filesystem::path &file_path
     std::vector<std::string> tokens;
     std::string line;
     while (std::getline(stream, line)) {
-        std::istringstream line_stream(line);
+        std::istringstream line_stream(std::string(hb::common::without_bom(line)));
         std::string word;
         while (line_stream >> word) {
             if (word.starts_with('#')) {

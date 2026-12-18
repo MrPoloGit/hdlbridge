@@ -7,6 +7,8 @@
 #include <span>
 #include <string_view>
 
+#include "common/node_list.hpp"
+
 namespace hb::vhdl
 {
 
@@ -189,8 +191,8 @@ struct package_decl {
     int column = 0;
     std::span<constant_decl> constants;
     std::span<type_decl> types;
-    std::span<function_decl> functions; // prototypes only (no body)
-    std::span<component_decl> components;
+    hb::common::node_list<function_decl> functions; // prototypes only (no body)
+    hb::common::node_list<component_decl> components;
 };
 
 // 'package body <name> is ... end [package body] [<name>];', matched to its package_decl by name
@@ -199,7 +201,7 @@ struct package_decl {
 struct package_body {
     std::string_view name;
     std::span<constant_decl> constants;
-    std::span<function_decl> functions;
+    hb::common::node_list<function_decl> functions;
 };
 
 // Expressions: names, '0'/'1' and decimal literals, (others => ..) fills, concatenation,
@@ -487,9 +489,9 @@ struct concurrent_region {
     std::span<process_stmt> processes;
     std::span<instance_decl> instances;
     std::span<concurrent_assert> asserts;
-    std::span<block_decl> blocks;
-    std::span<for_generate_decl> for_generates;
-    std::span<if_generate_decl> if_generates;
+    hb::common::node_list<block_decl> blocks;
+    hb::common::node_list<for_generate_decl> for_generates;
+    hb::common::node_list<if_generate_decl> if_generates;
 };
 
 // A 'label : for <var> in <bound> to|downto <bound> generate ... end generate [<label>];'.

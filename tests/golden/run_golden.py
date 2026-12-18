@@ -8,24 +8,40 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def write(path: Path, text: str) -> None:
+    with path.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+
+
+def unversioned(text: str) -> str:
+    """Goldens name version 0.0.0, so that a release doesn't have to rewrite them."""
+    return re.sub(r"\bhdlbridge \d+\.\d+\.\d+", "hdlbridge 0.0.0", text)
 
 
 def load_args(case_dir: Path) -> list[str]:
     args_file = case_dir / "args.txt"
     if not args_file.exists():
         return []
-    return args_file.read_text().split()
+    return read(args_file).split()
 
 
 def check_stream(case_dir: Path, name: str, actual: str, update: bool) -> list[str]:
     golden_path = case_dir / f"{name}.golden"
+    actual = unversioned(actual)
     if update:
-        golden_path.write_text(actual)
+        write(golden_path, actual)
         return []
-    expected = golden_path.read_text() if golden_path.exists() else ""
+    expected = read(golden_path) if golden_path.exists() else ""
     if actual == expected:
         return []
     diff = "\n".join(
@@ -43,9 +59,9 @@ def check_stream(case_dir: Path, name: str, actual: str, update: bool) -> list[s
 def check_exit_code(case_dir: Path, actual_code: int, update: bool) -> list[str]:
     golden_path = case_dir / "exit_code.golden"
     if update:
-        golden_path.write_text(f"{actual_code}\n")
+        write(golden_path, f"{actual_code}\n")
         return []
-    expected_code = int(golden_path.read_text().strip()) if golden_path.exists() else 0
+    expected_code = int(read(golden_path).strip()) if golden_path.exists() else 0
     if actual_code == expected_code:
         return []
     return [f"{case_dir.name}: exit code {actual_code}, expected {expected_code}"]
@@ -75,7 +91,7 @@ def check_generated_outputs(case_dir: Path, update: bool) -> list[str]:
             errors.append(f"{case_dir.name}: unexpected generated file {name}")
             path.unlink()
             continue
-        errors += check_stream(case_dir, name, path.read_text(), update)
+        errors += check_stream(case_dir, name, read(path), update)
         path.unlink()
     if not update:
         for name in sorted(goldens - written):
@@ -89,6 +105,7 @@ def run_case(binary: Path, case_dir: Path, update: bool) -> list[str]:
         cwd=case_dir,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     errors = check_stream(case_dir, "stdout", result.stdout, update)

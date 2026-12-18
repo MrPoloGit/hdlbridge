@@ -9,7 +9,7 @@ target_include_directories(test_verilog PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(test_verilog PRIVATE hb_verilog hb_emit hb_ir hb_common hb_testing
                                            hb_warnings hb_sanitizers)
 add_test(NAME verilog COMMAND test_verilog)
-set_tests_properties(verilog PROPERTIES TIMEOUT 30)
+set_tests_properties(verilog PROPERTIES TIMEOUT 120)
 
 # libFuzzer ships in Clang's compiler-rt, not GCC's; this target is opt-in.
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")

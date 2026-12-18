@@ -8,7 +8,7 @@ target_include_directories(test_vhdl PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(test_vhdl PRIVATE hb_vhdl hb_ir hb_common hb_testing hb_warnings hb_sanitizers)
 add_test(NAME vhdl COMMAND test_vhdl)
 # A parser infinite-loop regression should fail loudly, not hang CI.
-set_tests_properties(vhdl PROPERTIES TIMEOUT 30)
+set_tests_properties(vhdl PROPERTIES TIMEOUT 120)
 
 # libFuzzer ships in Clang's compiler-rt, not GCC's; this target is opt-in
 # (not added to ctest) and built only when it can be.

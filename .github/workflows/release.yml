@@ -1,44 +1,84 @@
 name: release
 
+# A 'v*' tag publishes. A pull request that touches the packaging, or a manual run, only builds
+# the packages, so they can be checked before there is a tag.
 on:
   push:
     tags:
       - 'v*'
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'CMakeLists.txt'
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: ubuntu-24.04
+  package:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4.2.2
 
-      - name: Install build tools
+      - name: Check that the tag names the project version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build python3
+          version=$(sed -n 's/^project(hdlbridge VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match project version $version"
+            exit 1
+          fi
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHB_STATIC_RUNTIME=ON
 
       - name: Build
-        run: cmake --build build
+        run: cmake --build build --config Release --parallel 4
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Package
+        run: cpack -C Release --config build/CPackConfig.cmake -B dist
+
+      - name: Run the packaged binary
+        shell: bash
         run: |
-          mkdir -p dist
-          cp build/src/driver/hdlbridge dist/
-          tar -C dist -czf "hdlbridge-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" hdlbridge
+          mkdir unpacked
+          cd unpacked
+          cmake -E tar xf ../dist/hdlbridge-v*
+          ./hdlbridge-v*/bin/hdlbridge --version
+
+      - uses: actions/upload-artifact@v4.6.2
+        with:
+          name: package-${{ matrix.os }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            "hdlbridge-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes
+          (cd dist && sha256sum hdlbridge-* > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

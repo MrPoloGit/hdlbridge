@@ -5,6 +5,8 @@
 #include <span>
 #include <string_view>
 
+#include "common/node_list.hpp"
+
 namespace hb::verilog
 {
 
@@ -222,7 +224,7 @@ struct item;
 // The items of a generate branch or loop; 'name' is empty without ': name'.
 struct generate_block {
     std::string_view name;
-    std::span<item> items;
+    hb::common::node_list<item> items;
 };
 
 enum class item_kind {

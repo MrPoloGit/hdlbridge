@@ -11,6 +11,7 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <map>
 #include <set>
 #include <optional>
 #include <tuple>
@@ -376,7 +377,8 @@ class lowerer
     std::optional<ir::instance> lower_instance(const instance_decl &inst);
     bool lower_association_list(std::span<association_item> items,
                                 const std::vector<std::string_view> &decl_names, bool is_generic,
-                                std::string_view entity_name, std::vector<ir::connection> &out);
+                                std::string_view entity_name, std::vector<ir::connection> &out,
+                                std::span<const port_decl *const> ports = {});
     // Completes `ports` for every port of `entity` that the port map left out or 'open'.
     bool connect_omitted_ports(const instance_decl &inst, const entity_signature &declared,
                                const entity_signature &entity, std::vector<ir::connection> &ports);
@@ -492,7 +494,14 @@ class lowerer
         std::size_t after_localparams = 0;
         std::size_t after_functions = 0;
     };
-    std::unordered_map<std::string, record_info> record_types_; // lowercase type name
+    // Lowercase type name. Ordered: the first record with matching fields is taken.
+    std::map<std::string, record_info> record_types_;
+    // The record type of the port `name`, or null.
+    const record_info *port_record(std::span<const port_decl *const> ports,
+                                   std::string_view name) const;
+    static bool same_field_order(const record_info &a, const record_info &b);
+    // Given the same field names: does each have the same type in both?
+    static bool same_field_types(const record_info &a, const record_info &b);
 
     // One of this entity's declared generics: `name` is its original spelling (for symbolic
     // emission, see resolve_vector_width); `value` is its default's folded value, used only for
@@ -1336,7 +1345,8 @@ ir::expr *lowerer::lower_expr(const expr &e)
             }
             auto record_const = record_constants_.find(lname);
             if (record_const != record_constants_.end()) {
-                return lower_record_aggregate(*record_const->second.aggregate);
+                return lower_record_aggregate(*record_const->second.aggregate,
+                                              record_const->second.type_name);
             }
             report(e.line, e.column,
                    std::format("undeclared signal, port, constant, generic, loop variable or "
@@ -1669,12 +1679,22 @@ ir::expr *lowerer::lower_record_aggregate(const expr &e, std::string_view record
         record = &it->second;
     } else {
         for (const auto &[type_name, candidate] : record_types_) {
-            if (candidate.fields.size() == e.field_names.size() &&
-                std::all_of(e.field_names.begin(), e.field_names.end(),
-                            [&](std::string_view n) { return field_of(candidate, to_lower(n)); })) {
+            if (candidate.fields.size() != e.field_names.size() ||
+                !std::all_of(e.field_names.begin(), e.field_names.end(), [&](std::string_view n) {
+                    return field_of(candidate, to_lower(n));
+                })) {
+                continue;
+            }
+            if (!record) {
                 record = &candidate;
                 found_name = arena_string(type_name);
-                break;
+            } else if (!same_field_types(*record, candidate)) {
+                report(e.line, e.column,
+                       std::format("this record value fits both '{}' and '{}', whose fields "
+                                   "differ in type, and nothing here names one",
+                                   record->name, candidate.name));
+            } else if (!same_field_order(*record, candidate)) {
+                found_name = {}; // unknown: Verilog output refuses it, SV names the fields
             }
         }
     }
@@ -4208,10 +4228,45 @@ bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process
 // Lowers one instance's generic or port map against the entity's declared names (`decl_names`).
 // Positional items take the next name. Reports and continues past unknown or duplicate formals,
 // and a surplus positional item. False on error.
+const lowerer::record_info *lowerer::port_record(std::span<const port_decl *const> ports,
+                                                 std::string_view name) const
+{
+    for (const port_decl *port : ports) {
+        if (to_lower(port->name) == to_lower(name)) {
+            auto record = record_types_.find(to_lower(port->type.name));
+            return record == record_types_.end() ? nullptr : &record->second;
+        }
+    }
+    return nullptr;
+}
+
+bool lowerer::same_field_order(const record_info &a, const record_info &b)
+{
+    return std::ranges::equal(a.fields, b.fields, [](const auto &x, const auto &y) {
+        return std::get<0>(x) == std::get<0>(y);
+    });
+}
+
+bool lowerer::same_field_types(const record_info &a, const record_info &b)
+{
+    return std::ranges::all_of(a.fields, [&](const auto &x) {
+        const ir::type &want = std::get<2>(x);
+        return std::ranges::any_of(b.fields, [&](const auto &y) {
+            const ir::type &have = std::get<2>(y);
+            return std::get<0>(x) == std::get<0>(y) && want.width == have.width &&
+                   want.width_expr == have.width_expr && want.is_signed == have.is_signed &&
+                   want.array_depth == have.array_depth &&
+                   want.enum_type_name == have.enum_type_name &&
+                   want.record_type_name == have.record_type_name;
+        });
+    });
+}
+
 bool lowerer::lower_association_list(std::span<association_item> items,
                                      const std::vector<std::string_view> &decl_names,
                                      bool is_generic, std::string_view entity_name,
-                                     std::vector<ir::connection> &out)
+                                     std::vector<ir::connection> &out,
+                                     std::span<const port_decl *const> ports)
 {
     const char *what = is_generic ? "generic" : "port";
     std::unordered_set<std::string> seen; // lowercase declared name
@@ -4264,7 +4319,14 @@ bool lowerer::lower_association_list(std::span<association_item> items,
             // A literal that isn't bits can only be meant for a 'string' generic.
             bool text = is_generic && item.actual->kind == expr_kind::VECTOR_LITERAL &&
                         item.actual->text.find_first_not_of("\"01UXZWLH-") != std::string::npos;
-            actual = text ? lower_string_literal(*item.actual) : lower_expr(*item.actual);
+            const record_info *record = port_record(ports, decl_name);
+            if (text) {
+                actual = lower_string_literal(*item.actual);
+            } else if (record && item.actual->kind == expr_kind::RECORD_AGGREGATE) {
+                actual = lower_record_aggregate(*item.actual, record->name);
+            } else {
+                actual = lower_expr(*item.actual);
+            }
         }
         out.push_back(ir::connection{decl_name, actual});
     }
@@ -4554,7 +4616,7 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
                                               /*is_generic=*/true, inst.entity_name, generics);
     std::vector<ir::connection> ports;
     bool ports_ok = lower_association_list(inst.port_map, sig->port_names, /*is_generic=*/false,
-                                           inst.entity_name, ports);
+                                           inst.entity_name, ports, sig->ports);
     if (generics_ok) {
         observe_instance_generics(inst, generics);
     }
@@ -5673,7 +5735,8 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
         }
     }
     std::sort(violations.begin(), violations.end(), [](const auto &a, const auto &b) {
-        return std::tie(a.second_line, a.second_column) < std::tie(b.second_line, b.second_column);
+        return std::tie(a.second_line, a.second_column, a.display_name) <
+               std::tie(b.second_line, b.second_column, b.display_name);
     });
     for (const multi_driver_violation &v : violations) {
         report(v.second_line, v.second_column,

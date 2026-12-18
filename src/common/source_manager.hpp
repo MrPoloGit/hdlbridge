@@ -12,6 +12,9 @@
 namespace hb::common
 {
 
+// `text` without a leading UTF-8 byte-order mark, which some Windows editors write.
+std::string_view without_bom(std::string_view text);
+
 // Owns the full text of every input file so parsers and diagnostics can
 // hold string_views into it instead of copying.
 class source_manager

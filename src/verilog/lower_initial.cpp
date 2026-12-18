@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "verilog/lowerer.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <format>

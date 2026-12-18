@@ -4,3 +4,8 @@ add_test(
     NAME golden
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_golden.py $<TARGET_FILE:hdlbridge>
 )
+add_test(
+    NAME windows_text
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_windows_text.py
+            $<TARGET_FILE:hdlbridge>
+)

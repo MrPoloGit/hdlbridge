@@ -1,0 +1,1 @@
+hdlbridge: error: ./foo.sv and ./Foo.sv differ only in capitals, so one would overwrite the other on Windows or macOS; nothing written

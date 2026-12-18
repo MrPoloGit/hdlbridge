@@ -308,7 +308,7 @@ HB_TEST(test_lower_reads_binary_memory_words_and_addresses)
     std::ofstream(words) << "10x0\n@3\n000z\n";
     auto out = convert("module m(input [1:0] a, output [3:0] q);\n  reg [3:0] r [0:3];\n"
                        "  initial $readmemb(\"" +
-                       words.string() + "\", r);\n  assign q = r[a];\nendmodule\n");
+                       words.generic_string() + "\", r);\n  assign q = r[a];\nendmodule\n");
     std::filesystem::remove(words);
     HB_EXPECT(!out.has_error());
     HB_EXPECT(out.writes("(\"10X0\", (others => 'U'), (others => 'U'), \"000Z\")"));

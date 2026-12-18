@@ -8,6 +8,7 @@
 #include <limits>
 
 #include "common/case.hpp"
+#include "common/checked.hpp"
 
 namespace hb::vhdl
 {
@@ -19,6 +20,9 @@ namespace
 constexpr int max_call_depth = 32;
 constexpr int max_steps = 100000;
 
+using hb::common::checked_add;
+using hb::common::checked_mul;
+using hb::common::checked_sub;
 using hb::common::to_lower;
 
 struct evaluator {
@@ -48,26 +52,23 @@ std::optional<long long> checked_pow(long long base, long long exponent)
     if (base == -1) {
         return exponent % 2 == 0 ? 1 : -1;
     }
-    long long result = 1;
-    for (long long i = 0; i < exponent; ++i) {
-        if (__builtin_mul_overflow(result, base, &result)) {
-            return std::nullopt;
-        }
+    std::optional<long long> result = 1;
+    for (long long i = 0; i < exponent && result; ++i) {
+        result = checked_mul(*result, base);
     }
     return result;
 }
 
 std::optional<long long> fold_binary(binary_op op, long long a, long long b)
 {
-    long long result = 0;
     bool divisible = b != 0 && (b != -1 || a != std::numeric_limits<long long>::min());
     switch (op) {
     case binary_op::ADD:
-        return __builtin_add_overflow(a, b, &result) ? std::nullopt : std::optional(result);
+        return checked_add(a, b);
     case binary_op::SUB:
-        return __builtin_sub_overflow(a, b, &result) ? std::nullopt : std::optional(result);
+        return checked_sub(a, b);
     case binary_op::MUL:
-        return __builtin_mul_overflow(a, b, &result) ? std::nullopt : std::optional(result);
+        return checked_mul(a, b);
     case binary_op::DIV:
         return divisible ? std::optional(a / b) : std::nullopt;
     case binary_op::REM:

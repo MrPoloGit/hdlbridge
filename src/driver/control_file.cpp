@@ -7,6 +7,8 @@
 #include <fstream>
 #include <optional>
 
+#include "common/source_manager.hpp"
+
 namespace hb::driver
 {
 
@@ -134,7 +136,7 @@ control_file_result parse_control_file(const std::string &path)
     int line_number = 0;
     while (std::getline(stream, line)) {
         ++line_number;
-        std::vector<std::string> tokens = tokenize_line(line);
+        std::vector<std::string> tokens = tokenize_line(std::string(hb::common::without_bom(line)));
         if (tokens.empty() || tokens.front().starts_with('#')) {
             continue;
         }

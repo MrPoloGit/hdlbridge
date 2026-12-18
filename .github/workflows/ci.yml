@@ -9,26 +9,53 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  format:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4.2.2
 
-      - name: Install build tools
+      - name: Install clang-format
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build python3 clang-format-18
+          sudo apt-get install -y clang-format-18
 
       - name: Check formatting
         run: |
           find src tests \( -name '*.cpp' -o -name '*.hpp' \) \
             -exec clang-format-18 --dry-run --Werror {} +
 
+      - name: Check comment length
+        run: python3 scripts/check_comment_length.py
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            os: ubuntu-24.04
+            configure: -DCMAKE_CXX_COMPILER=g++-13
+          - name: linux-clang
+            os: ubuntu-24.04
+            configure: -DCMAKE_CXX_COMPILER=clang++-18
+          # Apple Silicon, with Xcode's Clang and libc++.
+          - name: macos-arm64
+            os: macos-15
+            configure: ""
+          # The default generator here is Visual Studio, hence '--config' and '-C' below.
+          - name: windows-msvc
+            os: windows-2022
+            configure: ""
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHB_WARNINGS_AS_ERRORS=ON
+        run: cmake -S . -B build ${{ matrix.configure }} -DHB_WARNINGS_AS_ERRORS=ON
 
       - name: Build
-        run: cmake --build build
+        run: cmake --build build --config Debug --parallel 4
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build -C Debug --output-on-failure

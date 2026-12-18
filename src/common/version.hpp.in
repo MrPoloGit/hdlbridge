@@ -1,0 +1,12 @@
+// version.hpp - the version set by project() in the top CMakeLists.txt.
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <string_view>
+
+namespace hb::common
+{
+
+inline constexpr std::string_view VERSION = "@PROJECT_VERSION@";
+
+} // namespace hb::common

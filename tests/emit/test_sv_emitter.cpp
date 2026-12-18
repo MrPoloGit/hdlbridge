@@ -1,6 +1,8 @@
 // test_sv_emitter.cpp - behavior: rendering IR modules as SystemVerilog,
 // end to end from VHDL source through lexing, parsing and lowering.
 // SPDX-License-Identifier: Apache-2.0
+#include <algorithm>
+
 #include "common/arena.hpp"
 #include "common/diagnostics.hpp"
 #include "emit/sv_emitter.hpp"

@@ -8,6 +8,12 @@
 namespace hb::common
 {
 
+std::string_view without_bom(std::string_view text)
+{
+    constexpr std::string_view mark = "\xEF\xBB\xBF";
+    return text.starts_with(mark) ? text.substr(mark.size()) : text;
+}
+
 std::optional<source_manager::file_id> source_manager::load(const std::string &path)
 {
     std::ifstream stream(path, std::ios::binary);
@@ -18,7 +24,7 @@ std::optional<source_manager::file_id> source_manager::load(const std::string &p
     buffer << stream.rdbuf();
 
     file_id id{files_.size()};
-    files_.push_back(file{path, buffer.str()});
+    files_.push_back(file{path, std::string(without_bom(buffer.str()))});
     return id;
 }
 

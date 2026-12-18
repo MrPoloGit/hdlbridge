@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -14,8 +15,10 @@
 #include "common/case.hpp"
 #include "common/arena.hpp"
 #include "common/diagnostics.hpp"
+#include "common/json.hpp"
 #include "common/platform/write_atomic.hpp"
 #include "common/source_manager.hpp"
+#include "common/version.hpp"
 #include "driver/args.hpp"
 #include "driver/convert_verilog.hpp"
 #include "ir/to_verilog.hpp"
@@ -44,7 +47,8 @@ void print_help()
 
 void print_version()
 {
-    std::cout << "hdlbridge 0.0.0 (VHDL to SystemVerilog and Verilog, Verilog to VHDL)\n";
+    std::cout << "hdlbridge " << hb::common::VERSION
+              << " (VHDL to SystemVerilog and Verilog, Verilog to VHDL)\n";
 }
 
 using hb::common::case_insensitive_equal;
@@ -66,6 +70,7 @@ parse_input(const std::string &path, hb::common::source_manager &sources, hb::co
 
 // Case-insensitive lookup key: every package/constant registry below is
 // keyed this way, matching VHDL's own case-insensitive identifiers.
+using hb::common::json_text;
 using hb::common::to_lower;
 
 // The architecture for `entity`: the *last* one naming it (plan.md section 5 default binding).
@@ -130,7 +135,7 @@ std::unordered_map<std::string, package_contents>
 build_package_registry(const std::vector<std::pair<std::string, hb::vhdl::design_file>> &files,
                        hb::common::diagnostic_engine &diagnostics)
 {
-    std::unordered_map<std::string, const hb::vhdl::package_decl *> decls;
+    std::map<std::string, const hb::vhdl::package_decl *> decls; // ordered: it reports
     std::unordered_map<std::string, std::string> decl_paths;
     std::unordered_map<std::string, const hb::vhdl::package_body *> bodies;
 
@@ -424,14 +429,30 @@ collect_instance_generics(const std::vector<std::pair<std::string, hb::vhdl::des
     return known;
 }
 
+// The first two outputs whose paths differ only in capitals, which a Windows or macOS disk takes
+// for one file.
+std::optional<std::pair<std::string, std::string>>
+clashing_outputs(const std::vector<std::pair<std::filesystem::path, std::string>> &outputs)
+{
+    std::map<std::string, std::string> seen; // lowercase path, then as written
+    for (const auto &[path, text] : outputs) {
+        std::string written = path.generic_string();
+        auto [at, added] = seen.emplace(to_lower(written), written);
+        if (!added && at->second != written) {
+            return std::pair{at->second, written};
+        }
+    }
+    return std::nullopt;
+}
+
 // Minimal, deterministic JSON for `--name-map`. The plan fixes no schema, so this says only what
 // changed and why a name may no longer match the source.
 std::string format_name_map(const std::vector<hb::emit::name_mapping> &name_map)
 {
     std::string out = "[\n";
     for (std::size_t i = 0; i < name_map.size(); ++i) {
-        out += std::format(R"(  {{"from": "{}", "to": "{}"}})", name_map[i].original,
-                           name_map[i].renamed);
+        out += std::format(R"(  {{"from": "{}", "to": "{}"}})", json_text(name_map[i].original),
+                           json_text(name_map[i].renamed));
         out += (i + 1 < name_map.size()) ? ",\n" : "\n";
     }
     out += "]\n";
@@ -482,13 +503,13 @@ std::string format_report(const hb::driver::options &opts,
     out += R"(  "target": ")" + std::string(target_text(opts.target)) + "\",\n";
     out += "  \"inputs\": [\n";
     for (std::size_t i = 0; i < opts.inputs.size(); ++i) {
-        out += std::format("    \"{}\"", opts.inputs[i]);
+        out += std::format("    \"{}\"", json_text(opts.inputs[i]));
         out += (i + 1 < opts.inputs.size()) ? ",\n" : "\n";
     }
     out += "  ],\n";
     out += "  \"outputs\": [\n";
     for (std::size_t i = 0; i < outputs.size(); ++i) {
-        out += std::format("    \"{}\"", outputs[i].first.string());
+        out += std::format("    \"{}\"", json_text(outputs[i].first.generic_string()));
         out += (i + 1 < outputs.size()) ? ",\n" : "\n";
     }
     out += "  ],\n";
@@ -671,6 +692,12 @@ int main(int argc, char **argv)
         return (!all_loaded || diagnostics.has_errors()) ? exit_diagnostic_error : exit_ok;
     }
 
+    if (auto clash = clashing_outputs(outputs)) {
+        std::cerr << "hdlbridge: error: " << clash->first << " and " << clash->second
+                  << " differ only in capitals, so one would overwrite the other on Windows or "
+                     "macOS; nothing written\n";
+        return exit_diagnostic_error;
+    }
     // Written even when other errors exist elsewhere: every entry in `outputs` already
     // converted cleanly on its own (see convert_to_sv). The exit code below still reflects
     // every error reported anywhere in the run.

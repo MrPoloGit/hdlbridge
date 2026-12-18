@@ -1,0 +1,4 @@
+# LF everywhere: outputs are compared byte for byte, so a Windows checkout must not rewrite them.
+* text=auto eol=lf
+# This one is CRLF on purpose.
+tests/golden/cases/byte_order_mark/design.v -text
