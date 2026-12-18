@@ -800,7 +800,9 @@ HB_TEST(emitter_escapes_a_quote_in_a_report_message)
         read_vhdl_snippet("emitter/emitter_escapes_a_quote_in_a_report_message.vhd");
     std::string sv = compile_to_sv(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
-    HB_EXPECT(sv.find(R"($error("say \"hi\"");)") != std::string::npos);
+    // Outside the macro: MSVC garbles a raw literal that a macro turns into text.
+    std::string expected = R"($error("say \"hi\"");)";
+    HB_EXPECT(sv.find(expected) != std::string::npos);
 }
 
 HB_TEST(emitter_renders_a_shared_variable_as_declared_storage_with_blocking_writes)

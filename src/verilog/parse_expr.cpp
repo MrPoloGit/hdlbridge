@@ -159,7 +159,8 @@ expr *parser::parse_binary(int min_precedence)
             left = parse_inside(left);
             continue;
         }
-        const auto *found =
+        // NOLINTNEXTLINE(*-qualified-auto): a class in MSVC, a pointer elsewhere
+        const auto found =
             std::find_if(binary_operators.begin(), binary_operators.end(),
                          [&](const operator_level &o) { return o.text == peek().text; });
         if (found == binary_operators.end() || found->precedence < min_precedence) {

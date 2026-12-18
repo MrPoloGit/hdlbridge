@@ -179,7 +179,8 @@ type_ref *parser::parse_type(bool can_be_instance)
         return t;
     }
     ++depth_;
-    const auto *atom = std::ranges::find_if(atoms, [&](const atom_type &a) { return at(a.word); });
+    // NOLINTNEXTLINE(*-qualified-auto): a class in MSVC, a pointer elsewhere
+    const auto atom = std::ranges::find_if(atoms, [&](const atom_type &a) { return at(a.word); });
     if (at("struct") || at("union")) {
         parse_struct(*t);
     } else if (at("enum")) {
@@ -521,7 +522,8 @@ stmt *parser::parse_update(expr *target, location loc)
 {
     constexpr std::array<std::string_view, 12> updates = {
         "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="};
-    const auto *found = std::ranges::find_if(updates, [&](std::string_view u) { return at(u); });
+    // NOLINTNEXTLINE(*-qualified-auto): a class in MSVC, a pointer elsewhere
+    const auto found = std::ranges::find_if(updates, [&](std::string_view u) { return at(u); });
     if (!is_sv() || found == updates.end()) {
         return nullptr;
     }

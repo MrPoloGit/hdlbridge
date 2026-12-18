@@ -25,7 +25,7 @@ if(HB_STATIC_RUNTIME)
     endif()
 endif()
 if(MSVC)
-    add_compile_options(/utf-8 /bigobj)
+    add_compile_options(/utf-8 /bigobj /Zc:preprocessor)
 endif()
 # Windows gives a thread 1 MiB, Linux 8: the parsers recurse, so deep sources need the same.
 if(WIN32)
