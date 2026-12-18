@@ -9,7 +9,7 @@ A lightweight command-line converter between VHDL, Verilog, and SystemVerilog.
 - Same input and options, same output
 - FPGA and ASIC use
 
-## Planned conversions
+## Conversions
 
 | From | To |
 |---|---|
@@ -17,8 +17,15 @@ A lightweight command-line converter between VHDL, Verilog, and SystemVerilog.
 | Verilog | SystemVerilog, VHDL |
 | SystemVerilog | Verilog, VHDL |
 
-VHDL to SystemVerilog comes first. Every reader is hdlbridge's own. Only synthesizable RTL is
-converted, not testbenches.
+Only synthesizable RTL is converted, not testbenches.
+
+## How far to trust it
+
+Each conversion is checked by formal equivalence (`make equiv`, with planted bugs that must be
+caught) and by simulation, and run on three real cores: NEORV32, PicoRV32 and Ibex. Some cases are
+only bounded or simulated, not proven, and the runs report which. A construct that can't be
+converted faithfully is an error or a warning, never a guess. Still review the output before
+relying on it.
 
 ## Install
 
@@ -128,8 +135,8 @@ An unpacked array that is a port, or is used as a whole, becomes one vector too;
 `--opt array-port=flatten` for that. Tasks are inlined. Assertions are dropped with a warning.
 
 Refused with an error: interfaces, unions, classes, unpacked structs and `inside` or patterns
-where the type isn't known. Some things are written out for one set of parameter values and checked at elaboration, such as
-`{<<8{x}}`.
+where the type isn't known. Some things are written out for one set of parameter values and
+checked at elaboration, such as `{<<8{x}}`.
 
 `.v` files can go to `--to verilog` as well, which rewrites them through the same path.
 
