@@ -72,6 +72,7 @@ bool parser::expect(std::string_view text)
 std::string_view parser::expect_name()
 {
     if (peek().kind == token_kind::IDENTIFIER) {
+        check_name(peek());
         return next().text;
     }
     error(std::format("expected a name before '{}'", peek().text));

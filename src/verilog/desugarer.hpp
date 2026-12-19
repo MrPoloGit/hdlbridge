@@ -137,6 +137,7 @@ class desugarer
     expr *array_pattern(const expr &e, const type_info &type);
     expr *inside(const expr &e);
     expr *matches(expr *tested, const expr &choice);
+    expr *bits_of(const expr &of); // what '$bits' says, or null
     expr *system_call(const expr &e);
     expr *call(const expr &e);
     std::vector<const expr *> ordered(const expr &e, const routine &sub);

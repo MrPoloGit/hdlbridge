@@ -37,12 +37,59 @@ constexpr std::array<std::string_view, 34> statement_words = {
     "genvar", "module", "endmodule",   "function",  "task",         "assert",  "assume",
     "cover",  "import", "typedef",     "parameter", "localparam",   "final"};
 
+// IEEE 1800-2017 table B.1, sorted.
+// clang-format off
+constexpr std::array<std::string_view, 248> reserved_words = {
+    "accept_on", "alias", "always", "always_comb", "always_ff", "always_latch", "and", "assert",
+    "assign", "assume", "automatic", "before", "begin", "bind", "bins", "binsof", "bit", "break",
+    "buf", "bufif0", "bufif1", "byte", "case", "casex", "casez", "cell", "chandle", "checker",
+    "class", "clocking", "cmos", "config", "const", "constraint", "context", "continue", "cover",
+    "covergroup", "coverpoint", "cross", "deassign", "default", "defparam", "design", "disable",
+    "dist", "do", "edge", "else", "end", "endcase", "endchecker", "endclass", "endclocking",
+    "endconfig", "endfunction", "endgenerate", "endgroup", "endinterface", "endmodule",
+    "endpackage", "endprimitive", "endprogram", "endproperty", "endsequence", "endspecify",
+    "endtable", "endtask", "enum", "event", "eventually", "expect", "export", "extends", "extern",
+    "final", "first_match", "for", "force", "foreach", "forever", "fork", "forkjoin", "function",
+    "generate", "genvar", "global", "highz0", "highz1", "if", "iff", "ifnone", "ignore_bins",
+    "illegal_bins", "implements", "implies", "import", "incdir", "include", "initial", "inout",
+    "input", "inside", "instance", "int", "integer", "interconnect", "interface", "intersect",
+    "join", "join_any", "join_none", "large", "let", "liblist", "library", "local", "localparam",
+    "logic", "longint", "macromodule", "matches", "medium", "modport", "module", "nand", "negedge",
+    "nettype", "new", "nexttime", "nmos", "nor", "noshowcancelled", "not", "notif0", "notif1",
+    "null", "or", "output", "package", "packed", "parameter", "pmos", "posedge", "primitive",
+    "priority", "program", "property", "protected", "pull0", "pull1", "pulldown", "pullup",
+    "pulsestyle_ondetect", "pulsestyle_onevent", "pure", "rand", "randc", "randcase",
+    "randsequence", "rcmos", "real", "realtime", "ref", "reg", "reject_on", "release", "repeat",
+    "restrict", "return", "rnmos", "rpmos", "rtran", "rtranif0", "rtranif1", "s_always",
+    "s_eventually", "s_nexttime", "s_until", "s_until_with", "scalared", "sequence", "shortint",
+    "shortreal", "showcancelled", "signed", "small", "soft", "solve", "specify", "specparam",
+    "static", "string", "strong", "strong0", "strong1", "struct", "super", "supply0", "supply1",
+    "sync_accept_on", "sync_reject_on", "table", "tagged", "task", "this", "throughout", "time",
+    "timeprecision", "timeunit", "tran", "tranif0", "tranif1", "tri", "tri0", "tri1", "triand",
+    "trior", "trireg", "type", "typedef", "union", "unique", "unique0", "unsigned", "until",
+    "until_with", "untyped", "use", "uwire", "var", "vectored", "virtual", "void", "wait",
+    "wait_order", "wand", "weak", "weak0", "weak1", "while", "wildcard", "wire", "with", "within",
+    "wor", "xnor", "xor"};
+// clang-format on
+
 bool is_statement_word(std::string_view text)
 {
     return std::ranges::find(statement_words, text) != statement_words.end();
 }
 
 } // namespace
+
+void parser::check_name(const token &t)
+{
+    // After another error the parser may be lost, and would call any keyword a name.
+    if (t.is_sv && !t.is_escaped && diagnostics_.error_count() == refused_names_ &&
+        std::ranges::binary_search(reserved_words, t.text)) {
+        ++refused_names_;
+        diagnostics_.report(
+            hb::common::severity::ERROR, {std::string(t.file), t.line, t.column},
+            std::format("'{}' is a reserved word in SystemVerilog, so it can't be a name", t.text));
+    }
+}
 
 package_decl *parser::parse_package()
 {
@@ -530,13 +577,32 @@ stmt *parser::parse_update(expr *target, location loc)
     location where = here();
     std::string_view word = next().text;
     bool is_step = word == "++" || word == "--";
+    std::string_view op = is_step ? word.substr(0, 1) : word.substr(0, word.size() - 1);
+    expr *amount = is_step ? make_number(1, where) : parse_expression();
+    return make_update(target, loc, op, where, amount);
+}
+
+// '++i' and '--i' as a statement or a loop's step, where they mean what 'i++' does.
+stmt *parser::parse_prefix_step()
+{
+    if (!is_sv() || !(at("++") || at("--"))) {
+        return nullptr;
+    }
+    location where = here();
+    std::string_view op = next().text.substr(0, 1);
+    expr *target = parse_lvalue();
+    return make_update(target, where, op, where, make_number(1, where));
+}
+
+// 'target = target op amount'.
+stmt *parser::make_update(expr *target, location loc, std::string_view op, location where,
+                          expr *amount)
+{
     auto *s = arena_.make<stmt>();
     s->kind = stmt_kind::ASSIGN;
     s->loc = loc;
     s->is_blocking = true;
     s->target = target;
-    std::string_view op = is_step ? word.substr(0, 1) : word.substr(0, word.size() - 1);
-    expr *amount = is_step ? make_number(1, where) : parse_expression();
     // The target is read again: a copy, since renaming a local rewrites names in place.
     auto *read = arena_.make<expr>(*target);
     s->value = make(expr_kind::BINARY, where, op, read, amount);

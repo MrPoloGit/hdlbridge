@@ -400,22 +400,50 @@ expr *desugarer::inside(const expr &e)
     return any ? any : number(0, e.loc);
 }
 
+// What '$bits' says of an expression, or null where that isn't known here.
+expr *desugarer::bits_of(const expr &of)
+{
+    if (of.kind == expr_kind::CONCAT) {
+        expr *total = nullptr;
+        for (const expr *part : of.args) {
+            expr *width = bits_of(*part);
+            if (!width) {
+                return nullptr;
+            }
+            total = sum(total, width);
+        }
+        return total;
+    }
+    if (of.kind == expr_kind::TERNARY) { // as wide as the wider arm, whichever is taken
+        expr *first = bits_of(*of.b);
+        expr *second = bits_of(*of.c);
+        if (!first || !second) {
+            return nullptr;
+        }
+        expr *wider = node(arena_, expr_kind::TERNARY, of.loc);
+        wider->a = binary(">", first, second);
+        wider->b = first;
+        wider->c = second;
+        return wider;
+    }
+    const type_info *type = nullptr;
+    if (of.kind == expr_kind::NAME) {
+        const entry *found = find(of.text, of.package, of.loc);
+        type = found ? found->type : nullptr;
+    } else {
+        type = type_of(&of);
+    }
+    return type ? type->width : nullptr;
+}
+
 expr *desugarer::system_call(const expr &e)
 {
     if (e.text == "bits" && e.args.size() == 1) {
-        const expr &of = *e.args[0];
-        const type_info *type = nullptr;
-        if (of.kind == expr_kind::NAME) {
-            const entry *found = find(of.text, of.package, of.loc);
-            type = found ? found->type : nullptr;
-        } else {
-            type = type_of(&of);
+        if (expr *width = bits_of(*e.args[0])) {
+            return width;
         }
-        if (!type || !type->width) {
-            error(e.loc, "the width '$bits' asks for isn't known here");
-            return number(0, e.loc);
-        }
-        return type->width;
+        error(e.loc, "the width '$bits' asks for isn't known here");
+        return number(0, e.loc);
     }
     bool is_onehot = e.text == "onehot" || e.text == "onehot0";
     if (is_onehot && e.args.size() == 1) {

@@ -1,2 +1,2 @@
-design.v:7:1: warning: 'ref' is renamed to '\ref ' in the generated SystemVerilog (see --name-map) [RENAME]
-design.v:7:1: warning: 'bit' is renamed to '\bit ' in the generated SystemVerilog (see --name-map) [RENAME]
+design.v:9:29: warning: 'ref' is renamed to '\ref ' in the generated SystemVerilog (see --name-map) [RENAME]
+design.v:12:16: warning: 'bit' is renamed to '\bit ' in the generated SystemVerilog (see --name-map) [RENAME]

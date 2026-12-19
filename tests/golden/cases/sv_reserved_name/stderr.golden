@@ -1,0 +1,3 @@
+design.sv:3:11: error: 'tagged' is a reserved word in SystemVerilog, so it can't be a name
+design.sv:10:17: error: 'soft' is a reserved word in SystemVerilog, so it can't be a name
+design.sv:15:18: error: 'matches' is a reserved word in SystemVerilog, so it can't be a name

@@ -260,6 +260,12 @@ stmt *parser::parse_case(case_kind matching)
 
 stmt *parser::parse_assignment()
 {
+    if (stmt *step = parse_prefix_step()) {
+        if (!expect(";")) {
+            skip_statement();
+        }
+        return step;
+    }
     auto *s = arena_.make<stmt>();
     s->kind = stmt_kind::ASSIGN;
     s->loc = here();
@@ -322,6 +328,9 @@ stmt *parser::parse_system_task()
 // 'i = 0' or 'i = i + 1' inside 'for (..)'.
 stmt *parser::parse_loop_assignment()
 {
+    if (stmt *step = parse_prefix_step()) {
+        return step;
+    }
     auto *s = arena_.make<stmt>();
     s->kind = stmt_kind::ASSIGN;
     s->loc = here();
@@ -363,6 +372,7 @@ stmt *parser::parse_for()
         d->kind = net_kind::REG;
         d->loc = here();
         d->name = peek().text; // the start assignment reads it too
+        check_name(peek());
         counter.push_back(d);
     }
     s->start = parse_loop_assignment();

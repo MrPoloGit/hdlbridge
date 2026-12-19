@@ -320,7 +320,9 @@ expr *parser::parse_name()
     while (at("[") || (is_sv() && at("."))) {
         location select = here();
         if (accept(".")) {
-            e = make(expr_kind::MEMBER, select, expect_name(), e);
+            std::string_view member =
+                peek().kind == token_kind::IDENTIFIER ? next().text : expect_name();
+            e = make(expr_kind::MEMBER, select, member, e);
             continue;
         }
         next();

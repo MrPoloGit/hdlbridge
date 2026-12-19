@@ -23,6 +23,41 @@ namespace
 
 using comment_map = std::map<std::string, hb::common::comment_table, std::less<>>;
 
+// Where module `m` first spells `name`, which is where it declares it. The module's own position
+// for a name the source doesn't spell.
+hb::common::source_location first_spelled(std::span<const hb::verilog::token> tokens,
+                                          const hb::verilog::module_decl &m, std::string_view name)
+{
+    bool is_inside = false;
+    for (const hb::verilog::token &t : tokens) {
+        is_inside =
+            is_inside || (t.line == m.loc.line && t.column == m.loc.column && t.file == m.loc.file);
+        if (!is_inside || t.kind != hb::verilog::token_kind::IDENTIFIER) {
+            continue;
+        }
+        if (t.text == name) {
+            return {std::string(t.file), t.line, t.column};
+        }
+        if (t.text == "endmodule" && !t.is_escaped) {
+            break;
+        }
+    }
+    return {std::string(m.loc.file), m.loc.line, m.loc.column};
+}
+
+void report_renames(std::span<const hb::emit::name_mapping> renames,
+                    std::span<const hb::verilog::token> tokens, const hb::verilog::module_decl &m,
+                    std::string_view language, hb::common::diagnostic_engine &diagnostics)
+{
+    for (const hb::emit::name_mapping &renamed : renames) {
+        diagnostics.report(
+            hb::common::severity::WARNING, first_spelled(tokens, m, renamed.original),
+            std::format("'{}' is renamed to '{}' in the generated {} (see --name-map)",
+                        renamed.original, renamed.renamed, language),
+            "RENAME");
+    }
+}
+
 std::set<std::string> files_with_errors(const hb::common::diagnostic_engine &diagnostics)
 {
     std::set<std::string> files;
@@ -188,8 +223,9 @@ bool apply_generics(const options &opts, const hb::verilog::module_map &modules,
 
 // One file per converted module, in the order the sources declare them.
 void emit_modules(const std::vector<hb::verilog::module_decl *> &parsed,
-                  const hb::emit::ir_modules &lowered, const hb::emit::style_options &style,
-                  comment_map *comments, const std::filesystem::path &output_dir,
+                  std::span<const hb::verilog::token> tokens, const hb::emit::ir_modules &lowered,
+                  const hb::emit::style_options &style, comment_map *comments,
+                  const std::filesystem::path &output_dir,
                   hb::common::diagnostic_engine &diagnostics,
                   std::vector<std::pair<std::filesystem::path, std::string>> &outputs,
                   std::vector<hb::emit::name_mapping> &name_map)
@@ -209,13 +245,7 @@ void emit_modules(const std::vector<hb::verilog::module_decl *> &parsed,
         std::size_t names_before = name_map.size();
         std::string text = hb::emit::emit_vhdl(*found->second, file, lowered, &name_map, style,
                                                comments ? &(*comments)[file] : nullptr);
-        for (std::size_t i = names_before; i < name_map.size(); ++i) {
-            diagnostics.report(
-                hb::common::severity::WARNING, {file, 0, 0},
-                std::format("'{}' is renamed to '{}' in the generated VHDL (see --name-map)",
-                            name_map[i].original, name_map[i].renamed),
-                "RENAME");
-        }
+        report_renames(std::span(name_map).subspan(names_before), tokens, *m, "VHDL", diagnostics);
         if (diagnostics.error_count() == errors_before) {
             outputs.emplace_back(output_dir / (std::string(m->name) + ".vhd"), std::move(text));
         }
@@ -236,6 +266,7 @@ hb::ir::verilog_options verilog_output_options(const resolved_settings &settings
 // Like emit_modules, for Verilog-2005 or SV: each module is first rewritten into what Verilog can
 // say, which spells out the signedness and widths the IR only records.
 void emit_verilog_modules(const std::vector<hb::verilog::module_decl *> &parsed,
+                          std::span<const hb::verilog::token> tokens,
                           const hb::emit::ir_modules &lowered, const resolved_settings &settings,
                           const hb::emit::style_options &style, comment_map *comments,
                           const std::filesystem::path &output_dir, hb::common::arena &arena,
@@ -278,13 +309,8 @@ void emit_verilog_modules(const std::vector<hb::verilog::module_decl *> &parsed,
                 hb::common::severity::ERROR, at,
                 std::format("module '{}' can't be written as {}: {}", m->name, language, problem));
         }
-        for (std::size_t i = names_before; i < name_map.size(); ++i) {
-            diagnostics.report(
-                hb::common::severity::WARNING, at,
-                std::format("'{}' is renamed to '{}' in the generated {} (see --name-map)",
-                            name_map[i].original, name_map[i].renamed, language),
-                "RENAME");
-        }
+        report_renames(std::span(name_map).subspan(names_before), tokens, *m, language,
+                       diagnostics);
         if (diagnostics.error_count() == errors_before) {
             outputs.emplace_back(output_dir / (std::string(m->name) + (is_sv ? ".sv" : ".v")),
                                  std::move(text));
@@ -356,10 +382,11 @@ bool convert_verilog(const options &opts, const resolved_settings &settings,
     style.vhdl93 = is_vhdl93;
     comment_map *kept = settings.strip_comments ? nullptr : &comments;
     if (to_vhdl) {
-        emit_modules(parsed, lowered, style, kept, output_dir, diagnostics, outputs, name_map);
+        emit_modules(parsed, tokens, lowered, style, kept, output_dir, diagnostics, outputs,
+                     name_map);
     } else {
-        emit_verilog_modules(parsed, lowered, settings, style, kept, output_dir, arena, diagnostics,
-                             !to_verilog, outputs, name_map);
+        emit_verilog_modules(parsed, tokens, lowered, settings, style, kept, output_dir, arena,
+                             diagnostics, !to_verilog, outputs, name_map);
     }
     return all_loaded;
 }

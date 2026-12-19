@@ -1,0 +1,4 @@
+lines.vhd:19:10: warning: 'reg' is renamed to '\reg ' in the generated SV (see --name-map) [RENAME]
+lines.vhd:9:27: warning: 'bit' is renamed to '\bit ' in the generated SV (see --name-map) [RENAME]
+types.vhd:6:5: warning: 'logic' is renamed to '\logic ' in the generated SV (see --name-map) [RENAME]
+types.vhd:6:5: warning: 'logic' is renamed to '\logic ' in the generated SV (see --name-map) [RENAME]

@@ -224,6 +224,57 @@ bool has_named_types(const package_contents &package)
                                [](const hb::vhdl::type_decl &t) { return !t.is_array; });
 }
 
+// Where `name` is first spelled after the first 'is' at or below `from_line` and before the next
+// `stop` token. VHDL ignores case.
+std::optional<hb::common::source_location> first_spelled(const std::string &path,
+                                                         std::string_view name, int from_line,
+                                                         hb::vhdl::token_kind stop)
+{
+    hb::common::source_manager sources;
+    auto file_id = sources.load(path);
+    if (!file_id) {
+        return std::nullopt;
+    }
+    hb::common::diagnostic_engine scratch; // the parse already reported what the lexer finds
+    hb::vhdl::lexer lex(sources.text(*file_id), path, scratch);
+    bool is_inside = false;
+    for (hb::vhdl::token t = lex.next(); t.kind != hb::vhdl::token_kind::END_OF_FILE;
+         t = lex.next()) {
+        if (!is_inside) {
+            is_inside = t.line >= from_line && t.kind == hb::vhdl::token_kind::KW_IS;
+        } else if (case_insensitive_equal(t.spelling, name)) {
+            return hb::common::source_location{path, t.line, t.column};
+        } else if (t.kind == stop) {
+            break;
+        }
+    }
+    return std::nullopt;
+}
+
+// A renamed name's declaration: in the entity, the architecture's declarations or a package it
+// uses, else (a label, a loop variable) in the architecture's body.
+hb::common::source_location
+declaration_of(std::string_view name, const std::string &path, const hb::vhdl::entity_decl &entity,
+               const hb::vhdl::architecture_decl &arch, std::span<const hb::vhdl::use_ref> uses,
+               const std::unordered_map<std::string, package_contents> &packages)
+{
+    using hb::vhdl::token_kind;
+    auto found = first_spelled(path, name, entity.line, token_kind::KW_END);
+    if (!found) {
+        found = first_spelled(path, name, arch.line, token_kind::KW_BEGIN);
+    }
+    for (std::size_t i = 0; !found && i < uses.size(); ++i) {
+        auto it = packages.find(to_lower(uses[i].package_name));
+        if (it != packages.end()) {
+            found = first_spelled(it->second.path, name, 1, token_kind::END_OF_FILE);
+        }
+    }
+    if (!found) {
+        found = first_spelled(path, name, arch.line, token_kind::KW_ARCHITECTURE);
+    }
+    return found ? *found : hb::common::source_location{path, entity.line, 0};
+}
+
 // Makes `m` import the SV packages for the used packages' types, adding each package's file to
 // `outputs` the first time one is needed.
 void add_type_packages(hb::ir::module &m, std::span<const hb::vhdl::use_ref> uses,
@@ -370,7 +421,8 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
         // as 'warning' since promotion only looks at that level.
         for (std::size_t i = name_map_before; i < name_map.size(); ++i) {
             diagnostics.report(
-                hb::common::severity::WARNING, {source_path, 0, 0},
+                hb::common::severity::WARNING,
+                declaration_of(name_map[i].original, source_path, *entity, *arch, uses, packages),
                 std::format("'{}' is renamed to '{}' in the generated {} (see --name-map)",
                             name_map[i].original, name_map[i].renamed, verilog ? "Verilog" : "SV"),
                 "RENAME");

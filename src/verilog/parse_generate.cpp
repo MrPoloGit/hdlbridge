@@ -57,6 +57,7 @@ bool parser::parse_generate_item(std::vector<item> &items)
             declared.kind = item_kind::GENVAR;
             declared.loc = here();
             declared.name = peek().text;
+            check_name(peek());
             items.push_back(declared);
         }
         loop->start = parse_loop_assignment();

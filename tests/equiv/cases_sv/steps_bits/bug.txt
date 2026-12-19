@@ -1,0 +1,2 @@
+std_logic_vector(unsigned(W) + 5);
+std_logic_vector(unsigned(W) + 4);

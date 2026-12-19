@@ -1,0 +1,1 @@
+`define DECLS wire process;

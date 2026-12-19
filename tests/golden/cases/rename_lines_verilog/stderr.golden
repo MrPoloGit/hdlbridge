@@ -1,0 +1,4 @@
+lines.v:4:10: warning: 'signal' is renamed to '\signal\' in the generated VHDL (see --name-map) [RENAME]
+lines.v:10:6: warning: 'process' is renamed to '\process\' in the generated VHDL (see --name-map) [RENAME]
+lines.v:11:10: warning: 'entity' is renamed to '\entity\' in the generated VHDL (see --name-map) [RENAME]
+lines.v:12:15: warning: 'a_1' is renamed to '\a_1\' in the generated VHDL (see --name-map) [RENAME]

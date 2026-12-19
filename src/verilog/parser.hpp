@@ -37,6 +37,7 @@ class parser
     bool accept(std::string_view text);
     bool expect(std::string_view text);
     std::string_view expect_name();
+    void check_name(const token &t); // refuses an SV reserved word used as a name
     location here() const;
     void error(std::string message);
     void skip_statement();
@@ -90,6 +91,9 @@ class parser
     expr *parse_inside(expr *value);
     stmt *parse_sv_statement(); // null if what follows is not SystemVerilog's own
     stmt *parse_update(expr *target, location loc);
+    stmt *parse_prefix_step(); // '++i' and '--i'; null at anything else
+    stmt *make_update(expr *target, location loc, std::string_view op, location where,
+                      expr *amount);
 
     stmt *parse_statement();
     stmt *parse_block();
@@ -120,6 +124,7 @@ class parser
     const std::vector<token> &tokens_;
     hb::common::arena &arena_;
     hb::common::diagnostic_engine &diagnostics_;
+    std::size_t refused_names_ = 0;
     std::size_t pos_ = 0;
     bool has_no_implicit_nets_ = false;
     int depth_ = 0;                    // of nested expressions and statements
