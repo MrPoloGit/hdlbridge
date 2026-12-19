@@ -1,0 +1,1 @@
+--to verilog --style indent-char=tab --style comments=strip pkg.sv top.sv -o .

@@ -503,11 +503,18 @@ clashing_outputs(const std::vector<std::pair<std::filesystem::path, std::string>
 // changed and why a name may no longer match the source.
 std::string format_name_map(const std::vector<hb::emit::name_mapping> &name_map)
 {
+    // The same change in two modules is one entry: the entries don't say where.
+    std::vector<std::string> entries;
+    for (const hb::emit::name_mapping &renamed : name_map) {
+        std::string entry = std::format(R"(  {{"from": "{}", "to": "{}"}})",
+                                        json_text(renamed.original), json_text(renamed.renamed));
+        if (std::ranges::find(entries, entry) == entries.end()) {
+            entries.push_back(std::move(entry));
+        }
+    }
     std::string out = "[\n";
-    for (std::size_t i = 0; i < name_map.size(); ++i) {
-        out += std::format(R"(  {{"from": "{}", "to": "{}"}})", json_text(name_map[i].original),
-                           json_text(name_map[i].renamed));
-        out += (i + 1 < name_map.size()) ? ",\n" : "\n";
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        out += entries[i] + (i + 1 < entries.size() ? ",\n" : "\n");
     }
     out += "]\n";
     return out;

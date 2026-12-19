@@ -232,9 +232,10 @@ std::string vhdl_writer::lead(int line, int level)
     return out;
 }
 
-std::string vhdl_writer::trail(int line) const
+// The comment after the code on 'line', the first time only: one line may give several.
+std::string vhdl_writer::trail(int line)
 {
-    if (!comments_ || !comments_->trailing.contains(line)) {
+    if (!comments_ || !comments_->trailing.contains(line) || !trailed_.insert(line).second) {
         return {};
     }
     std::string text = comments_->trailing.at(line);

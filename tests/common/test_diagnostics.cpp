@@ -86,3 +86,13 @@ HB_TEST(diagnostics_suppression_without_a_scope_covers_everything_and_beats_stri
     HB_EXPECT(engine.diagnostics().empty());
     HB_EXPECT(!engine.has_errors());
 }
+
+HB_TEST(diagnostics_lists_a_repeat_once_but_still_counts_it)
+{
+    diagnostic_engine engine;
+    engine.report(severity::ERROR, {"a.v", 1, 2}, "boom");
+    engine.report(severity::ERROR, {"a.v", 1, 2}, "boom");
+    engine.report(severity::ERROR, {"a.v", 1, 3}, "boom");
+    HB_EXPECT(engine.diagnostics().size() == 2);
+    HB_EXPECT(engine.error_count() == 3);
+}

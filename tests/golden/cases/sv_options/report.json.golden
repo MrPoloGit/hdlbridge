@@ -1,0 +1,12 @@
+{
+  "target": "asic",
+  "inputs": [
+    "pkg.sv",
+    "top.sv"
+  ],
+  "outputs": [
+    "./top.vhd",
+    "./again.vhd"
+  ],
+  "diagnostics": {"errors": 0, "warnings": 3, "notes": 0}
+}

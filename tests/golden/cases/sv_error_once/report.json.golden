@@ -1,0 +1,9 @@
+{
+  "target": "asic",
+  "inputs": [
+    "design.sv"
+  ],
+  "outputs": [
+  ],
+  "diagnostics": {"errors": 1, "warnings": 0, "notes": 0}
+}

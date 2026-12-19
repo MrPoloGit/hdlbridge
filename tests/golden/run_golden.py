@@ -68,16 +68,18 @@ def check_exit_code(case_dir: Path, actual_code: int, update: bool) -> list[str]
 
 
 def sources_of(case_dir: Path) -> set[str]:
-    """The HDL files the case's arguments name: its inputs, never taken for generated ones."""
-    return {arg for arg in load_args(case_dir) if (case_dir / arg).is_file()}
+    """The files the case's arguments name as inputs, never taken for generated ones."""
+    args = load_args(case_dir)
+    asked_for = {value for flag, value in zip(args, args[1:]) if flag in ("--report", "--name-map")}
+    return {arg for arg in args if (case_dir / arg).is_file()} - asked_for
 
 
 def check_generated_outputs(case_dir: Path, update: bool) -> list[str]:
-    """For every '<name>.sv.golden', '.v.golden' or '.vhd.golden' in the case, diffs the file the
-    run just wrote and removes it -- a generated file is never checked in. In --update mode every
+    """For every '<name>.sv.golden', '.v.golden', '.vhd.golden' or '.json.golden' in the case,
+    diffs the file the run just wrote and removes it -- a generated file is never checked in. In --update mode every
     such file the run wrote gets a golden instead, so a new case's first run is its baseline."""
     errors: list[str] = []
-    suffixes = (".sv", ".v", ".vhd")
+    suffixes = (".sv", ".v", ".vhd", ".json")
     written = {p.name for suffix in suffixes for p in case_dir.glob("*" + suffix)}
     written -= sources_of(case_dir)
     goldens = {

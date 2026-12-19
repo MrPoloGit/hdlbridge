@@ -1,0 +1,1 @@
+--to vhdl --style indent=2 --name-map names.json --report report.json pkg.sv top.sv -o .

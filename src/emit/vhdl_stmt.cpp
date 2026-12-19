@@ -89,9 +89,11 @@ std::string vhdl_writer::statement(const hb::ir::stmt &s, int level)
         return loop_text(s, level);
     }
     if (s.kind == hb::ir::stmt_kind::WHILE_LOOP) {
-        return std::format("{}{}while {} loop{}\n", lead(s.line, level), indent(level),
-                           condition(*s.value), trail(s.line)) +
-               statements(s.body, level + 1) + indent(level) + "end loop;\n";
+        // The header first, so that it, not the body, takes this line's comments.
+        std::string out = std::format("{}{}while {} loop{}\n", lead(s.line, level), indent(level),
+                                      condition(*s.value), trail(s.line));
+        out += statements(s.body, level + 1);
+        return out + indent(level) + "end loop;\n";
     }
     if (s.kind == hb::ir::stmt_kind::PROCEDURE_CALL) {
         return call_statement(s, level);

@@ -4,6 +4,7 @@
 
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace hb::common
@@ -61,6 +62,7 @@ class diagnostic_engine
     bool is_suppressed(std::string_view code, const source_location &loc) const;
 
     std::vector<diagnostic> diagnostics_;
+    std::unordered_set<std::string> said_; // each diagnostic is listed once
     std::vector<std::string> disabled_codes_;
     std::vector<std::string> promoted_codes_;
     std::vector<suppression> suppressions_;

@@ -1,0 +1,4 @@
+[
+  {"from": "signal", "to": "\\signal\\"},
+  {"from": "data", "to": "\\data\\"}
+]

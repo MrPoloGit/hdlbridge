@@ -107,7 +107,7 @@ class vhdl_writer
     std::string function_text(const hb::ir::function &f);
     const hb::ir::function *function_named(std::string_view name) const;
     std::string call_text(const hb::ir::expr &e);
-    std::string trail(int line) const;
+    std::string trail(int line);
     std::string indent(int level) const;
 
     // vhdl_93.cpp
@@ -141,6 +141,7 @@ class vhdl_writer
     std::map<std::string_view, signal_info> signals_;
     std::set<std::string> helpers_;
     std::set<int> used_comments_;
+    std::set<int> trailed_;   // lines whose trailing comment is out
     rep returned_ = rep::VEC; // what the function being written returns
     bool is_static_ = false;  // writing a generic or a constant
 };

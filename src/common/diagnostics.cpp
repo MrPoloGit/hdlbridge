@@ -95,11 +95,14 @@ void diagnostic_engine::report(severity level, source_location loc, std::string 
     if (level == severity::WARNING && !no_fatal_warnings_ && (strict_ || is_promoted(code))) {
         level = severity::ERROR;
     }
+    // Counted even when repeated: callers compare the count to tell whether a step failed.
     if (level == severity::ERROR) {
         ++error_count_;
     }
-    diagnostics_.push_back(
-        diagnostic{level, std::string(code), std::move(loc), std::move(message)});
+    diagnostic made{level, std::string(code), std::move(loc), std::move(message)};
+    if (said_.insert(format(made)).second) {
+        diagnostics_.push_back(std::move(made));
+    }
 }
 
 namespace
