@@ -58,3 +58,31 @@ HB_TEST(diagnostics_format_includes_location_and_code)
     std::string text = hb::common::format(engine.diagnostics().front());
     HB_EXPECT(text == "top.vhd:12:5: warning: signal narrows [WIDTH]");
 }
+
+HB_TEST(diagnostics_suppression_is_limited_to_its_code_file_and_lines)
+{
+    diagnostic_engine engine;
+    engine.suppress({"WIDTH", "rtl/old?.v", 40, 62});
+    engine.report(severity::WARNING, {"/home/x/rtl/old1.v", 40, 1}, "in", "WIDTH");
+    engine.report(severity::WARNING, {"rtl\\old2.v", 62, 1}, "in, Windows spelling", "WIDTH");
+    HB_EXPECT(engine.diagnostics().empty());
+    engine.report(severity::WARNING, {"rtl/old1.v", 63, 1}, "line past", "WIDTH");
+    engine.report(severity::WARNING, {"rtl/new.v", 50, 1}, "other file", "WIDTH");
+    engine.report(severity::WARNING, {"myrtl/old1.v", 50, 1}, "other directory", "WIDTH");
+    engine.report(severity::WARNING, {"rtl/old1.v", 50, 1}, "other code", "LATCH");
+    HB_EXPECT(engine.diagnostics().size() == 4);
+    engine.report(severity::ERROR, {"rtl/old1.v", 50, 1}, "errors stay", "WIDTH");
+    HB_EXPECT(engine.has_errors());
+}
+
+HB_TEST(diagnostics_suppression_without_a_scope_covers_everything_and_beats_strict)
+{
+    diagnostic_engine engine;
+    engine.set_strict(true);
+    engine.suppress({"LATCH", "*", 0, 0});
+    engine.suppress({"WIDTH", "", 0, 0});
+    engine.report(severity::WARNING, {"a.v", 0, 0}, "one", "LATCH");
+    engine.report(severity::WARNING, {}, "two", "WIDTH");
+    HB_EXPECT(engine.diagnostics().empty());
+    HB_EXPECT(!engine.has_errors());
+}

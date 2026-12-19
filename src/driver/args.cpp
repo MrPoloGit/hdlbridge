@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "driver/args.hpp"
 
+#include "common/case.hpp"
+
 #include <algorithm>
 #include <filesystem>
 #include <format>
@@ -354,7 +356,9 @@ void parse_token(const std::vector<raw_token> &tokens, std::size_t &i, parse_res
         result.errors.push_back(std::format("unknown argument '{}'", text));
         return;
     }
-    result.opts.inputs.push_back(resolve_path(tokens[i]));
+    std::string path = resolve_path(tokens[i]);
+    bool is_control = hb::common::to_lower(path).ends_with(".hbc");
+    (is_control ? result.opts.control_files : result.opts.inputs).push_back(std::move(path));
 }
 
 } // namespace

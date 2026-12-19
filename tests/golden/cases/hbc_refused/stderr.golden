@@ -1,0 +1,2 @@
+hdlbridge: error: control.hbc:2: 'warn_off' doesn't take '-files'
+hdlbridge: error: control.hbc:1: 'set' with -unit or -file isn't supported yet; without them it applies to the whole run

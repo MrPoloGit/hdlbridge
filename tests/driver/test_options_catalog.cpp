@@ -252,3 +252,17 @@ HB_TEST(test_options_catalog_refuses_a_verilog_choice_it_cannot_act_on)
     resolve_options(opts, errors);
     HB_EXPECT(errors.size() == 3);
 }
+
+HB_TEST(options_catalog_takes_the_later_of_two_values_for_one_key)
+{
+    options opts;
+    opts.to = hb::driver::target_language::VERILOG;
+    opts.conv_options = {{"multi-arch", "error"}, {"multi-arch", "last"}, {"assert", "drop"},
+                         {"assert", "keep"},      {"init-value", "drop"}, {"init-value", "keep"},
+                         {"record", "flatten"},   {"record", "packed"},   {"array-port", "flatten"},
+                         {"array-port", "error"}};
+    std::vector<std::string> errors;
+    auto settings = resolve_options(opts, errors);
+    HB_EXPECT(!settings.multi_arch_error && !settings.drop_asserts && !settings.drop_init_values);
+    HB_EXPECT(!settings.flatten_records && !settings.flatten_array_ports);
+}

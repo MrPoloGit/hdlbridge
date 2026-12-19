@@ -90,6 +90,17 @@ hdlbridge --to sv --opt clocked-process=split --style indent=2 top.vhd -o out/
 
 # Read arguments from a file
 hdlbridge -F project.f
+
+# Apply a control file
+hdlbridge --to vhdl top.sv project.hbc -o out/
+```
+
+A control file (`.hbc`) holds settings, which win over the command line, and warnings to turn off,
+everywhere or by file and line. `set` limited to one unit or file isn't supported yet.
+
+```
+set -style indent -value 2
+warn_off -code RENAME -file "rtl/legacy/*.v" -lines 40-62
 ```
 
 Windows shells don't expand `*.vhd`: name each file, or list them in a `-F` file. Line endings

@@ -35,6 +35,7 @@ struct options {
     target_device target = target_device::ASIC;
 
     std::vector<std::string> inputs;
+    std::vector<std::string> control_files; // arguments ending '.hbc'
     std::string output_dir;
 
     std::vector<key_value> conv_options;

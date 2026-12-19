@@ -1,0 +1,1 @@
+design.sv:9:11: warning: 'process' is renamed to '\process\' in the generated VHDL (see --name-map) [RENAME]

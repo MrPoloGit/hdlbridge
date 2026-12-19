@@ -311,10 +311,17 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
             if (kv.value == "all") {
                 errors.emplace_back(
                     "--opt multi-arch=all: not implemented yet (only 'last' and 'error' are)");
-            } else if (kv.value == "error") {
-                out.multi_arch_error = true;
             }
+            out.multi_arch_error = kv.value == "error";
             continue;
+        }
+        // A later value replaces an earlier one, so each starts from the default.
+        if (kv.key == "array-port") {
+            out.flatten_array_ports = false;
+            out.split_array_ports = false;
+        }
+        if (kv.key == "record") {
+            out.flatten_records = false;
         }
         if (kv.key == "array-port" && (kv.value == "flatten" || kv.value == "split")) {
             // VHDL output takes 'flatten' for SystemVerilog's array ports.
@@ -336,18 +343,16 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
             continue;
         }
         if (kv.key == "assert") {
-            if (kv.value == "drop") {
-                out.drop_asserts = true;
-            } else if (kv.value != "keep") {
+            out.drop_asserts = kv.value == "drop";
+            if (kv.value != "drop" && kv.value != "keep") {
                 errors.push_back(std::format(
                     "--opt assert={}: not implemented yet (only 'keep' and 'drop' are)", kv.value));
             }
             continue;
         }
         if (kv.key == "init-value") {
-            if (kv.value == "drop") {
-                out.drop_init_values = true;
-            } else if (kv.value != "keep") {
+            out.drop_init_values = kv.value == "drop";
+            if (kv.value != "drop" && kv.value != "keep") {
                 errors.push_back(std::format(
                     "--opt init-value={}: not implemented yet (only 'keep' and 'drop' are)",
                     kv.value));

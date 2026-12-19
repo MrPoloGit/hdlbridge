@@ -1,6 +1,7 @@
 // test_control_file.cpp - behavior: parsing .hbc directives.
 // SPDX-License-Identifier: Apache-2.0
 #include "driver/control_file.hpp"
+#include "driver/options_catalog.hpp"
 #include "testing.hpp"
 
 #include <filesystem>
@@ -94,4 +95,53 @@ HB_TEST(control_file_reports_missing_file)
 {
     auto result = parse_control_file("/no/such/hdlbridge-test.hbc");
     HB_EXPECT(!result.ok());
+}
+
+HB_TEST(control_file_refuses_what_it_would_have_to_guess_at)
+{
+    for (const char *line :
+         {"warn_off -code WIDTH -files a.v\n", "warn_off -code WIDTH -unit top\n",
+          "warn_off -code WIDTH -lines 9-3\n", "warn_off -code WIDTH -lines all\n",
+          "warn_off -code\n", "warn_off -code A -code B\n", "set -opt latch -value keep -lines 3\n",
+          "set -opt latch -style indent -value 2\n", "warn_off -code WIDTH -file \"a.v\n"}) {
+        std::filesystem::path path = write_hbc(line);
+        auto result = parse_control_file(path.string());
+        HB_EXPECT(!result.ok());
+        HB_EXPECT(result.directives.empty());
+        std::filesystem::remove(path);
+    }
+}
+
+HB_TEST(control_file_settings_go_after_the_command_line_and_win)
+{
+    std::filesystem::path path = write_hbc("set -opt assert -value keep  # trailing comment\n"
+                                           "set -style indent -value 2\n"
+                                           "warn_off -code LATCH -file a.v -lines 7\n");
+    hb::driver::options opts;
+    opts.control_files = {path.string()};
+    opts.conv_options = {{"assert", "drop"}};
+    opts.style_options = {{"indent", "8"}};
+    std::vector<std::string> errors;
+    auto off = hb::driver::apply_control_files(opts, errors);
+    HB_EXPECT(errors.empty());
+    HB_EXPECT(off.size() == 1 && off.front().first_line == 7 && off.front().last_line == 7);
+    auto settings = hb::driver::resolve_options(opts, errors);
+    HB_EXPECT(errors.empty());
+    HB_EXPECT(!settings.drop_asserts);
+    HB_EXPECT(settings.indent_width == 2);
+    std::filesystem::remove(path);
+}
+
+HB_TEST(control_file_refuses_a_scoped_set_and_names_the_line_of_a_bad_one)
+{
+    std::filesystem::path path = write_hbc("set -opt latch -value keep -unit top\n"
+                                           "set -style indent -value 2 -file a.v\n"
+                                           "set -opt nonsense -value 1\n");
+    hb::driver::options opts;
+    opts.control_files = {path.string()};
+    std::vector<std::string> errors;
+    static_cast<void>(hb::driver::apply_control_files(opts, errors));
+    HB_EXPECT(errors.size() == 3);
+    HB_EXPECT(errors.size() == 3 && errors[2].find(".hbc:3: ") != std::string::npos);
+    std::filesystem::remove(path);
 }

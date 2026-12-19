@@ -2,4 +2,5 @@ hdlbridge - convert between VHDL, Verilog and SystemVerilog
 
 Usage: hdlbridge --to <sv|verilog|vhdl> [options] <input...>
 
+An input ending '.hbc' is a control file: settings and warnings to turn off.
 See docs/PLAN.md section 5 for the full option reference.

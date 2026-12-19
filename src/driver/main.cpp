@@ -20,6 +20,7 @@
 #include "common/source_manager.hpp"
 #include "common/version.hpp"
 #include "driver/args.hpp"
+#include "driver/control_file.hpp"
 #include "driver/convert_verilog.hpp"
 #include "ir/to_verilog.hpp"
 #include "driver/options_catalog.hpp"
@@ -42,6 +43,7 @@ void print_help()
                  "\n"
                  "Usage: hdlbridge --to <sv|verilog|vhdl> [options] <input...>\n"
                  "\n"
+                 "An input ending '.hbc' is a control file: settings and warnings to turn off.\n"
                  "See docs/PLAN.md section 5 for the full option reference.\n";
 }
 
@@ -592,6 +594,15 @@ int main(int argc, char **argv)
         }
         return exit_usage_error;
     }
+    std::vector<std::string> control_errors;
+    std::vector<hb::common::suppression> warnings_off =
+        hb::driver::apply_control_files(result.opts, control_errors);
+    if (!control_errors.empty()) {
+        for (const std::string &error : control_errors) {
+            std::cerr << "hdlbridge: error: " << error << '\n';
+        }
+        return exit_usage_error;
+    }
     if (result.opts.inputs.empty()) {
         std::cerr << "hdlbridge: error: no input files\n";
         return exit_usage_error;
@@ -657,6 +668,9 @@ int main(int argc, char **argv)
     }
     for (const std::string &code : result.opts.warn_promoted) {
         diagnostics.promote_to_error(code);
+    }
+    for (hb::common::suppression &off : warnings_off) {
+        diagnostics.suppress(std::move(off));
     }
 
     std::filesystem::path output_dir =

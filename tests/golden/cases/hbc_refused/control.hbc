@@ -1,0 +1,2 @@
+set -opt record -value flatten -unit "e"
+warn_off -code RENAME -files design.vhd
