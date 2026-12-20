@@ -177,6 +177,21 @@ bool mentions(std::span<ir::stmt *const> body, const std::string &lname)
     return found;
 }
 
+namespace
+{
+
+// 'r.f', lowercase, for a field selected off a name; "" for anything else. A record holds no
+// record, so there is no longer path.
+std::string field_path(const expr &e)
+{
+    if (e.kind != expr_kind::FIELD || e.a->kind != expr_kind::NAME) {
+        return {};
+    }
+    return to_lower(e.a->text) + "." + to_lower(e.text);
+}
+
+} // namespace
+
 // Does the work; `lower()` below just constructs one and runs it. Kept
 // out of the header since nothing outside this file needs it.
 class lowerer
@@ -394,6 +409,16 @@ class lowerer
     void note_variables(const concurrent_region &r, bool is_copied,
                         std::unordered_set<std::string> &seen);
     void lower_comb_process(const process_stmt &p, ir::process &out, int process_index);
+    // The field 'signal.field' of a record signal, and its type; none if there is no such one.
+    std::optional<std::pair<ir::expr *, ir::type>> field_value(const std::string &path);
+    // The fields a process reads of the record 'lname' when copies of those alone will do.
+    std::vector<std::string> fields_to_copy(const std::string &lname,
+                                            const std::unordered_set<std::string> &reads);
+    // Adds a copy of 'value', the signal or field 'path', for the process to read instead.
+    void add_read_copy(const std::string &path, int process_index, const ir::type &t,
+                       ir::expr *value, std::span<ir::expr *> init,
+                       std::vector<ir::stmt *> &snapshots);
+    void write_to_original(ir::expr *lowered, std::string_view target);
 
     void collect_assigned_names(std::span<stmt *> body, std::unordered_set<std::string> &out);
     void collect_read_names(const expr &e, std::unordered_set<std::string> &out);
@@ -494,6 +519,8 @@ class lowerer
     std::unordered_set<std::string> repeated_variables_; // lowercase; see note_variables
     std::unordered_set<std::string> variable_names_;     // in-scope variables, lowercase
     std::unordered_map<std::string, std::string_view> raw_shadow_; // active during one comb process
+    // Of the copies that stand for one field of a record: the 'signal.field' each copies.
+    std::unordered_map<std::string_view, std::string> field_copies_;
     // Each signal's initial values, lowercase, for the copy a comb process reads.
     std::unordered_map<std::string, std::span<ir::expr *>> initial_values_;
     region_builder root_;
@@ -1689,6 +1716,9 @@ ir::expr *lowerer::lower_field(const expr &e)
                            record_types_.at(to_lower(base_type->record_type_name)).name, e.text));
         return placeholder();
     }
+    if (auto copy = raw_shadow_.find(field_path(e)); copy != raw_shadow_.end()) {
+        return name_node(copy->second);
+    }
     auto *node = arena_.make<ir::expr>();
     node->kind = ir::expr_kind::FIELD;
     node->a = lower_expr(*e.a);
@@ -2877,15 +2907,7 @@ lowerer::target_selector lowerer::lower_target_selector(std::string_view target,
         if (lowered->kind == ir::expr_kind::SIGNED_CAST) {
             lowered = lowered->a; // a cast is not assignable, and the select needs none
         }
-        ir::expr *root = lowered;
-        while (root->a &&
-               (root->kind == ir::expr_kind::INDEX || root->kind == ir::expr_kind::FIELD ||
-                root->kind == ir::expr_kind::SLICE)) {
-            root = root->a;
-        }
-        if (root->kind == ir::expr_kind::NAME) {
-            root->text = target; // the write goes to the signal, never its read shadow
-        }
+        write_to_original(lowered, target);
         return target_selector{nullptr, {}, lowered};
     }
     if (!field.empty()) {
@@ -3759,6 +3781,27 @@ void lowerer::lower_function_specialization(const function_decl &f,
     functions_out_.push_back(fn);
 }
 
+// A target is lowered as a read is, and so may name a copy: the write goes to the signal, or the
+// field of it, itself.
+void lowerer::write_to_original(ir::expr *lowered, std::string_view target)
+{
+    ir::expr *root = lowered;
+    while (root->a && (root->kind == ir::expr_kind::INDEX || root->kind == ir::expr_kind::FIELD ||
+                       root->kind == ir::expr_kind::SLICE)) {
+        root = root->a;
+    }
+    if (root->kind != ir::expr_kind::NAME) {
+        return;
+    }
+    if (auto copy = field_copies_.find(root->text); copy != field_copies_.end()) {
+        if (auto original = field_value(copy->second)) {
+            *root = *original->first;
+        }
+    } else {
+        root->text = target;
+    }
+}
+
 // A fill of a slice a generic bounds may be empty, which SV's part-select can't be (not even in
 // a branch that never runs). A loop over the bits means the same and may run no times.
 ir::stmt *lowerer::fill_possibly_null_slice(const stmt &s)
@@ -3774,6 +3817,7 @@ ir::stmt *lowerer::fill_possibly_null_slice(const stmt &s)
     auto *element = arena_.make<ir::expr>();
     element->kind = ir::expr_kind::INDEX;
     element->a = lower_expr(*target->a);
+    write_to_original(element->a, s.target);
     element->b = name_node("hb_i");
 
     auto *assign = arena_.make<ir::stmt>();
@@ -3999,7 +4043,11 @@ void lowerer::collect_read_names(const expr &e, std::unordered_set<std::string> 
         }
         break;
     case expr_kind::FIELD:
-        collect_read_names(*e.a, out); // e.a is the base record's own plain-name expr
+        if (std::string path = field_path(e); !path.empty()) {
+            out.insert(path); // one field of a signal, not all of it
+        } else {
+            collect_read_names(*e.a, out);
+        }
         break;
     case expr_kind::ARRAY_AGGREGATE:
         for (const expr *v : e.args) {
@@ -4248,6 +4296,81 @@ void mentioned_by(const stmt &s, std::unordered_set<std::string> &out)
     }
 }
 
+std::optional<std::pair<ir::expr *, ir::type>> lowerer::field_value(const std::string &path)
+{
+    std::size_t dot = path.find('.');
+    std::string lname = path.substr(0, dot);
+    const ir::type *signal = lookup(lname);
+    if (!signal || signal->array_depth > 0) {
+        return std::nullopt;
+    }
+    auto record = record_types_.find(to_lower(signal->record_type_name));
+    if (record == record_types_.end()) {
+        return std::nullopt;
+    }
+    for (const auto &[field_lname, field_name, field_type] : record->second.fields) {
+        if (field_lname != path.substr(dot + 1)) {
+            continue;
+        }
+        auto *node = arena_.make<ir::expr>();
+        node->kind = ir::expr_kind::FIELD;
+        node->a = name_node(spelling_[lname]);
+        node->text = field_name;
+        return std::make_pair(node, field_type);
+    }
+    return std::nullopt;
+}
+
+// Empty, for a copy of the whole signal, when it is read whole, starts at a value, or a field read
+// is an array, which can't be copied out of a record.
+std::vector<std::string> lowerer::fields_to_copy(const std::string &lname,
+                                                 const std::unordered_set<std::string> &reads)
+{
+    if (reads.contains(lname) || !initial_values_[lname].empty()) {
+        return {};
+    }
+    std::vector<std::string> paths;
+    for (const std::string &read : reads) {
+        if (read.starts_with(lname + ".")) {
+            paths.push_back(read);
+        }
+    }
+    std::ranges::sort(paths); // the copies' order in the output
+    bool has_array = std::ranges::any_of(paths, [&](const std::string &path) {
+        auto field = field_value(path);
+        return field && field->second.array_depth > 0;
+    });
+    if (has_array) {
+        paths = {lname};
+    }
+    return paths;
+}
+
+void lowerer::add_read_copy(const std::string &path, int process_index, const ir::type &t,
+                            ir::expr *value, std::span<ir::expr *> init,
+                            std::vector<ir::stmt *> &snapshots)
+{
+    std::string shadow_str = std::format("{}__rw{}", path, process_index);
+    std::ranges::replace(shadow_str, '.', '_');
+    if (!declare_unique(shadow_str, 0, 0, "generated shadow signal")) {
+        return; // a name this unlikely to collide isn't worth failing the build over
+    }
+    std::string_view shadow = arena_string(shadow_str);
+    // The copy starts as its source does: an initial value alone would not rerun its block.
+    region_->signals.push_back(ir::signal{shadow, t, init});
+    raw_shadow_[path] = shadow;
+    if (path.find('.') != std::string::npos) {
+        field_copies_[shadow] = path;
+    }
+
+    auto *snap = arena_.make<ir::stmt>();
+    snap->kind = ir::stmt_kind::ASSIGN;
+    snap->is_variable = true; // blocking: the snapshot must take effect immediately
+    snap->target = shadow;
+    snap->value = value;
+    snapshots.push_back(snap);
+}
+
 // Blocking assignment would show a read after a write the new value; VHDL gives the old (9.5.1).
 // So reads use a copy (`read-after-write=temp`), made in a block of its own: made inside, a
 // simulator wouldn't rerun the process when the signal changes.
@@ -4262,8 +4385,11 @@ void lowerer::lower_comb_process(const process_stmt &p, ir::process &out, int pr
 
     std::vector<ir::stmt *> snapshots;
     raw_shadow_.clear();
-    for (const std::string &lname : writes) {
-        if (!reads.contains(lname) || variable_names_.contains(lname)) {
+    field_copies_.clear();
+    // Sorted, so that the copies come out in one order on every platform.
+    for (const std::string &lname : std::set<std::string>(writes.begin(), writes.end())) {
+        std::vector<std::string> fields = fields_to_copy(lname, reads);
+        if ((!reads.contains(lname) && fields.empty()) || variable_names_.contains(lname)) {
             continue;
         }
         const ir::type *t = lookup(lname);
@@ -4276,29 +4402,20 @@ void lowerer::lower_comb_process(const process_stmt &p, ir::process &out, int pr
                                spelling_[lname]));
             continue;
         }
-        std::string shadow_str = std::format("{}__rw{}", lname, process_index);
-        if (!declare_unique(shadow_str, 0, 0, "generated shadow signal")) {
-            continue; // a name this unlikely to collide isn't worth failing the build over
+        for (const std::string &path : fields) {
+            if (auto field = field_value(path)) {
+                add_read_copy(path, process_index, field->second, field->first, {}, snapshots);
+            }
         }
-        std::string_view shadow = arena_string(shadow_str);
-        // The copy starts as its source does: an initial value alone would not rerun its block.
-        region_->signals.push_back(ir::signal{shadow, *t, initial_values_[lname]});
-        raw_shadow_[lname] = shadow;
-
-        auto *orig = arena_.make<ir::expr>();
-        orig->kind = ir::expr_kind::NAME;
-        orig->text = spelling_[lname];
-
-        auto *snap = arena_.make<ir::stmt>();
-        snap->kind = ir::stmt_kind::ASSIGN;
-        snap->is_variable = true; // blocking: the snapshot must take effect immediately
-        snap->target = shadow;
-        snap->value = orig;
-        snapshots.push_back(snap);
+        if (fields.empty()) {
+            add_read_copy(lname, process_index, *t, name_node(spelling_[lname]),
+                          initial_values_[lname], snapshots);
+        }
     }
 
     std::vector<ir::stmt *> body = lower_stmts(p.body);
     raw_shadow_.clear();
+    field_copies_.clear();
 
     if (!snapshots.empty()) {
         ir::process copy;
@@ -5132,7 +5249,8 @@ void lowerer::lower_array_initial_value(const expr &default_value, const ir::typ
     }
     std::unordered_set<std::string> read;
     collect_read_names(default_value, read);
-    for (const std::string &name : read) {
+    for (const std::string &path : std::set<std::string>(read.begin(), read.end())) {
+        std::string name = path.substr(0, path.find('.'));
         if (symbols_.contains(name) && !local_constants_.contains(name)) {
             report(default_value.line, default_value.column,
                    std::format("'{}'s initial value can't depend on the signal '{}'", signal_name,

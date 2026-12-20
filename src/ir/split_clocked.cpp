@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <set>
 #include <ranges>
 #include <unordered_map>
 #include <unordered_set>
@@ -394,7 +395,8 @@ class splitter
                 }
             });
         }
-        for (const std::string &name : out.reset_variables) {
+        std::set<std::string> written(out.reset_variables.begin(), out.reset_variables.end());
+        for (const std::string &name : written) {
             if (reset_reads.contains(name)) {
                 return std::format("its reset both writes and reads the variable '{}'", name);
             }

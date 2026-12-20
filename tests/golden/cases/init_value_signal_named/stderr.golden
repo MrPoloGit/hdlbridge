@@ -1,0 +1,1 @@
+design.vhd:12:29: error: 'pair's initial value can't depend on the signal 'alpha'
