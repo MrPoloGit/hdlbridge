@@ -1,0 +1,4 @@
+hdlbridge: error: --style align=on: not implemented yet: only VHDL output has it
+hdlbridge: error: --style line-width=80: not implemented yet: only VHDL output is wrapped
+hdlbridge: error: --style ports=compact: not implemented yet: only VHDL output has it
+hdlbridge: error: --style header=off: not implemented yet: only VHDL output can leave it out

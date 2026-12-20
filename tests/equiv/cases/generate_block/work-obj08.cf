@@ -1,6 +1,0 @@
-v 4
-file . "gold.vhd" "972f6b7fdfd4bba7f0262c234edaf86718fc7bd4" "20261209210325.568":
-  entity generate_block_sub at 7( 366) + 0 on 11;
-  architecture rtl of generate_block_sub at 18( 575) + 0 on 12;
-  entity generate_block at 28( 763) + 0 on 13;
-  architecture rtl of generate_block at 43( 1101) + 0 on 14;

@@ -244,6 +244,9 @@ void lowerer::declare_range(symbol &s, const decl &d)
         }
     }
     if (d.unpacked.msb) {
+        if (options_.error_on_memory) {
+            error(d.loc, std::format("--opt memory=error: '{}' is a memory", d.name));
+        }
         s.is_memory = true;
         s.first = evaluate(*d.unpacked.msb);
         s.last = evaluate(*d.unpacked.lsb);

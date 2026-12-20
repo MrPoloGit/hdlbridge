@@ -281,7 +281,7 @@ declaration_of(std::string_view name, const std::string &path, const hb::vhdl::e
 // `outputs` the first time one is needed.
 void add_type_packages(hb::ir::module &m, std::span<const hb::vhdl::use_ref> uses,
                        const std::unordered_map<std::string, package_contents> &packages,
-                       const hb::emit::style_options &style_opts,
+                       const hb::emit::style_options &style_opts, bool refuse_records,
                        const std::filesystem::path &output_dir, hb::common::arena &arena,
                        hb::common::diagnostic_engine &diagnostics,
                        std::vector<std::pair<std::filesystem::path, std::string>> &outputs,
@@ -304,6 +304,13 @@ void add_type_packages(hb::ir::module &m, std::span<const hb::vhdl::use_ref> use
         }
         if (hb::ir::type_package *types = hb::vhdl::lower_package_types(
                 arena, diagnostics, package.path, package.name, package.types, package.constants)) {
+            if (refuse_records && !types->record_types.empty()) {
+                diagnostics.report(
+                    hb::common::severity::ERROR, {package.path, 0, 0},
+                    std::format("--opt record=error: package '{}' declares a record type",
+                                package.name));
+                continue;
+            }
             outputs.emplace_back(
                 std::move(out_path),
                 hb::emit::emit_type_package(*types, package.path, &name_map, style_opts));
@@ -414,8 +421,8 @@ void convert_to_sv(const hb::vhdl::design_file &file, const std::string &source_
                                                entity->name, problem));
             }
         } else {
-            add_type_packages(*m, uses, packages, style_opts, output_dir, arena, diagnostics,
-                              outputs, name_map);
+            add_type_packages(*m, uses, packages, style_opts, lower_opts.refuse.records, output_dir,
+                              arena, diagnostics, outputs, name_map);
             sv = hb::emit::emit_systemverilog(*m, source_path, &name_map, style_opts, comments);
         }
         // '-Werror-RENAME' needs a real RENAME diagnostic to promote;
@@ -660,6 +667,7 @@ int main(int argc, char **argv)
     lower_opts.asic_target = result.opts.target == hb::driver::target_device::ASIC;
     lower_opts.drop_asserts = settings.drop_asserts;
     lower_opts.drop_init_values = settings.drop_init_values;
+    lower_opts.refuse = settings.refuse;
     hb::emit::style_options style_opts;
     style_opts.indent_width = settings.indent_width;
     style_opts.indent_char = settings.indent_char;

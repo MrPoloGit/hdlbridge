@@ -1,0 +1,1 @@
+--to vhdl design.v -o . --style blank-lines=keep --style comments=strip

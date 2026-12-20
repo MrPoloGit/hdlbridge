@@ -570,7 +570,7 @@ void emit_process(emitter &ctx, std::string &out, const hb::ir::process &p)
     if (p.kind != hb::ir::process_kind::FF) {
         bool latch = p.kind == hb::ir::process_kind::LATCH;
         std::string head = latch ? "always_latch" : "always_comb";
-        if (ctx.verilog) {
+        if (ctx.verilog || p.is_copy) {
             head = "always @*";
         }
         out += ctx.indent(1) + head + " begin" + block_name(ctx, p.locals, p.body) + "\n";

@@ -1,0 +1,1 @@
+--to sv defs.vhd design.vhd -o . --opt record=error --opt nine-value=error --opt read-after-write=error --opt state-variable=error --opt init-value=error --opt wait-process=error --opt shared-var=error

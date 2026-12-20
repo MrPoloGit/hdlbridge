@@ -5,6 +5,7 @@ add_library(hb_emit STATIC
     vhdl_93.cpp
     vhdl_emitter.cpp
     vhdl_expr.cpp
+    vhdl_layout.cpp
     vhdl_names.cpp
     vhdl_region.cpp
     vhdl_stmt.cpp

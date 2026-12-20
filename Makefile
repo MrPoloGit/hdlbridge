@@ -77,6 +77,12 @@ sim: build
 	python3 tests/sim/run_sim.py $(BUILD_DIR)/src/driver/hdlbridge
 	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge
 	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge --std93
+	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge --procedural
+	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge --procedural --std93
+	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge --procedural --to sv
+	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge --procedural --to verilog
+	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge --to sv
+	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge --to verilog
 
 # Corpus statistics (docs/PLAN.md section 1), informational only, not a
 # pass/fail gate like `test` -- see run_corpus.py's own doc comment.

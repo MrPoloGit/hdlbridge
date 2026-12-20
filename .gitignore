@@ -9,8 +9,12 @@ crash-*
 leak-*
 oom-*
 timeout-*
-scripts/__pycache__
-tests/neorv32/__pycache__/
-tests/equiv/__pycache__/
+__pycache__/
+
+# GHDL build outputs, left by running it inside a case directory
+*.o
+work-obj*.cf
+tests/equiv/cases/generate_block/generate_block
+tests/equiv/cases/instances/instances
 # Editor settings
 .vscode/

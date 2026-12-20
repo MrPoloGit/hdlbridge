@@ -391,6 +391,17 @@ class lowerer
     // nullopt, having reported why, on a name collision or a lowering failure.
     std::optional<ir::function> lower_function_decl(const function_decl &f);
 
+    // '--opt nine-value=error': refuses a literal holding a value with no four-state twin.
+    void check_nine_value(const expr &e, std::string_view values);
+    // '--opt init-value=error': true, after saying so, for any initial value.
+    bool refuses_initial_value(const expr &value, std::string_view what, std::string_view name);
+    // Reports each of 'p''s variables that 'find_held' names.
+    void refuse_held_variables(const process_stmt &p,
+                               const std::unordered_set<std::string> &variables);
+    // '--opt state-variable=error': the variables a process may read before assigning them.
+    void find_held(std::span<stmt *> body, const std::unordered_set<std::string> &variables,
+                   std::unordered_set<std::string> &assigned, std::set<std::string> &held);
+
     // Lowers one element of a memory's initial value (docs/CHECKLIST.md M4): a literal only.
     // Elaboration-time initializers are always literals, so a general expression, even one that
     // folds, is rejected. Returns nullptr, having reported why.
@@ -451,6 +462,8 @@ class lowerer
     std::unordered_set<std::string> declared_names_; // every name ever declared, lowercase
     std::unordered_set<std::string> variable_names_; // in-scope variables, lowercase
     std::unordered_map<std::string, std::string_view> raw_shadow_; // active during one comb process
+    // Each signal's initial values, lowercase, for the copy a comb process reads.
+    std::unordered_map<std::string, std::span<ir::expr *>> initial_values_;
     region_builder root_;
     region_builder *region_ = &root_;
     std::string label_prefix_; // of the flattened generates being lowered
@@ -1274,6 +1287,10 @@ std::optional<ir::type> lowerer::lower_subtype(const subtype_indication &t)
         }
         ir::type result{};
         result.record_type_name = record_it->second.name;
+        if (options_.refuse.records) {
+            report(t.line, t.column,
+                   std::format("--opt record=error: '{}' is a record type", t.name));
+        }
         return result;
     }
     report(t.line, t.column,
@@ -1363,6 +1380,9 @@ ir::expr *lowerer::lower_expr(const expr &e)
         auto *node = arena_.make<ir::expr>();
         node->kind = ir::expr_kind::BIT_CONST;
         std::string_view mapped = e.text.size() == 3 ? map_bit_literal(e.text[1]) : "";
+        if (e.text.size() == 3) {
+            check_nine_value(e, e.text.substr(1, 1));
+        }
         if (mapped.empty()) {
             report(e.line, e.column, std::format("invalid std_logic value {}", e.text));
         } else {
@@ -1382,6 +1402,7 @@ ir::expr *lowerer::lower_expr(const expr &e)
         // nine-to-four-value mapping single-char literals use.
         std::string_view content =
             e.text.size() >= 2 ? e.text.substr(1, e.text.size() - 2) : std::string_view{};
+        check_nine_value(e, content);
         std::string mapped;
         mapped.reserve(content.size());
         bool all_valid = !content.empty();
@@ -3789,11 +3810,8 @@ void lowerer::collect_read_names(const expr &e, std::unordered_set<std::string> 
         collect_read_names(*e.b, out);
         break;
     case expr_kind::CALL: {
-        // A call-shaped array read, 'mem(addr)' (see lower_expr's own
-        // array check): the array itself is read too, not just its
-        // index argument.
-        const ir::type *array_type = lookup(e.callee);
-        if (array_type && array_type->array_depth > 0) {
+        // 'mem(addr)' and 'vec(3)' are call-shaped: the object is read, not just the index.
+        if (lookup(e.callee)) {
             out.insert(to_lower(e.callee));
         }
         for (expr *arg : e.args) {
@@ -4020,9 +4038,50 @@ std::string latched_signal(std::span<ir::stmt *> body)
 
 } // namespace
 
-// Combinational processes use blocking assignment in SV, so reading a signal after writing it in
-// the same process would see the new value, but VHDL returns the pre-invocation value (9.5.1).
-// Fix (docs/PLAN.md `read-after-write`, default `temp`): reads use a start-of-process shadow.
+// Every name whose value an expression may take, for 'state-variable=error'. Unlike
+// 'collect_read_names', an attribute such as 'v'length' doesn't count.
+void mentioned(const expr *e, std::unordered_set<std::string> &out)
+{
+    if (!e || e->kind == expr_kind::ATTRIBUTE) {
+        return; // 'length and its kin don't read the value
+    }
+    if (e->kind == expr_kind::NAME) {
+        out.insert(hb::common::to_lower(e->text));
+    }
+    if (e->kind == expr_kind::CALL) {
+        out.insert(hb::common::to_lower(e->callee));
+    }
+    mentioned(e->a, out);
+    mentioned(e->b, out);
+    mentioned(e->c, out);
+    for (const expr *arg : e->args) {
+        mentioned(arg, out);
+    }
+}
+
+// What a statement itself reads, not counting the statements inside it.
+void mentioned_by(const stmt &s, std::unordered_set<std::string> &out)
+{
+    mentioned(s.value, out);
+    mentioned(s.index, out);
+    mentioned(s.selector, out);
+    mentioned(s.assert_report, out);
+    for (const if_branch &b : s.branches) {
+        mentioned(b.condition, out);
+    }
+    // A deeper target's indices and bounds are read; its base name is not.
+    for (const expr *part = s.target_expr; part; part = part->a) {
+        mentioned(part->b, out);
+        mentioned(part->c, out);
+        for (const expr *index : part->args) {
+            mentioned(index, out);
+        }
+    }
+}
+
+// Blocking assignment would show a read after a write the new value; VHDL gives the old (9.5.1).
+// So reads use a copy (`read-after-write=temp`), made in a block of its own: made inside, a
+// simulator wouldn't rerun the process when the signal changes.
 void lowerer::lower_comb_process(const process_stmt &p, ir::process &out, int process_index)
 {
     out.kind = ir::process_kind::COMB;
@@ -4042,12 +4101,19 @@ void lowerer::lower_comb_process(const process_stmt &p, ir::process &out, int pr
         if (!t) {
             continue; // the assignment itself will report "undeclared"
         }
+        if (options_.refuse.read_after_write) {
+            report(p.line, p.column,
+                   std::format("--opt read-after-write=error: this process reads and assigns '{}'",
+                               spelling_[lname]));
+            continue;
+        }
         std::string shadow_str = std::format("{}__rw{}", lname, process_index);
         if (!declare_unique(shadow_str, 0, 0, "generated shadow signal")) {
             continue; // a name this unlikely to collide isn't worth failing the build over
         }
         std::string_view shadow = arena_string(shadow_str);
-        region_->signals.push_back(ir::signal{shadow, *t, {}});
+        // The copy starts as its source does: an initial value alone would not rerun its block.
+        region_->signals.push_back(ir::signal{shadow, *t, initial_values_[lname]});
         raw_shadow_[lname] = shadow;
 
         auto *orig = arena_.make<ir::expr>();
@@ -4065,8 +4131,14 @@ void lowerer::lower_comb_process(const process_stmt &p, ir::process &out, int pr
     std::vector<ir::stmt *> body = lower_stmts(p.body);
     raw_shadow_.clear();
 
-    snapshots.insert(snapshots.end(), body.begin(), body.end());
-    out.body = hb::common::make_array<ir::stmt *>(arena_, snapshots);
+    if (!snapshots.empty()) {
+        ir::process copy;
+        copy.kind = ir::process_kind::COMB;
+        copy.is_copy = true;
+        copy.body = hb::common::make_array<ir::stmt *>(arena_, snapshots);
+        region_->processes.push_back(copy); // ahead of 'out', which the caller adds
+    }
+    out.body = hb::common::make_array<ir::stmt *>(arena_, body);
 
     // SV's 'always_comb' may not hold a value, and tools drop the condition that would.
     if (std::string held = latched_signal(body); !held.empty()) {
@@ -4129,6 +4201,10 @@ bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process
             .push_back(ir::signal{v.name, *t, {}, v.type.line});
     }
 
+    if (options_.refuse.state_variables) {
+        refuse_held_variables(p, {scope.names.begin(), scope.names.end()});
+    }
+
     if (!p.sensitivity.empty() && p.body.size() == 1 && p.body[0]->kind == stmt_kind::IF_STMT) {
         const stmt &top = *p.body[0];
         for (std::size_t i = 0; i < top.branches.size(); ++i) {
@@ -4172,8 +4248,10 @@ bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process
             }
             out.resets = hb::common::make_array<ir::async_control>(arena_, resets);
             out.kind = ir::process_kind::FF;
+            // NOLINTBEGIN(bugprone-unchecked-optional-access): checked at the top of the loop
             out.clock = clk->first;
             out.edge = clk->second;
+            // NOLINTEND(bugprone-unchecked-optional-access)
             if (i == 0) {
                 out.clock_line = top.line;
                 out.body = hb::common::make_array<ir::stmt *>(arena_, lower_stmts(b.body));
@@ -4207,6 +4285,11 @@ bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process
     // recognized) statement is a wait. Everything after it is the clocked body, the same as the
     // sensitivity-list form, minus the clock check (the wait is it).
     if (p.sensitivity.empty() && !p.body.empty() && p.body[0]->kind == stmt_kind::WAIT_UNTIL) {
+        if (options_.refuse.wait_process) {
+            report(p.body[0]->line, p.body[0]->column,
+                   "--opt wait-process=error: this process is clocked by 'wait until'");
+            return false;
+        }
         auto clk = recognize_clock_edge(*p.body[0]->value);
         if (!clk) {
             report(p.body[0]->line, p.body[0]->column,
@@ -4717,6 +4800,93 @@ ir::process lowerer::lower_concurrent_assert(const concurrent_assert &a)
     return proc;
 }
 
+void lowerer::check_nine_value(const expr &e, std::string_view values)
+{
+    std::size_t at = values.find_first_of("UW-LH");
+    if (options_.refuse.nine_value && at != std::string_view::npos) {
+        report(e.line, e.column,
+               std::format("--opt nine-value=error: '{}' is not one of 0, 1, x and z", values[at]));
+    }
+}
+
+bool lowerer::refuses_initial_value(const expr &value, std::string_view what, std::string_view name)
+{
+    if (!options_.refuse.initial_values) {
+        return false;
+    }
+    report(value.line, value.column,
+           std::format("--opt init-value=error: {} '{}' has an initial value", what, name));
+    return true;
+}
+
+// Adds to `held` those of `variables` that `body` may read before it assigns them: they would
+// hold a value from the run before. Assigning a part of one doesn't count.
+void lowerer::find_held(std::span<stmt *> body, const std::unordered_set<std::string> &variables,
+                        std::unordered_set<std::string> &assigned, std::set<std::string> &held)
+{
+    // What every one of several alternative paths assigns.
+    std::optional<std::unordered_set<std::string>> common;
+    auto path = [&](std::span<stmt *> arm) {
+        std::unordered_set<std::string> after = assigned;
+        find_held(arm, variables, after, held);
+        if (common) {
+            std::erase_if(*common, [&](const std::string &name) { return !after.contains(name); });
+        } else {
+            common = std::move(after);
+        }
+    };
+    for (const stmt *s : body) {
+        common.reset();
+        std::unordered_set<std::string> read;
+        mentioned_by(*s, read);
+        for (const std::string &name : read) {
+            if (variables.contains(name) && !assigned.contains(name)) {
+                held.insert(name);
+            }
+        }
+        if (s->kind == stmt_kind::ASSIGN) {
+            if (s->is_variable && !s->index && !s->target_expr && s->field.empty()) {
+                assigned.insert(to_lower(s->target));
+            }
+        } else if (s->kind == stmt_kind::IF_STMT) {
+            bool has_else = false;
+            for (const if_branch &b : s->branches) {
+                path(b.body);
+                has_else = has_else || !b.condition;
+            }
+            if (!has_else) {
+                path({});
+            }
+        } else if (s->kind == stmt_kind::CASE_STMT) {
+            for (const case_choice &c : s->cases) {
+                path(c.body);
+            }
+        } else if (s->kind == stmt_kind::FOR_LOOP) {
+            std::unordered_set<std::string> inside = assigned; // the range may be empty
+            find_held(s->body, variables, inside, held);
+        }
+        if (common) {
+            assigned = std::move(*common);
+        }
+    }
+}
+
+void lowerer::refuse_held_variables(const process_stmt &p,
+                                    const std::unordered_set<std::string> &variables)
+{
+    std::unordered_set<std::string> assigned;
+    std::set<std::string> held;
+    find_held(p.body, variables, assigned, held);
+    for (const variable_decl &v : p.locals) {
+        if (held.contains(to_lower(v.name))) {
+            report(v.type.line, v.type.column,
+                   std::format("--opt state-variable=error: variable '{}' may be read before it "
+                               "is assigned, so it holds a value between runs",
+                               v.name));
+        }
+    }
+}
+
 void lowerer::reject_dropped_initial_value(const expr &value, std::string_view what,
                                            std::string_view name)
 {
@@ -4790,11 +4960,12 @@ void lowerer::lower_signal(const signal_decl &s)
         return;
     }
     declare(s.name, *t);
-    if (s.default_value && t->array_depth == 0) {
+    bool is_kept = s.default_value && !refuses_initial_value(*s.default_value, "signal", s.name);
+    if (is_kept && t->array_depth == 0) {
         reject_dropped_initial_value(*s.default_value, "signal", s.name);
     }
     std::vector<ir::expr *> init_values;
-    if (s.default_value && t->array_depth > 0 && !options_.drop_init_values) {
+    if (is_kept && t->array_depth > 0 && !options_.drop_init_values) {
         lower_array_initial_value(*s.default_value, *t, s.name, init_values);
         if (!init_values.empty() && options_.asic_target) {
             diagnostics_.report(
@@ -4807,8 +4978,9 @@ void lowerer::lower_signal(const signal_decl &s)
                 "INITVAL");
         }
     }
-    region_->signals.push_back(ir::signal{
-        s.name, *t, hb::common::make_array<ir::expr *>(arena_, init_values), s.type.line});
+    std::span<ir::expr *> initial = hb::common::make_array<ir::expr *>(arena_, init_values);
+    initial_values_[to_lower(s.name)] = initial; // also when empty: it may hide an outer one
+    region_->signals.push_back(ir::signal{s.name, *t, initial, s.type.line});
 }
 
 // Everything a region declares and does, into the current one. A block only scopes names, so
@@ -4911,6 +5083,7 @@ ir::region lowerer::lower_generate_scope(const concurrent_region &body,
     auto declared = declared_names_;
     auto constants = local_constants_;
     auto variables = variable_names_;
+    auto initial = initial_values_;
     region_builder builder;
     region_builder *outer = std::exchange(region_, &builder);
     std::string prefix = std::exchange(label_prefix_, {});
@@ -4922,6 +5095,7 @@ ir::region lowerer::lower_generate_scope(const concurrent_region &body,
     declared_names_ = std::move(declared);
     local_constants_ = std::move(constants);
     variable_names_ = std::move(variables);
+    initial_values_ = std::move(initial);
     return finish_region(builder);
 }
 
@@ -5655,7 +5829,9 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
             continue;
         }
         declare(p.name, *t);
-        if (p.default_value && dir != ir::port_dir::INPUT && !options_.drop_init_values) {
+        if (p.default_value && dir != ir::port_dir::INPUT &&
+            !refuses_initial_value(*p.default_value, "port", p.name) &&
+            !options_.drop_init_values) {
             report(p.type.line, p.type.column,
                    std::format("port '{}' has an initial value, which isn't emitted; remove it, "
                                "or give '--opt init-value=drop' to discard it",
@@ -5684,11 +5860,17 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
         }
         declare(v.name, *t);
         variable_names_.insert(to_lower(v.name));
-        if (v.default_value && t->array_depth == 0) {
+        if (options_.refuse.shared_variables) {
+            report(v.type.line, v.type.column,
+                   std::format("--opt shared-var=error: '{}' is a shared variable", v.name));
+        }
+        bool is_kept =
+            v.default_value && !refuses_initial_value(*v.default_value, "shared variable", v.name);
+        if (is_kept && t->array_depth == 0) {
             reject_dropped_initial_value(*v.default_value, "shared variable", v.name);
         }
         std::vector<ir::expr *> init_values;
-        if (v.default_value && t->array_depth > 0 && !options_.drop_init_values) {
+        if (is_kept && t->array_depth > 0 && !options_.drop_init_values) {
             lower_array_initial_value(*v.default_value, *t, v.name, init_values);
             if (!init_values.empty() && options_.asic_target) {
                 diagnostics_.report(

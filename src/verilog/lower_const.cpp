@@ -644,4 +644,18 @@ amount lowerer::larger(const amount &a, const amount &b, location loc)
     return is_larger(b, a, loc) ? b : a;
 }
 
+// The bits of '~x', or of '-x', which is one more.
+std::string_view lowerer::complemented(std::string_view bits, bool is_negation)
+{
+    std::string out(bits);
+    for (char &bit : out) {
+        bit = bit == '1' ? '0' : '1';
+    }
+    for (std::size_t i = out.size(); is_negation && i-- > 0;) {
+        is_negation = out[i] == '1';
+        out[i] = is_negation ? '0' : '1';
+    }
+    return keep(out);
+}
+
 } // namespace hb::verilog

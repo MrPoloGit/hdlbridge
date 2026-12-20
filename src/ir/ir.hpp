@@ -342,6 +342,8 @@ struct process {
     std::span<stmt *> body;
     int line = 0;       // in the source, to place its comments
     int clock_line = 0; // ff only: of the clock test, when no statement is left for it
+    // A 'read-after-write' copy, written 'always @*': Verilator 5 misorders it as 'always_comb'.
+    bool is_copy = false;
 };
 
 // One item of an instance's generic or port map: the submodule's own name and the lowered actual

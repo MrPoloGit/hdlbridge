@@ -8,6 +8,7 @@
 #include <cctype>
 #include <format>
 
+#include "emit/vhdl_layout.hpp"
 #include "emit/vhdl_writer.hpp"
 
 namespace hb::emit
@@ -208,7 +209,13 @@ std::string vhdl_writer::indent(int level) const
     return std::string(static_cast<std::size_t>(level * style_.indent_width), style_.indent_char);
 }
 
-// The comment lines right above `line`.
+bool vhdl_writer::is_blank_in_source(int line) const
+{
+    return line > 0 && !comments_->code.contains(line) && !comments_->own.contains(line) &&
+           !comments_->trailing.contains(line);
+}
+
+// The comment lines right above `line`, and with 'blank-lines=keep' a blank line above those.
 std::string vhdl_writer::lead(int line, int level)
 {
     if (!comments_ || line <= 0) {
@@ -219,8 +226,14 @@ std::string vhdl_writer::lead(int line, int level)
         --first;
     }
     std::string out;
+    if (style_.keep_blank_lines && is_blank_in_source(first - 1) && blanked_.insert(first).second) {
+        out = "\n";
+    }
     for (int at = first; at < line; ++at) {
         used_comments_.insert(at);
+        if (style_.strip_comments) {
+            continue;
+        }
         const std::string &text = comments_->own.at(at);
         for (std::size_t from = 0; from <= text.size();) {
             std::size_t end = std::min(text.find('\n', from), text.size());
@@ -235,7 +248,8 @@ std::string vhdl_writer::lead(int line, int level)
 // The comment after the code on 'line', the first time only: one line may give several.
 std::string vhdl_writer::trail(int line)
 {
-    if (!comments_ || !comments_->trailing.contains(line) || !trailed_.insert(line).second) {
+    if (!comments_ || style_.strip_comments || !comments_->trailing.contains(line) ||
+        !trailed_.insert(line).second) {
         return {};
     }
     std::string text = comments_->trailing.at(line);
@@ -286,6 +300,47 @@ void vhdl_writer::declare_interface()
     declare_signals(module_);
 }
 
+// The entity's port list. With 'ports=compact', neighbours alike in mode, type and starting
+// value share a line, unless a comment belongs between them.
+std::string vhdl_writer::ports_text()
+{
+    struct port_line {
+        std::string lead;
+        std::string names;
+        std::string declared;
+        std::string trail;
+    };
+    std::vector<port_line> lines;
+    for (const hb::ir::port &p : module_.ports) {
+        const char *mode = "inout";
+        if (p.dir == hb::ir::port_dir::INPUT) {
+            mode = "in";
+        } else if (p.dir == hb::ir::port_dir::OUTPUT) {
+            mode = "out";
+        }
+        std::string init = p.init ? " := " + value(*p.init, rep_of(p.kind)) : "";
+        port_line next{lead(p.line, 2), names_.ref(p.name),
+                       std::format("{} {}{}", mode, signal_type_text(p.kind), init), trail(p.line)};
+        bool is_joined = style_.compact_ports && !lines.empty() && next.lead.empty() &&
+                         next.trail.empty() && lines.back().trail.empty() &&
+                         lines.back().declared == next.declared;
+        if (is_joined) {
+            lines.back().names += ", " + next.names;
+        } else {
+            lines.push_back(std::move(next));
+        }
+    }
+    if (lines.empty()) {
+        return {};
+    }
+    std::string out = indent(1) + "port (\n";
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        out += std::format("{}{}{} : {}{}{}\n", lines[i].lead, indent(2), lines[i].names,
+                           lines[i].declared, i + 1 < lines.size() ? ";" : "", lines[i].trail);
+    }
+    return out + indent(1) + ");\n";
+}
+
 std::string vhdl_writer::entity_text()
 {
     std::string name = vhdl_module_name(module_.name);
@@ -306,23 +361,7 @@ std::string vhdl_writer::entity_text()
         is_static_ = outer_static;
         out += indent(1) + ");\n";
     }
-    if (!module_.ports.empty()) {
-        out += indent(1) + "port (\n";
-        for (std::size_t i = 0; i < module_.ports.size(); ++i) {
-            const hb::ir::port &p = module_.ports[i];
-            const char *mode = "inout";
-            if (p.dir == hb::ir::port_dir::INPUT) {
-                mode = "in";
-            } else if (p.dir == hb::ir::port_dir::OUTPUT) {
-                mode = "out";
-            }
-            std::string init = p.init ? " := " + value(*p.init, rep_of(p.kind)) : "";
-            out += std::format("{}{}{} : {} {}{}{}{}\n", lead(p.line, 2), indent(2),
-                               names_.ref(p.name), mode, signal_type_text(p.kind), init,
-                               i + 1 < module_.ports.size() ? ";" : "", trail(p.line));
-        }
-        out += indent(1) + ");\n";
-    }
+    out += ports_text();
     return out + "end entity;\n";
 }
 
@@ -491,8 +530,9 @@ std::string vhdl_writer::instance_text(const hb::ir::instance &i, int level)
                 formal = std::format("{}({})", type_name(outer), formal);
             }
         }
-        ports +=
-            std::format("{}{}{} => {}", n == 0 ? "" : ",\n", indent(level + 2), formal, actual);
+        std::string before = style_.compact_ports ? ", " : ",\n" + indent(level + 2);
+        std::string first = style_.compact_ports ? "" : indent(level + 2);
+        ports += std::format("{}{} => {}", n == 0 ? first : before, formal, actual);
     }
     std::string generics;
     bool outer_static = std::exchange(is_static_, true);
@@ -502,18 +542,24 @@ std::string vhdl_writer::instance_text(const hb::ir::instance &i, int level)
         std::string actual = declared != child.generics.end() && declared->is_typed
                                  ? value(*g.actual, rep_of(declared->kind))
                                  : integer(*g.actual);
-        generics += std::format("{}{}{} => {}", generics.empty() ? "" : ",\n", indent(level + 2),
+        std::string before = style_.compact_ports ? ", " : ",\n" + indent(level + 2);
+        std::string first = style_.compact_ports ? "" : indent(level + 2);
+        generics += std::format("{}{} => {}", generics.empty() ? first : before,
                                 child_names.ref(g.name), actual);
     }
     is_static_ = outer_static;
     std::string out = std::format("{}{}{} : entity work.{}", lead(i.line, level), indent(level),
                                   names_.declare(i.label), vhdl_module_name(i.module_name));
-    if (!generics.empty()) {
-        out += std::format("\n{0}generic map (\n{1}\n{0})", indent(level + 1), generics);
-    }
-    if (!ports.empty()) {
-        out += std::format("\n{0}port map (\n{1}\n{0})", indent(level + 1), ports);
-    }
+    auto add_map = [&](std::string_view kind, const std::string &items) {
+        if (items.empty()) {
+            return;
+        }
+        std::string pad = indent(level + 1);
+        out += style_.compact_ports ? std::format("\n{}{} map ({})", pad, kind, items)
+                                    : std::format("\n{0}{1} map (\n{2}\n{0})", pad, kind, items);
+    };
+    add_map("generic", generics);
+    add_map("port", ports);
     return out + ";\n";
 }
 
@@ -552,7 +598,7 @@ std::string vhdl_writer::write(std::string_view source_file)
     }
     std::string declared = declarations() + copies;
 
-    std::string out = std::format("-- Generated by hdlbridge from {}\n\n", source_file);
+    std::string out = style_.header ? vhdl_header(source_file) : std::string{};
     std::string context =
         "library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\n";
     if (!in_entity.empty()) {
@@ -564,6 +610,7 @@ std::string vhdl_writer::write(std::string_view source_file)
     out += std::format("\narchitecture {} of {} is\n", rtl_name, name);
     out += helpers() + declared;
     out += "begin\n" + body + "end architecture;\n";
+    out = apply_layout(out, style_);
     if (style_.upper_keywords) {
         out = with_upper_keywords(out);
     }
@@ -603,6 +650,11 @@ void drop_incomplete(ir_modules &modules)
                           return !has_all_children(*entry.second, modules);
                       }) != 0;
     }
+}
+
+std::string vhdl_header(std::string_view source_file)
+{
+    return std::format("-- Generated by hdlbridge from {}\n\n", source_file);
 }
 
 std::string emit_vhdl(const hb::ir::module &module, std::string_view source_file,

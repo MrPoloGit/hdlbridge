@@ -14,6 +14,18 @@ namespace
 using hb::ir::expr;
 using hb::ir::expr_kind;
 
+// True if `e` is operators over literals alone, which have no type of their own.
+bool is_all_literals(const expr &e)
+{
+    if (e.kind == expr_kind::UNARY) {
+        return is_all_literals(*e.a);
+    }
+    if (e.kind == expr_kind::BINARY) {
+        return is_all_literals(*e.a) && is_all_literals(*e.b);
+    }
+    return e.kind == expr_kind::BIT_VECTOR_CONST;
+}
+
 } // namespace
 
 // The destination of an assignment, and the type its value must have.
@@ -152,10 +164,11 @@ std::string vhdl_writer::case_text(const hb::ir::stmt &s, int level)
         }
     }
     std::string_view matching = s.is_matching ? "?" : "";
-    std::string out = std::format(
-        "{}{}case{} {} is{}\n", lead(s.line, level), indent(level), matching,
-        style_.vhdl93 ? qualified_selector(*s.selector, kind) : value(*s.selector, kind),
-        trail(s.line));
+    bool is_qualified = style_.vhdl93 || is_all_literals(*s.selector);
+    std::string out =
+        std::format("{}{}case{} {} is{}\n", lead(s.line, level), indent(level), matching,
+                    is_qualified ? qualified_selector(*s.selector, kind) : value(*s.selector, kind),
+                    trail(s.line));
     bool has_others = false;
     for (const hb::ir::case_choice &choice : s.cases) {
         std::string choices;

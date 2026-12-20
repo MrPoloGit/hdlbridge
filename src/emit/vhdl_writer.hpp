@@ -95,6 +95,8 @@ class vhdl_writer
     std::string signal_type_text(const hb::ir::type &type);
     std::string instance_text(const hb::ir::instance &i, int level);
     std::string lead(int line, int level);
+    bool is_blank_in_source(int line) const;
+    std::string ports_text();
     std::string signal_declarations(std::span<const hb::ir::signal> signals, int level);
     std::string constant_declarations(std::span<const hb::ir::localparam> constants, int level);
     std::string initial_words(const hb::ir::signal &s);
@@ -142,6 +144,7 @@ class vhdl_writer
     std::set<std::string> helpers_;
     std::set<int> used_comments_;
     std::set<int> trailed_;   // lines whose trailing comment is out
+    std::set<int> blanked_;   // lines a source's blank line has been put above
     rep returned_ = rep::VEC; // what the function being written returns
     bool is_static_ = false;  // writing a generic or a constant
 };

@@ -1,0 +1,1 @@
+design.vhd:35:0: warning: 1 piece(s) of this assertion's message are built by VHDL string function(s) joined, which Verilog cannot write: left out of the message [STRINGMSG]

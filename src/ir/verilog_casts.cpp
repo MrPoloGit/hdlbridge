@@ -304,8 +304,9 @@ expr *verilog_lowerer::spell_out_extension(expr *e, long long to)
 // pad's width is the difference, which only elaboration knows. Null for anything else.
 expr *verilog_lowerer::pad_symbolic(expr *operand, int target, bool want_signed)
 {
-    if (target <= 0 || operand->kind != expr_kind::NAME || is_signed_value(operand) ||
-        known_width(operand)) {
+    // A pad can't cut, so with 'casts_symbolic' the size cast does both.
+    if (options_.casts_symbolic || target <= 0 || operand->kind != expr_kind::NAME ||
+        is_signed_value(operand) || known_width(operand)) {
         return nullptr;
     }
     std::optional<type> kind = type_of(operand);

@@ -104,7 +104,12 @@ class verilog_lowerer
                            std::vector<concurrent_assign> &drivers);
     void expand_port_connection(const connection &c, std::vector<connection> &out);
     static expr *field_of_construct(const expr &record, std::string_view field);
+    // verilog_strings.cpp: the string pieces of messages
     void string_calls(const expr *e, std::vector<std::string_view> &names) const;
+    expr *selected_text(const expr &e, int depth);
+    expr *returned_text(std::span<stmt *const> body, const function &f, std::span<expr *const> args,
+                        int depth);
+    expr *with_arguments(const expr &e, const function &f, std::span<expr *const> args);
     void strip_string_message(stmt &s);
     void strip_string_messages(std::span<stmt *> body);
     void strip_string_messages(region &r);

@@ -21,6 +21,9 @@ using ir_modules = std::map<std::string_view, const hb::ir::module *>;
 // written, since an instance takes its port types from its child.
 void drop_incomplete(ir_modules &modules);
 
+// The comment an output file starts with, its blank line included.
+std::string vhdl_header(std::string_view source_file);
+
 // The IR must carry widths on its expressions, as the Verilog front end builds it.
 std::string emit_vhdl(const hb::ir::module &module, std::string_view source_file,
                       const ir_modules &modules, std::vector<name_mapping> *name_map = nullptr,

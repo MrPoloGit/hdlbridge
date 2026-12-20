@@ -8,6 +8,7 @@
 
 #include "driver/args.hpp"
 #include "verilog/lower.hpp"
+#include "vhdl/refusals.hpp"
 
 namespace hb::driver
 {
@@ -26,11 +27,20 @@ struct resolved_settings {
     bool flatten_records = false;     // '--opt record=flatten' (Verilog output)
 
     hb::verilog::lower_options verilog; // '--opt' choices for Verilog input
+    hb::vhdl::refusals refuse;          // '--opt <name>=error' for VHDL input
 
     int indent_width = 4;        // '--style indent=N' (1 to 8)
     char indent_char = ' ';      // '--style indent-char=space|tab'
     bool crlf = false;           // '--style line-ending=crlf'
     bool upper_keywords = false; // '--style keyword-case=upper'
+    // VHDL output only:
+    bool header = true;            // '--style header=off'
+    bool end_labels = false;       // '--style end-labels=add'
+    bool compact_ports = false;    // '--style ports=compact'
+    bool align = false;            // '--style align=on'
+    bool keep_blank_lines = false; // '--style blank-lines=keep'
+    int line_width = 0;            // '--style line-width=N', 0 is off
+    bool per_source = false;       // '--style layout=per-source'
 };
 
 // Validates every entry of `opts.conv_options`, `opts.style_options` and `opts.style_preset`

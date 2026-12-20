@@ -37,6 +37,8 @@ struct lower_options {
     bool error_on_latch = false;
     bool error_on_system_task = false;
     bool error_on_inout = false;
+    bool error_on_memory = false;
+    bool error_on_unsized = false; // a number without a size used as a value
     bool is_vhdl93 = false;
     bool keeps_verilog = false; // Verilog or SV out: no warnings about VHDL
 };

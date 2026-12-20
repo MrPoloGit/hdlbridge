@@ -55,6 +55,7 @@ struct expr {
     std::string_view bits; // MSB first: '0', '1', 'x', 'z'
     bool is_sized = false;
     bool is_signed = false;
+    bool is_written_unsized = false; // a source literal with no size ('unsized=error')
 };
 
 enum class stmt_kind {

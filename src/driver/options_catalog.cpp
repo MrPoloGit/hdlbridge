@@ -146,8 +146,8 @@ const std::vector<catalog_entry> &vsv_input_catalog()
         {"initial", {"values", "drop", "error"}, "values", ""},
         {"task", {"procedure", "inline", "error"}, "procedure", ""},
         {"sys-task", {"drop", "report", "error"}, "drop", "no 'report' is made from a task yet"},
-        {"memory", {"infer", "plain", "error"}, "infer", "memories are always plain arrays"},
-        {"unsized", {"verilog", "error"}, "verilog", "unsized numbers are sized as Verilog does"},
+        {"memory", {"infer", "plain", "error"}, "infer", "only for Verilog and SV input"},
+        {"unsized", {"verilog", "error"}, "verilog", "only for Verilog and SV input"},
         {"inout", {"preserve", "split", "error"}, "preserve", "ports aren't split yet"},
         {"latch", {"keep", "error"}, "keep", ""},
         {"plusargs", {"error", "generic"}, "error", "plusargs aren't turned into generics yet"},
@@ -190,10 +190,34 @@ bool resolve_verilog(std::string_view key, std::string_view value, hb::verilog::
         out.declare_implicit = value == "declare";
     } else if (key == "latch") {
         out.error_on_latch = value == "error";
+    } else if (key == "memory") { // 'plain' and 'infer' are both a plain array
+        out.error_on_memory = value == "error";
+    } else if (key == "unsized") {
+        out.error_on_unsized = value == "error";
     } else if (key == "sys-task" && value != "report") {
         out.error_on_system_task = value == "error";
     } else if (key == "inout" && value != "split") {
         out.error_on_inout = value == "error";
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// True if `key` is a VHDL-input option that is now fully handled: its default, or 'error'.
+bool resolve_refusal(std::string_view key, std::string_view value, hb::vhdl::refusals &out)
+{
+    bool is_error = value == "error";
+    if (key == "nine-value") {
+        out.nine_value = is_error;
+    } else if (key == "read-after-write") {
+        out.read_after_write = is_error;
+    } else if (key == "state-variable") {
+        out.state_variables = is_error;
+    } else if (key == "wait-process") {
+        out.wait_process = is_error;
+    } else if (key == "shared-var" && value != "keep") {
+        out.shared_variables = is_error;
     } else {
         return false;
     }
@@ -225,29 +249,59 @@ const std::vector<catalog_entry> &style_catalog()
         {"end-labels",
          {"keep", "add", "omit"},
          "omit",
-         "no trailing 'endmodule : name'-shaped label is ever emitted, since this is a freshly "
-         "generated file, not a preserved/re-labeled one"},
-        {"ports", {"one-per-line", "compact"}, "one-per-line", ""},
-        {"align",
-         {"on", "off"},
-         "off",
-         "no column-alignment logic exists yet: every line is emitted independently"},
+         "only VHDL output adds end labels, and the source's own aren't recorded to keep"},
+        {"ports", {"one-per-line", "compact"}, "one-per-line", "only VHDL output has it"},
+        {"align", {"on", "off"}, "off", "only VHDL output has it"},
         {"keyword-case", {"lower", "upper"}, "lower", ""}, // special-cased
-        {"blank-lines",
-         {"keep", "collapse"},
-         "collapse",
-         "every output file is synthesized fresh from the IR with the emitter's own fixed "
-         "layout, not reprinted from the source, so there is no original blank-line structure "
-         "to keep"},
+        {"blank-lines", {"keep", "collapse"}, "collapse", "only VHDL output has 'keep'"},
         {"comments", {"keep", "strip"}, "keep", ""}, // special-cased
-        {"header", {"on", "off"}, "on", ""},
-        {"layout",
-         {"per-source", "per-unit"},
-         "per-unit",
-         "driver/main.cpp emits one output file per entity (per design unit), not one per input "
-         "file"},
+        {"header", {"on", "off"}, "on", "only VHDL output can leave it out"},
+        {"layout", {"per-source", "per-unit"}, "per-unit", "only VHDL output has 'per-source'"},
     };
     return table;
+}
+
+// The style keys only VHDL output acts on. True if `kv` was one of them.
+bool resolve_vhdl_style(const key_value &kv, resolved_settings &out)
+{
+    if (kv.key == "keyword-case") {
+        out.upper_keywords = kv.value == "upper";
+    } else if (kv.key == "header") {
+        out.header = kv.value == "on";
+    } else if (kv.key == "end-labels" && kv.value != "keep") {
+        out.end_labels = kv.value == "add";
+    } else if (kv.key == "ports") {
+        out.compact_ports = kv.value == "compact";
+    } else if (kv.key == "align") {
+        out.align = kv.value == "on";
+    } else if (kv.key == "blank-lines") {
+        out.keep_blank_lines = kv.value == "keep";
+    } else if (kv.key == "layout") {
+        out.per_source = kv.value == "per-source";
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// 'line-width=N': 0 is off. VHDL output wraps at 40 columns or more.
+void resolve_line_width(std::string_view value, bool is_vhdl, resolved_settings &out,
+                        std::vector<std::string> &errors)
+{
+    int width = 0;
+    auto [ptr, ec] = std::from_chars(value.data(), std::to_address(value.end()), width);
+    if (ec != std::errc{} || ptr != std::to_address(value.end()) || width < 0) {
+        errors.push_back(
+            std::format("--style line-width={}: expected a non-negative number", value));
+    } else if (width != 0 && !is_vhdl) {
+        errors.push_back(std::format(
+            "--style line-width={}: not implemented yet: only VHDL output is wrapped", value));
+    } else if (width != 0 && width < 40) {
+        errors.push_back(
+            std::format("--style line-width={}: expected 0 (off) or 40 or more", value));
+    } else {
+        out.line_width = width;
+    }
 }
 
 bool value_is_listed(const catalog_entry &entry, std::string_view value)
@@ -322,6 +376,10 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         }
         if (kv.key == "record") {
             out.flatten_records = false;
+            out.refuse.records = kv.value == "error";
+            if (out.refuse.records) {
+                continue;
+            }
         }
         if (kv.key == "array-port" && (kv.value == "flatten" || kv.value == "split")) {
             // VHDL output takes 'flatten' for SystemVerilog's array ports.
@@ -352,11 +410,10 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         }
         if (kv.key == "init-value") {
             out.drop_init_values = kv.value == "drop";
-            if (kv.value != "drop" && kv.value != "keep") {
-                errors.push_back(std::format(
-                    "--opt init-value={}: not implemented yet (only 'keep' and 'drop' are)",
-                    kv.value));
-            }
+            out.refuse.initial_values = kv.value == "error";
+            continue;
+        }
+        if (resolve_refusal(kv.key, kv.value, out.refuse)) {
             continue;
         }
         if (kv.key == "clocked-process") {
@@ -419,21 +476,7 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
             continue;
         }
         if (kv.key == "line-width") {
-            int width = 0;
-            auto [ptr, ec] =
-                std::from_chars(kv.value.data(), std::to_address(kv.value.end()), width);
-            if (ec != std::errc{} || ptr != std::to_address(kv.value.end()) || width < 0) {
-                errors.push_back(
-                    std::format("--style line-width={}: expected a non-negative number", kv.value));
-                continue;
-            }
-            if (width != 0) {
-                errors.push_back(std::format(
-                    "--style line-width={}: not implemented yet: no line-wrapping logic exists "
-                    "yet (only '0', off, which is this project's actual current behavior "
-                    "regardless of this key, works right now)",
-                    kv.value));
-            }
+            resolve_line_width(kv.value, opts.to == target_language::VHDL, out, errors);
             continue;
         }
         if (kv.key == "line-ending") {
@@ -451,8 +494,7 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
         if (!validate(style_candidates, "--style", kv.key, kv.value, errors, &entry)) {
             continue;
         }
-        if (kv.key == "keyword-case" && opts.to == target_language::VHDL) {
-            out.upper_keywords = kv.value == "upper";
+        if (opts.to == target_language::VHDL && resolve_vhdl_style(kv, out)) {
             continue;
         }
         if (kv.key == "comments") {

@@ -1,0 +1,1 @@
+--to sv design.v -o . --style align=on --style line-width=80 --style ports=compact --style header=off

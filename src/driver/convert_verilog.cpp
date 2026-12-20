@@ -23,6 +23,12 @@ namespace
 
 using comment_map = std::map<std::string, hb::common::comment_table, std::less<>>;
 
+struct vhdl_unit {
+    const hb::verilog::module_decl *module = nullptr;
+    std::string file;
+    std::string text;
+};
+
 // Where module `m` first spells `name`, which is where it declares it. The module's own position
 // for a name the source doesn't spell.
 hb::common::source_location first_spelled(std::span<const hb::verilog::token> tokens,
@@ -88,9 +94,107 @@ void collect_used(std::span<const hb::verilog::item> items, const hb::verilog::m
     }
 }
 
+// Adds `unit` to `ordered`, after the units of its own file that it instantiates.
+void place_unit(const vhdl_unit &unit, std::span<const vhdl_unit> units,
+                const hb::verilog::module_map &modules,
+                std::set<const hb::verilog::module_decl *> &placed,
+                std::vector<const vhdl_unit *> &ordered)
+{
+    if (!placed.insert(unit.module).second) {
+        return;
+    }
+    std::set<std::string_view> used;
+    collect_used(unit.module->items, modules, used);
+    for (const vhdl_unit &other : units) {
+        if (other.file == unit.file && used.contains(other.module->name)) {
+            place_unit(other, units, modules, placed, ordered);
+        }
+    }
+    ordered.push_back(&unit);
+}
+
+// Whether some files each need another of them analysed first: no order of whole files works.
+bool have_file_cycle(const std::vector<vhdl_unit> &units, const hb::verilog::module_map &modules)
+{
+    std::map<std::string_view, std::set<std::string_view>> needs;
+    for (const vhdl_unit &unit : units) {
+        std::set<std::string_view> used;
+        collect_used(unit.module->items, modules, used);
+        std::set<std::string_view> &of_file = needs[unit.file];
+        for (std::string_view name : used) {
+            std::string_view file = modules.at(name)->loc.file;
+            if (file != unit.file) {
+                of_file.insert(file);
+            }
+        }
+    }
+    // Take away each file that needs none still there, until none can be.
+    for (bool is_taken = true; is_taken;) {
+        is_taken = std::erase_if(needs, [&](const auto &entry) {
+                       return std::ranges::none_of(entry.second, [&](std::string_view file) {
+                           return needs.contains(file);
+                       });
+                   }) > 0;
+    }
+    return !needs.empty();
+}
+
+// '--style layout=per-source': each source's entities in one '.vhd', each after those it uses.
+// A source with a module that wasn't converted gives no file at all.
+void add_per_source(const std::vector<vhdl_unit> &units, const std::set<std::string> &unfinished,
+                    const hb::verilog::module_map &modules, const hb::emit::style_options &style,
+                    bool has_header, const std::filesystem::path &output_dir,
+                    hb::common::diagnostic_engine &diagnostics,
+                    std::vector<std::pair<std::filesystem::path, std::string>> &outputs)
+{
+    auto refuse = [&](std::string message) {
+        diagnostics.report(hb::common::severity::ERROR, {"hdlbridge", 0, 0}, std::move(message));
+    };
+    if (have_file_cycle(units, modules)) {
+        refuse("--style layout=per-source: the source files need each other, so no order of the "
+               "VHDL files would analyse");
+        return;
+    }
+    std::map<std::string, std::string> files; // output name to source
+    for (const vhdl_unit &unit : units) {
+        std::string name = std::filesystem::path(unit.file).stem().string() + ".vhd";
+        auto [entry, is_new] = files.emplace(name, unit.file);
+        if (!is_new && entry->second != unit.file) {
+            refuse(std::format("--style layout=per-source: '{}' and '{}' would both be written "
+                               "to '{}'",
+                               entry->second, unit.file, name));
+            return;
+        }
+    }
+    std::set<const hb::verilog::module_decl *> placed;
+    for (const auto &[name, file] : files) {
+        if (unfinished.contains(file)) {
+            continue;
+        }
+        std::vector<const vhdl_unit *> ordered;
+        for (const vhdl_unit &unit : units) {
+            if (unit.file == file) {
+                place_unit(unit, units, modules, placed, ordered);
+            }
+        }
+        std::string end_of_line = style.crlf ? "\r\n" : "\n";
+        std::string text;
+        for (char c : has_header ? hb::emit::vhdl_header(file) : std::string{}) {
+            text += c == '\n' ? end_of_line : std::string(1, c);
+        }
+        for (std::size_t i = 0; i < ordered.size(); ++i) {
+            text += (i == 0 ? "" : end_of_line) + ordered[i]->text;
+        }
+        outputs.emplace_back(output_dir / name, std::move(text));
+    }
+}
+
 // Options that can't apply to this conversion are refused rather than quietly ignored.
 std::string refused_option(const options &opts, const resolved_settings &settings)
 {
+    if (std::string_view name = settings.refuse.first(); !name.empty()) {
+        return std::format("--opt {}=error isn't implemented for Verilog input yet", name);
+    }
     if (settings.split_clocked) {
         return "--opt clocked-process=split isn't implemented for Verilog input yet";
     }
@@ -117,7 +221,8 @@ bool read_inputs(const options &opts, const resolved_settings &settings, hb::com
     }
     bool all_loaded = true;
     for (const std::string &input : opts.inputs) {
-        hb::common::comment_table *table = settings.strip_comments ? nullptr : &comments[input];
+        bool is_wanted = !settings.strip_comments || settings.keep_blank_lines;
+        hb::common::comment_table *table = is_wanted ? &comments[input] : nullptr;
         if (!preprocessor.add_file(input, table, tokens)) {
             diagnostics.report(hb::common::severity::ERROR, {input, 0, 0}, "cannot open file");
             all_loaded = false;
@@ -221,15 +326,15 @@ bool apply_generics(const options &opts, const hb::verilog::module_map &modules,
     return true;
 }
 
-// One file per converted module, in the order the sources declare them.
-void emit_modules(const std::vector<hb::verilog::module_decl *> &parsed,
-                  std::span<const hb::verilog::token> tokens, const hb::emit::ir_modules &lowered,
-                  const hb::emit::style_options &style, comment_map *comments,
-                  const std::filesystem::path &output_dir,
-                  hb::common::diagnostic_engine &diagnostics,
-                  std::vector<std::pair<std::filesystem::path, std::string>> &outputs,
-                  std::vector<hb::emit::name_mapping> &name_map)
+// The VHDL of each converted module, in the order the sources declare them.
+std::vector<vhdl_unit> emit_modules(const std::vector<hb::verilog::module_decl *> &parsed,
+                                    std::span<const hb::verilog::token> tokens,
+                                    const hb::emit::ir_modules &lowered,
+                                    const hb::emit::style_options &style, comment_map *comments,
+                                    hb::common::diagnostic_engine &diagnostics,
+                                    std::vector<hb::emit::name_mapping> &name_map)
 {
+    std::vector<vhdl_unit> units;
     for (const hb::verilog::module_decl *m : parsed) {
         auto found = lowered.find(m->name);
         if (found == lowered.end()) {
@@ -247,9 +352,10 @@ void emit_modules(const std::vector<hb::verilog::module_decl *> &parsed,
                                                comments ? &(*comments)[file] : nullptr);
         report_renames(std::span(name_map).subspan(names_before), tokens, *m, "VHDL", diagnostics);
         if (diagnostics.error_count() == errors_before) {
-            outputs.emplace_back(output_dir / (std::string(m->name) + ".vhd"), std::move(text));
+            units.push_back({m, file, std::move(text)});
         }
     }
+    return units;
 }
 
 hb::ir::verilog_options verilog_output_options(const resolved_settings &settings)
@@ -260,7 +366,7 @@ hb::ir::verilog_options verilog_output_options(const resolved_settings &settings
     } else if (settings.flatten_array_ports) {
         arrays = hb::ir::array_ports::FLATTEN;
     }
-    return {arrays, settings.flatten_records};
+    return {arrays, settings.flatten_records, true};
 }
 
 // Like emit_modules, for Verilog-2005 or SV: each module is first rewritten into what Verilog can
@@ -380,10 +486,33 @@ bool convert_verilog(const options &opts, const resolved_settings &settings,
     style.crlf = settings.crlf;
     style.upper_keywords = settings.upper_keywords;
     style.vhdl93 = is_vhdl93;
-    comment_map *kept = settings.strip_comments ? nullptr : &comments;
+    comment_map *kept = comments.empty() ? nullptr : &comments;
     if (to_vhdl) {
-        emit_modules(parsed, tokens, lowered, style, kept, output_dir, diagnostics, outputs,
-                     name_map);
+        style.header = settings.header && !settings.per_source; // once per file, not per unit
+        style.end_labels = settings.end_labels;
+        style.compact_ports = settings.compact_ports;
+        style.align = settings.align;
+        style.keep_blank_lines = settings.keep_blank_lines;
+        style.line_width = settings.line_width;
+        style.strip_comments = settings.strip_comments;
+        std::vector<vhdl_unit> units =
+            emit_modules(parsed, tokens, lowered, style, kept, diagnostics, name_map);
+        if (settings.per_source) {
+            std::set<std::string> unfinished = files_with_errors(diagnostics);
+            for (const hb::verilog::module_decl *m : parsed) {
+                bool is_wanted = opts.top_module.empty() || used.contains(m->name);
+                if (is_wanted && !lowered.contains(m->name)) {
+                    unfinished.emplace(m->loc.file);
+                }
+            }
+            add_per_source(units, unfinished, modules, style, settings.header, output_dir,
+                           diagnostics, outputs);
+        } else {
+            for (const vhdl_unit &unit : units) {
+                std::string name = std::string(unit.module->name) + ".vhd";
+                outputs.emplace_back(output_dir / name, unit.text);
+            }
+        }
     } else {
         emit_verilog_modules(parsed, tokens, lowered, settings, style, kept, output_dir, arena,
                              diagnostics, !to_verilog, outputs, name_map);

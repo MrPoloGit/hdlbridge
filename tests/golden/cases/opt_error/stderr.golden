@@ -1,0 +1,11 @@
+design.vhd:6:48: error: --opt nine-value=error: '-' is not one of 0, 1, x and z
+design.vhd:10:26: error: --opt init-value=error: port 't' has an initial value
+design.vhd:21:27: error: --opt shared-var=error: 'store' is a shared variable
+design.vhd:19:14: error: --opt record=error: 'pair' is a record type
+design.vhd:20:30: error: --opt init-value=error: signal 'zero' has an initial value
+design.vhd:4:51: error: --opt nine-value=error: 'L' is not one of 0, 1, x and z
+design.vhd:27:3: error: --opt read-after-write=error: this process reads and assigns 'q'
+design.vhd:31:12: error: --opt nine-value=error: 'H' is not one of 0, 1, x and z
+design.vhd:39:23: error: --opt state-variable=error: variable 'toggle' may be read before it is assigned, so it holds a value between runs
+design.vhd:40:21: error: --opt state-variable=error: variable 'bits' may be read before it is assigned, so it holds a value between runs
+design.vhd:54:5: error: --opt wait-process=error: this process is clocked by 'wait until'

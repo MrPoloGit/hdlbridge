@@ -222,7 +222,7 @@ architecture rtl of w is begin q <= d; end;
     HB_EXPECT(!has(v.text, "$error"));
 }
 
-HB_TEST(verilog_keeps_an_assertion_but_leaves_out_a_message_piece_made_of_strings)
+HB_TEST(verilog_writes_a_selected_message_piece_and_leaves_out_one_built_otherwise)
 {
     arena a;
     diagnostic_engine diagnostics;
@@ -234,16 +234,22 @@ architecture rtl of m is
   begin
     if c then return t; else return f; end if;
   end function;
+  function made(n : integer) return string is
+    variable v : string(1 to 1) := "x";
+  begin
+    return v;
+  end function;
 begin
   q <= d;
-  assert d = '0' report "isa " & pick(E, "e", "i") & " n=" & integer'image(3) severity failure;
+  assert d = '0' report "isa " & pick(E, "e", "i") & made(1) & " n=" & integer'image(3) severity failure;
 end;
 )",
                                      a, diagnostics);
     HB_EXPECT(v.problems.empty());
     HB_EXPECT(v.warnings.size() == 1);
-    HB_EXPECT(has(v.text, "$display(\"Failure: isa  n=%0d\", 3)"));
+    HB_EXPECT(has(v.text, "$display(\"Failure: isa %0s n=%0d\", (E ? \"e\" : \"i\"), 3)"));
     HB_EXPECT(!has(v.text, "pick"));
+    HB_EXPECT(!has(v.text, "made"));
 }
 
 constexpr std::string_view array_port_design = R"(

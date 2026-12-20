@@ -12,6 +12,7 @@
 #include "common/diagnostics.hpp"
 #include "ir/ir.hpp"
 #include "vhdl/ast.hpp"
+#include "vhdl/refusals.hpp"
 
 namespace hb::vhdl
 {
@@ -73,6 +74,7 @@ struct lower_options {
                                    // init-value signals needing a vendor macro
     bool drop_asserts = false;     // '--opt assert=drop': omit assert statements entirely
     bool drop_init_values = false; // '--opt init-value=drop': never emit an array's initializer
+    refusals refuse;               // the '--opt <name>=error' choices
     // Where conversion must pick a structure, these values win over a generic's default.
     const generic_value_map *instance_generics = nullptr;
     generic_value_map *observed_generics = nullptr; // filled from the instances lowered

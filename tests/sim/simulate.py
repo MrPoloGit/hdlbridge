@@ -10,7 +10,10 @@ def run(command: list[str], cwd: Path, timeout: int = 600) -> str:
     result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False,
                             timeout=timeout)
     if result.returncode != 0:
-        raise RuntimeError(f"{command[0]} failed:\n{(result.stdout + result.stderr)[-3000:]}")
+        # Icarus's many 'sorry:' notes would push the error out of what is kept.
+        lines = (result.stdout + result.stderr).split("\n")
+        text = "\n".join(line for line in lines if "sorry:" not in line)
+        raise RuntimeError(f"{command[0]} failed:\n{text[-3000:]}")
     return result.stdout
 
 

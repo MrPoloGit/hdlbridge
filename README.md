@@ -95,6 +95,12 @@ hdlbridge -F project.f
 hdlbridge --to vhdl top.sv project.hbc -o out/
 ```
 
+`--style` takes `indent`, `indent-char`, `line-ending` and `comments` for every output. VHDL
+output also has `keyword-case`, `header=off`, `end-labels=add`, `ports=compact`, `align=on`,
+`blank-lines=keep` (where the source had them), `line-width=N` (wraps at 40 or more; off by
+default) and `layout=per-source` (one `.vhd` per source file, each entity after those it uses;
+analyse a file after the files it needs).
+
 A control file (`.hbc`) holds settings, which win over the command line, and warnings to turn off,
 everywhere or by file and line. `set` limited to one unit or file isn't supported yet.
 
@@ -133,8 +139,9 @@ record port becomes one port per field (`bus_addr`, `bus_data`). An array port i
 module the original name stays, as a packed signal; for an `inout` port it does not, so its
 fields and elements must be used one by one.
 
-A message built from VHDL strings loses those pieces (Verilog has no string to build them from),
-with a `STRINGMSG` warning; a string function used anywhere else is an error. A generic with no
+A message keeps a piece from a string function that only chooses among literals and its
+arguments. Other pieces built from VHDL strings are left out (Verilog has no string to build
+them in), with a `STRINGMSG` warning; a string function used anywhere else is an error. A generic with no
 default gets `= 0`, since Verilog requires one.
 
 ## SystemVerilog to Verilog-2005

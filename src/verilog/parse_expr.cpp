@@ -409,9 +409,11 @@ expr *parser::parse_number()
             std::copy(bits.begin(), bits.end(), copy);
             e->bits = {copy, bits.size()};
             e->is_signed = true;
+            e->is_written_unsized = true;
             return e;
         }
     }
+    e->is_written_unsized = size.empty();
     std::string_view text = next().text; // "'sb1010"
     std::size_t i = 1;
     e->is_signed = text.size() > i && (text[i] == 's' || text[i] == 'S');

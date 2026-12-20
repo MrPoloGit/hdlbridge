@@ -29,6 +29,8 @@ enum class array_ports : std::uint8_t {
 struct verilog_options {
     array_ports arrays = array_ports::ERROR; // '--opt array-port'
     bool flatten_records = false; // '--opt record=flatten': a record port is one port per field
+    // Verilog input: a parameter-sized operand may be wider than its target for some values.
+    bool casts_symbolic = false;
 };
 
 // Rewrites `m` into what Verilog-2005 can say, copying in the types of `packages`. Returns why it

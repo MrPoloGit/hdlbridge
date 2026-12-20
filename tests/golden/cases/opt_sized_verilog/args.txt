@@ -1,0 +1,1 @@
+--to verilog design.v -o . --opt memory=plain --opt unsized=error

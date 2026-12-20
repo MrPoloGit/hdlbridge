@@ -389,6 +389,7 @@ rendered vhdl_writer::bit_operation(const expr &e, rep want)
     }
     rendered a = convert(natural(*e.a, kind), kind, *e.a);
     rendered b = convert(natural(*e.b, kind), kind, *e.b);
+    a = are_both_literals ? typed(a, *e.a) : a; // else a reduction of the two is ambiguous
     // 'a and b and c' needs no parentheses; mixed operators do.
     bool is_same_left = is_logic_op(*e.a) && e.a->bop == e.bop &&
                         (e.bop == binary_op::LOGICAL_AND || e.bop == binary_op::LOGICAL_OR);

@@ -223,8 +223,11 @@ hb::ir::expr *lowerer::truncate(hb::ir::expr *e, const amount &width)
         return coerce(e, width, e->is_signed);
     }
     if (e->kind == ir_kind::BIT_VECTOR_CONST && width.is_constant()) {
-        return literal(e->text.substr(e->text.size() - static_cast<std::size_t>(width.value)),
-                       width);
+        // One as wide as a parameter holds only its own bits, the first of which extends them.
+        auto size = static_cast<std::size_t>(width.value);
+        std::string bits(std::max(size, e->text.size()) - e->text.size(), e->text.front());
+        bits += e->text;
+        return literal(keep(std::string_view(bits).substr(bits.size() - size)), width);
     }
     if (e->kind == ir_kind::RESIZE) {
         amount inner = width_of(e->a);
@@ -479,20 +482,6 @@ hb::ir::expr *lowerer::assigned_value(const expr &e, const amount &width)
     return truncate(lower_expr(e, context, type.is_signed), width);
 }
 
-// The bits of '~x', or of '-x', which is one more.
-std::string_view lowerer::complemented(std::string_view bits, bool is_negation)
-{
-    std::string out(bits);
-    for (char &bit : out) {
-        bit = bit == '1' ? '0' : '1';
-    }
-    for (std::size_t i = out.size(); is_negation && i-- > 0;) {
-        is_negation = out[i] == '1';
-        out[i] = is_negation ? '0' : '1';
-    }
-    return keep(out);
-}
-
 hb::ir::expr *lowerer::literal(std::string_view bits, const amount &width)
 {
     hb::ir::expr *e = node(ir_kind::BIT_VECTOR_CONST, width, false);
@@ -505,6 +494,9 @@ hb::ir::expr *lowerer::literal(std::string_view bits, const amount &width)
 // one: sized, it stops at the size and zeros follow.
 hb::ir::expr *lowerer::lower_number(const expr &e, const amount &width, bool is_signed)
 {
+    if (options_.error_on_unsized && e.is_written_unsized) {
+        error(e.loc, "--opt unsized=error: this number has no size");
+    }
     char first = e.bits.front();
     bool is_unknown = first == 'x' || first == 'z';
     bool is_carried_on = is_signed || (is_unknown && !e.is_sized);
@@ -752,7 +744,9 @@ hb::ir::expr *lowerer::lower_shift(const expr &e, const amount &width, bool is_s
     if (op == binary_op::SHR && !is_arithmetic && options_.keeps_verilog) {
         op = binary_op::SHR_ZERO;
     }
-    return binary(op, value, lower_own(*e.b), width, is_arithmetic);
+    expr by = *e.b;
+    by.is_written_unsized = false; // a shift amount's size never changes the result
+    return binary(op, value, lower_own(by), width, is_arithmetic);
 }
 
 hb::ir::expr *lowerer::lower_concat(const expr &e)

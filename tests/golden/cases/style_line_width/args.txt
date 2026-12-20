@@ -1,0 +1,1 @@
+--to vhdl design.v -o . --style line-width=40

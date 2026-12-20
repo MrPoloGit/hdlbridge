@@ -1,6 +1,8 @@
 // test_lower.cpp - behavior: lowering VHDL to IR, including name
 // resolution, type checking and clocked-vs-combinational classification.
 // SPDX-License-Identifier: Apache-2.0
+#include <format>
+
 #include "common/arena.hpp"
 #include "common/diagnostics.hpp"
 #include "testing.hpp"
@@ -466,17 +468,18 @@ HB_TEST(lower_inserts_read_after_write_shadow_for_a_comb_process)
     hb::ir::module *m = parse_and_lower(vhdl_src, a, diagnostics);
     HB_EXPECT(!diagnostics.has_errors());
     HB_EXPECT(m != nullptr);
-    const hb::ir::process &proc = m->processes[0];
-    HB_EXPECT(proc.kind == process_kind::COMB);
-    // A shadow-snapshot statement is inserted before the body: it must
-    // run first so it captures 's' before the body's own write to it.
-    HB_EXPECT(proc.body.size() == 3);
-    const hb::ir::stmt &snapshot = *proc.body[0];
+    // A process of its own copies 's', ahead of the one that reads the copy.
+    HB_EXPECT(m->processes.size() == 2);
+    const hb::ir::process &copy = m->processes[0];
+    const hb::ir::process &proc = m->processes[1];
+    HB_EXPECT(copy.is_copy && proc.kind == process_kind::COMB);
+    HB_EXPECT(copy.body.size() == 1 && proc.body.size() == 2);
+    const hb::ir::stmt &snapshot = *copy.body[0];
     HB_EXPECT(snapshot.is_variable); // blocking: visible immediately
     HB_EXPECT(snapshot.value->kind == expr_kind::NAME);
     HB_EXPECT(snapshot.value->text == "s");
     // The body's read of 's' resolves to the shadow, not the real signal.
-    const hb::ir::stmt &y_assign = *proc.body[2];
+    const hb::ir::stmt &y_assign = *proc.body[1];
     HB_EXPECT(y_assign.target == "y");
     HB_EXPECT(y_assign.value->text == snapshot.target);
     HB_EXPECT(y_assign.value->text != "s");
@@ -2883,4 +2886,137 @@ HB_TEST(lower_maps_conversions_and_vector_attributes)
     HB_EXPECT(m->assigns[3].value->kind == hb::ir::expr_kind::SIGNED_CAST);
     // A 'to' vector would come out with its bits reversed, so it is refused.
     HB_EXPECT(fails_to_lower("lower/lower_rejects_an_ascending_vector.vhd"));
+}
+
+namespace
+{
+
+// The errors of one process in a small entity, with every '--opt <name>=error' on.
+std::string refused(const std::string &declarations, const std::string &body)
+{
+    std::string text = "entity e is port (clk, d : in std_logic; q, r : out std_logic); end;\n"
+                       "architecture a of e is\n" +
+                       declarations + "begin\n" + body + "\nend;\n";
+    hb::vhdl::lower_options options;
+    options.refuse = {true, true, true, true, true, true, true};
+    arena a;
+    diagnostic_engine diagnostics;
+    lexer lex(text, "test.vhd", diagnostics);
+    parser p(lex, a, diagnostics, "test.vhd");
+    hb::vhdl::design_file file = p.parse_design_file();
+    if (file.entities.empty() || file.architectures.empty()) {
+        return "no entity";
+    }
+    hb::vhdl::lower(a, diagnostics, "test.vhd", *file.entities[0], *file.architectures[0], {}, {},
+                    options);
+    std::string out;
+    for (const auto &d : diagnostics.diagnostics()) {
+        if (d.level == hb::common::severity::ERROR) {
+            out += d.message + "\n";
+        }
+    }
+    return out;
+}
+
+bool names(const std::string &errors, std::string_view option)
+{
+    return errors.find(std::format("--opt {}=error", option)) != std::string::npos;
+}
+
+std::string clocked(const std::string &variable, const std::string &body)
+{
+    return "process (clk) is " + variable + " begin if rising_edge(clk) then " + body +
+           " end if; end process;";
+}
+
+} // namespace
+
+HB_TEST(lower_refusals_pass_what_needs_none_of_those_conversions)
+{
+    // An unused record type, exact values, and variables assigned on every path before use.
+    std::string types = "type pair is record x : std_logic; end record;\n"
+                        "signal s : std_logic_vector(1 downto 0);\n";
+    std::string body = "s <= \"0Z\"; r <= 'X';\n" +
+                       clocked("variable v, w : std_logic;",
+                               "if d = '1' then v := d; else v := '0'; end if; "
+                               "case d is when '1' => w := v; when others => w := '0'; "
+                               "end case; q <= w;");
+    HB_EXPECT(refused(types, body).empty());
+}
+
+HB_TEST(lower_refusals_name_their_option)
+{
+    std::string none;
+    HB_EXPECT(names(refused("type pair is record x : std_logic; end record;\nsignal p : pair;\n",
+                            "p.x <= d; q <= p.x; r <= d;"),
+                    "record"));
+    for (const char *value : {"'H'", "'L'", "'W'", "'U'", "'-'"}) {
+        HB_EXPECT(names(refused(none, std::format("q <= {}; r <= d;", value)), "nine-value"));
+    }
+    HB_EXPECT(names(refused("signal s : std_logic_vector(1 downto 0);\n", "s <= \"1H\"; q <= d;"),
+                    "nine-value"));
+    HB_EXPECT(names(refused("signal s : std_logic := '0';\n", "q <= s; r <= d;"), "init-value"));
+    HB_EXPECT(names(refused(none, "process is begin wait until rising_edge(clk); q <= d; "
+                                  "end process;"),
+                    "wait-process"));
+    HB_EXPECT(
+        names(refused("shared variable s : std_logic;\n", clocked("", "s := d;")), "shared-var"));
+}
+
+HB_TEST(lower_refuses_a_signal_read_and_assigned_even_by_one_bit)
+{
+    std::string s = "signal s : std_logic_vector(1 downto 0);\n";
+    for (const char *read :
+         {"q <= s(0);", "q <= s(1) and d;", "if s(0) = '1' then q <= d; end if;"}) {
+        std::string body =
+            std::format("process (all) begin s <= \"00\"; {} s(0) <= d; end process;", read);
+        HB_EXPECT(names(refused(s, body), "read-after-write"));
+    }
+    HB_EXPECT(refused(s, "process (all) begin s(0) <= d; q <= d; end process;").empty());
+}
+
+HB_TEST(lower_refuses_a_variable_that_may_hold_a_value_between_runs)
+{
+    std::string v = "variable v : std_logic_vector(1 downto 0);";
+    for (const char *body :
+         {"v := not v; q <= v(0);", "if d = '1' then v := \"00\"; end if; q <= v(0);",
+          "v(0) := d; q <= v(1);", "q <= v(0); v := \"00\";",
+          "for i in 0 to 1 loop v := \"00\"; end loop; q <= v(0);",
+          "case d is when '1' => v := \"00\"; when others => null; end case; q <= v(0);"}) {
+        HB_EXPECT(names(refused("", clocked(v, body)), "state-variable"));
+    }
+    for (const char *body :
+         {"v := \"00\"; for i in 0 to 1 loop v(i) := d; end loop; q <= v(0);",
+          "if d = '1' then v := \"00\"; elsif d = '0' then v := \"11\"; else v := \"01\"; end if; "
+          "q <= v(0);"}) {
+        HB_EXPECT(refused("", clocked(v, body)).empty());
+    }
+}
+
+HB_TEST(lower_makes_read_after_write_copies_in_a_block_of_their_own)
+{
+    // Inside the process, a simulator would not rerun it when the copied signal changes.
+    arena a;
+    diagnostic_engine diagnostics;
+    hb::ir::module *m = parse_and_lower(
+        "entity e is port (d : in bit_vector(1 downto 0); z : out bit); end;\n"
+        "architecture r of e is\n"
+        "  type mem_t is array (0 to 1) of bit_vector(0 downto 0);\n"
+        "  signal q : bit_vector(1 downto 0);\n"
+        "  signal s : mem_t := (\"1\", \"0\");\n"
+        "begin\n"
+        "  process (all) begin q <= d; s(1)(0) <= q(0); z <= s(0)(0); end process;\n"
+        "end;\n",
+        a, diagnostics);
+    HB_EXPECT(m != nullptr && m->processes.size() == 2);
+    if (m == nullptr || m->processes.size() != 2) {
+        return;
+    }
+    HB_EXPECT(m->processes[0].is_copy && !m->processes[1].is_copy);
+    HB_EXPECT(m->processes[0].body.size() == 2);
+    HB_EXPECT(m->processes[1].body.size() == 3);
+    // The memory's copy starts as the memory does: nothing may ever rerun the copy.
+    for (const hb::ir::signal &signal : m->signals) {
+        HB_EXPECT(signal.init_values.size() == (signal.name.starts_with("s") ? 2U : 0U));
+    }
 }

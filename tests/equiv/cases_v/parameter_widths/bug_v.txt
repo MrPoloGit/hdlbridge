@@ -1,0 +1,2 @@
+assign y[0] = u0_y;
+assign y[0] = ~u0_y;

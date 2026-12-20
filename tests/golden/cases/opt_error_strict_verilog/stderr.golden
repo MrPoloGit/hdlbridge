@@ -1,0 +1,2 @@
+design.v:2:13: error: --opt memory=error: 'mem' is a memory
+design.v:10:19: error: --opt unsized=error: this number has no size
