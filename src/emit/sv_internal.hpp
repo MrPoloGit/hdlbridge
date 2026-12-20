@@ -53,6 +53,7 @@ struct emitter {
     std::vector<std::string> errors;              // what Verilog cannot say
     int process_blocks = 0;                       // numbers the blocks that hold declarations
     int generate_depth = 0;
+    bool is_once_declared = false;             // 'hb_once', by a block around the one being written
     std::vector<std::string> active_genvars;   // lowercase: those of the generate loops around
     std::deque<std::string> kept;              // spellings given to loop variables
     std::unordered_set<std::string> constants; // lowercase generics and localparams

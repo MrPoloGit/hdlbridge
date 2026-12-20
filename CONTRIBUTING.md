@@ -66,13 +66,14 @@ A fix comes with a test that failed before it.
 | Golden | `tests/golden/cases/<name>/` | Exact output, messages and exit code |
 | Equivalence, VHDL input | `tests/equiv/cases/<name>/` | `design.vhd`, `gold.vhd`, often `bug.txt` |
 | Equivalence, Verilog and SV input | `tests/equiv/cases_v/`, `cases_sv/` | `design.v` or `.sv`, `bug.txt`, `bug_v.txt` |
-| Simulation | `tests/sim/` | Verilog against its converted output |
+| Simulation | `tests/sim/` | A source against its converted output, in both directions |
 
 The top module or entity of an equivalence case is named after its directory. `gold.vhd` is
 `design.vhd` plus anything only GHDL needs; keep their logic the same. A planted bug is two
 lines: text to find in the output, and its replacement. For VHDL input it's `bug.txt`, with
 `bug_v.txt` for Verilog output where that text differs; without one, the first reset comparison
-is inverted. For Verilog and SV input, `bug.txt` is
+is inverted. The VHDL cases are also simulated against their Verilog output, where a
+`starts_unknown` file names outputs allowed to be `x` until first set. For Verilog and SV input, `bug.txt` is
 for VHDL output and `bug_v.txt` for SV and Verilog output.
 
 A golden case has `args.txt`, its input files and `*.golden` files. To write the latter:

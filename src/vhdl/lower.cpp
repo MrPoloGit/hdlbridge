@@ -294,6 +294,7 @@ class lowerer
     std::optional<operand_info> resolve_operand_info(const expr &e);
     std::optional<int> expression_width(const expr &e);
     std::optional<ir::type> symbolic_type(const expr &e);
+    std::optional<ir::type> symbolic_product(const expr &e);
     ir::expr *lower_symbolic_call(const expr &e, const function_decl &f, std::size_t index,
                                   const ir::type &arg);
     ir::expr *binary_node(ir::binary_op op, ir::expr *a, ir::expr *b);
@@ -388,6 +389,10 @@ class lowerer
     // '<signal> = '0'|'1'' on a one-bit signal or port.
     std::optional<ir::async_control> recognize_async_control(const expr &cond) const;
     bool lower_process(const process_stmt &p, ir::process &out, int process_index);
+    // Records the variable names in 'r' into 'seen', and into 'repeated_variables_' any that
+    // two processes use or a for-generate copies.
+    void note_variables(const concurrent_region &r, bool is_copied,
+                        std::unordered_set<std::string> &seen);
     void lower_comb_process(const process_stmt &p, ir::process &out, int process_index);
 
     void collect_assigned_names(std::span<stmt *> body, std::unordered_set<std::string> &out);
@@ -484,9 +489,10 @@ class lowerer
     std::span<const component_decl> visible_components_; // from a used package, see run()
     std::unordered_map<std::string, ir::type> symbols_;  // in-scope names, lowercase key
     std::unordered_map<std::string, std::string_view>
-        spelling_;                                   // lowercase key -> declared spelling
-    std::unordered_set<std::string> declared_names_; // every name ever declared, lowercase
-    std::unordered_set<std::string> variable_names_; // in-scope variables, lowercase
+        spelling_;                                       // lowercase key -> declared spelling
+    std::unordered_set<std::string> declared_names_;     // every name ever declared, lowercase
+    std::unordered_set<std::string> repeated_variables_; // lowercase; see note_variables
+    std::unordered_set<std::string> variable_names_;     // in-scope variables, lowercase
     std::unordered_map<std::string, std::string_view> raw_shadow_; // active during one comb process
     // Each signal's initial values, lowercase, for the copy a comb process reads.
     std::unordered_map<std::string, std::span<ir::expr *>> initial_values_;
@@ -2026,10 +2032,16 @@ std::optional<int> lowerer::binary_width(const expr &e)
     if (e.bop == binary_op::CONCAT) {
         return a && b ? std::optional<int>(*a + *b) : std::nullopt;
     }
+    // A vector combined with a scalar or an integer keeps the vector's width, which a product
+    // doubles: numeric_std makes the number a vector of that width first.
+    bool is_left = is_vector_value(*e.a);
+    if (is_left != is_vector_value(*e.b)) {
+        std::optional<int> vector = is_left ? a : b;
+        return e.bop == binary_op::MUL && vector ? std::optional<int>(2 * *vector) : vector;
+    }
     if (e.bop == binary_op::MUL) {
         return a && b ? std::optional<int>(*a + *b) : std::nullopt;
     }
-    // A vector combined with a scalar or an integer keeps the vector's width.
     if (a && b) {
         return std::max(*a, *b);
     }
@@ -2055,7 +2067,15 @@ std::optional<int> lowerer::call_width(const expr &e)
                 return expression_width(*e.args[i]);
             }
         }
-        return std::nullopt;
+        // With none, as wide as the variable it returns, given the integer arguments.
+        constant_table scalars;
+        for (std::size_t i = 0; i < f.params.size() && i < e.args.size(); ++i) {
+            if (std::optional<long long> value =
+                    fold_const_expr(*e.args[i], constant_scope(), eval_context())) {
+                scalars[to_lower(f.params[i].name)] = *value;
+            }
+        }
+        return returned_width(f, scalars);
     }
     if (auto fn = functions_.find(lcallee); fn != functions_.end()) {
         const ir::type &t = fn->second.return_type;
@@ -2107,6 +2127,13 @@ bool lowerer::is_vector_value(const expr &e)
             lcallee == "std_ulogic_vector" || lcallee.starts_with("shift_") ||
             lcallee.starts_with("rotate_")) {
             return true;
+        }
+        if (auto fn = functions_.find(lcallee); fn != functions_.end()) {
+            return fn->second.return_type.is_vector;
+        }
+        if (auto it = unconstrained_functions_.find(lcallee);
+            it != unconstrained_functions_.end()) {
+            return is_vector_family_type_name(to_lower(it->second->return_type.name));
         }
         break;
     }
@@ -3360,8 +3387,45 @@ long long lowerer::lowest_index(const expr &e)
 }
 
 // The type of an operand whose width a generic decides.
+// A product is as wide as its two vectors together, a number counting as the other one's width.
+std::optional<ir::type> lowerer::symbolic_product(const expr &e)
+{
+    std::optional<ir::type> left = symbolic_type(*e.a);
+    std::optional<ir::type> right = symbolic_type(*e.b);
+    if (!left && !right) {
+        return std::nullopt;
+    }
+    auto length = [this](const expr &side, const std::optional<ir::type> &t) -> ir::expr * {
+        if (t) {
+            return symbolic_bound(*t, "length");
+        }
+        std::optional<int> width = expression_width(side);
+        return width ? int_literal(*width) : nullptr;
+    };
+    ir::expr *a = length(*e.a, left);
+    ir::expr *b = length(*e.b, right);
+    if (!is_vector_value(*e.a)) {
+        a = b;
+    } else if (!is_vector_value(*e.b)) {
+        b = a;
+    }
+    if (!a || !b) {
+        return std::nullopt;
+    }
+    ir::type product = left ? *left : *right;
+    product.width_hi_expr =
+        binary_node(ir::binary_op::SUB, binary_node(ir::binary_op::ADD, a, b), int_literal(1));
+    product.width_lo_expr = int_literal(0);
+    product.width_expr = "generic"; // only ever tested for emptiness, never emitted
+    product.low = 0;
+    return product;
+}
+
 std::optional<ir::type> lowerer::symbolic_type(const expr &e)
 {
+    if (e.kind == expr_kind::BINARY && e.bop == binary_op::MUL) {
+        return symbolic_product(e);
+    }
     if (e.kind == expr_kind::BINARY && e.bop != binary_op::CONCAT) {
         std::optional<ir::type> a = symbolic_type(*e.a);
         return a ? a : symbolic_type(*e.b);
@@ -4335,6 +4399,30 @@ std::optional<bool> lowerer::lower_edge_process(const process_stmt &p, ir::proce
     return std::nullopt;
 }
 
+void lowerer::note_variables(const concurrent_region &r, bool is_copied,
+                             std::unordered_set<std::string> &seen)
+{
+    for (const process_stmt &p : r.processes) {
+        for (const variable_decl &v : p.locals) {
+            std::string lname = to_lower(v.name);
+            if (!seen.insert(lname).second || is_copied) {
+                repeated_variables_.insert(lname);
+            }
+        }
+    }
+    for (const block_decl &block : r.blocks) {
+        note_variables(block, is_copied, seen);
+    }
+    for (const for_generate_decl &g : r.for_generates) {
+        note_variables(g.body, true, seen);
+    }
+    for (const if_generate_decl &g : r.if_generates) {
+        for (const if_generate_branch &branch : g.branches) {
+            note_variables(branch.body, is_copied, seen);
+        }
+    }
+}
+
 bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process_index)
 {
     // Unscopes process-local variables (and their symbol-table entries)
@@ -4371,9 +4459,9 @@ bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process
                                v.name));
         }
         std::string lname = to_lower(v.name);
-        // Variables are normally declared in the module. A name already taken there is declared
-        // inside this process's block instead, where it hides the other as in VHDL.
-        bool local = declared_names_.contains(lname);
+        // Variables are normally declared in the module. A name already taken there, or used by
+        // another process too, is declared inside this process's block instead.
+        bool local = declared_names_.contains(lname) || repeated_variables_.contains(lname);
         if (auto it = symbols_.find(lname); it != symbols_.end()) {
             scope.hidden.emplace_back(lname, it->second);
         }
@@ -6074,6 +6162,8 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
     concurrent_region body = static_cast<const concurrent_region &>(architecture);
     body.constants = {};
     body.types = {};
+    std::unordered_set<std::string> variables;
+    note_variables(body, false, variables);
     lower_region(body, all_types);
 
     check_single_drivers();

@@ -148,6 +148,7 @@ class lowerer
     void lower_continuous(const expr &lhs, const expr &rhs, location loc);
     // lower_initial.cpp
     void lower_initial(const stmt &s);
+    void note_counters(const stmt *s);
     void initial_assignment(const stmt &s);
     void initial_loop(const stmt &s);
     void read_memory(const stmt &s);

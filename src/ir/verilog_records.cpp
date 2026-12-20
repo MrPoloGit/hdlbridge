@@ -130,8 +130,10 @@ expr *verilog_lowerer::position_expr(const position &p)
     if (p.constant == 0) {
         return p.symbolic;
     }
-    return p.constant > 0 ? binary(binary_op::ADD, p.symbolic, int_const(p.constant))
-                          : binary(binary_op::SUB, p.symbolic, int_const(-p.constant));
+    // A narrow index is widened by hand, or Verilator warns that the sum widens it.
+    expr *index = spell_out_extension(p.symbolic, 32);
+    return p.constant > 0 ? binary(binary_op::ADD, index, int_const(p.constant))
+                          : binary(binary_op::SUB, index, int_const(-p.constant));
 }
 
 position verilog_lowerer::from_expr(expr *e)

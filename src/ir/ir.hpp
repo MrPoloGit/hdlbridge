@@ -376,6 +376,8 @@ struct param {
     std::string_view name;
     type kind;
     port_dir dir = port_dir::INPUT; // a procedure's may be an output; a function's never is
+    // A module signal a Verilog function reads, passed in under the signal's own name.
+    bool is_signal_read = false;
 };
 
 // A 'function <name> (<params>) return <type> ... end;' declaration, rendered as a separate

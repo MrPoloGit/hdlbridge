@@ -282,6 +282,37 @@ bool verilog_lowerer::is_self_determined(const expr *e)
     }
 }
 
+// Whether a bare number or a genvar leaves the value without a width of its own, which Verilog
+// refuses inside a concatenation.
+bool verilog_lowerer::has_no_size(const expr *e) const
+{
+    if (!e) {
+        return false;
+    }
+    switch (e->kind) {
+    case expr_kind::INT_CONST:
+        return true;
+    case expr_kind::NAME:
+        return genvars_.contains(key(e->text));
+    case expr_kind::UNARY:
+    case expr_kind::SIGNED_CAST:
+        return has_no_size(e->a);
+    case expr_kind::COND:
+        return has_no_size(e->b) || has_no_size(e->c);
+    case expr_kind::BINARY:
+        if (e->bop == binary_op::CONCAT || is_comparison(e->bop)) {
+            return false;
+        }
+        if (e->bop == binary_op::SHL || e->bop == binary_op::SHR || e->bop == binary_op::SHR_ZERO ||
+            e->bop == binary_op::POW) {
+            return has_no_size(e->a); // the amount doesn't set the width
+        }
+        return has_no_size(e->a) || has_no_size(e->b);
+    default:
+        return false;
+    }
+}
+
 // Whether Verilog reads `e`, as it will be written, as a signed number.
 bool verilog_lowerer::is_signed_value(const expr *e)
 {

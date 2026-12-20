@@ -187,6 +187,25 @@ void lowerer::read_memory(const stmt &s)
     }
 }
 
+// The loops of a branch that isn't taken are never lowered, but their counters are still only
+// counters: no signal is declared for one.
+void lowerer::note_counters(const stmt *s)
+{
+    if (!s) {
+        return;
+    }
+    if (s->kind == stmt_kind::FOR && s->start && s->start->target->kind == expr_kind::NAME) {
+        if (symbol *counter = find(s->start->target->text)) {
+            counter->is_loop_counter = true;
+        }
+    }
+    for (const stmt *inner : s->body) {
+        note_counters(inner);
+    }
+    note_counters(s->then_body);
+    note_counters(s->else_body);
+}
+
 // 'initial' may only give signals their starting values.
 void lowerer::lower_initial(const stmt &s)
 {
@@ -207,8 +226,12 @@ void lowerer::lower_initial(const stmt &s)
         require_defaults(s.value);
         if (evaluate(*s.value).value != 0) {
             lower_initial(*s.then_body);
-        } else if (s.else_body) {
-            lower_initial(*s.else_body);
+            note_counters(s.else_body);
+        } else {
+            note_counters(s.then_body);
+            if (s.else_body) {
+                lower_initial(*s.else_body);
+            }
         }
         break;
     case stmt_kind::FOR:

@@ -535,6 +535,7 @@ void verilog_lowerer::lower_region(region &r, bool is_module)
             push_scope();
             if (!g->genvar.empty()) {
                 declare(g->genvar, int_type());
+                genvars_.insert(key(g->genvar));
             }
             lower_region(arm.body, false);
             pop_scope();

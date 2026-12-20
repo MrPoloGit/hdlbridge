@@ -1,0 +1,2 @@
+design.sv:13:13: warning: this is worked out with the default of 'CLEAR'; elaboration fails with any other value [UNROLL]
+design.sv:19:5: warning: function 'masked' reads 'mask', which isn't an argument: a Verilog simulation may not update its callers when only that changes, where synthesis and the VHDL do [SENSITIVITY]

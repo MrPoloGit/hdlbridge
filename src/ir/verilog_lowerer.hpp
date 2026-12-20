@@ -148,6 +148,7 @@ class verilog_lowerer
     std::optional<long long> index_width(const expr *e);
     std::optional<long long> call_width(const expr *e);
     static bool is_self_determined(const expr *e);
+    bool has_no_size(const expr *e) const;
     std::optional<position> symbolic_width(expr *e);
     bool is_signed_value(const expr *e);
     template <typename T> std::optional<type> lower_target(T &item);
@@ -210,6 +211,7 @@ class verilog_lowerer
     void push_scope() { scopes_.emplace_back(); }
     void pop_scope() { scopes_.pop_back(); }
     void declare(std::string_view name, const type &kind, bool packed = false);
+    std::unordered_set<std::string> genvars_;
     const bound_name *lookup(std::string_view name) const;
 
     struct enum_literal {

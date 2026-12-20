@@ -6,12 +6,6 @@ module msg #(
     input  wire a,
     output wire y
 );
-    always @* begin
-        if (!(W == 0)) begin
-            $display("Note: size %0s, %0s and  end", ((W > 8) ? "big" : ((W > 2) ? "wide" : (EN ? "narrow" : ""))), ((W > 2) ? (EN ? "on" : "off") : ""));
-        end
-    end
-
     initial begin
         if (!(W == 0)) begin
             $display("Note: size %0s, %0s and  end", ((W > 8) ? "big" : ((W > 2) ? "wide" : (EN ? "narrow" : ""))), ((W > 2) ? (EN ? "on" : "off") : ""));

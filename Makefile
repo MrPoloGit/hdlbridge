@@ -75,6 +75,7 @@ equiv: build
 # Verilog and its VHDL simulated side by side (iverilog, ghdl): tests, not proofs.
 sim: build
 	python3 tests/sim/run_sim.py $(BUILD_DIR)/src/driver/hdlbridge
+	python3 tests/sim/run_sim_vhdl.py $(BUILD_DIR)/src/driver/hdlbridge
 	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge
 	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge --std93
 	python3 tests/sim/run_random.py $(BUILD_DIR)/src/driver/hdlbridge --procedural

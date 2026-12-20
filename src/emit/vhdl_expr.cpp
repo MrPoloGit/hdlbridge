@@ -3,6 +3,7 @@
 #include "emit/vhdl_writer.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <format>
 
 namespace hb::emit
@@ -234,16 +235,36 @@ rendered vhdl_writer::natural(const expr &e, rep want)
         break;
     }
     // An integer used as bits.
-    std::string bits = std::format("to_signed({}, {})", integer(e),
-                                   e.width == 0 ? std::string("32") : width_text(e));
+    std::string bits = e.width == 0 ? std::format("to_signed({}, 32)", integer(e))
+                                    : integer_bits(e, integer(e), e);
     return convert({bits, rep::SGN, true}, is_bit(e) ? rep::BIT : want, e);
+}
+
+// The integer 'value' as the bits of 'sized'. Verilog keeps the low ones; 'to_signed' does too,
+// but warns when the number doesn't fit, so only one known to fit is converted directly.
+std::string vhdl_writer::integer_bits(const expr &from, const std::string &value, const expr &sized)
+{
+    std::string width = width_text(sized);
+    bool fits = !sized.width_expr && sized.width >= 32;
+    if (from.kind == expr_kind::INT_CONST && !sized.width_expr && sized.width > 1) {
+        long long number = 0;
+        const char *end = from.text.data() + from.text.size();
+        if (std::from_chars(from.text.data(), end, number).ec == std::errc{}) {
+            long long limit = 1LL << std::min(sized.width - 1, 62);
+            fits = fits || (number >= -limit && number < limit);
+        }
+    }
+    if (fits) {
+        return std::format("to_signed({}, {})", value, width);
+    }
+    return std::format("{}(to_signed({}, 32), {})", use_helper("hb_fit"), value, width);
 }
 
 rendered vhdl_writer::name_value(const expr &e, rep want)
 {
     auto found = signals_.find(e.text);
     if (found != signals_.end() && found->second.is_integer) {
-        std::string bits = std::format("to_signed({}, {})", names_.ref(e.text), width_text(e));
+        std::string bits = integer_bits(e, names_.ref(e.text), e);
         return convert({bits, rep::SGN, true}, want, e);
     }
     rep kind = found == signals_.end() ? rep::VEC : found->second.kind;
@@ -538,13 +559,13 @@ rendered vhdl_writer::resized(const expr &e)
 {
     const expr &from = *e.a;
     if (from.width == 0 && !from.width_expr) { // an integer used as bits
-        std::string bits = std::format("to_signed({}, {})", integer(from), width_text(e));
+        std::string bits = integer_bits(from, integer(from), e);
         rendered result{bits, rep::SGN, true};
         return is_bit(e) ? convert(result, rep::BIT, e) : result;
     }
     auto found = from.kind == expr_kind::NAME ? signals_.find(from.text) : signals_.end();
     if (found != signals_.end() && found->second.is_integer) {
-        std::string bits = std::format("to_signed({}, {})", names_.ref(from.text), width_text(e));
+        std::string bits = integer_bits(from, names_.ref(from.text), e);
         rendered result{bits, rep::SGN, true};
         return is_bit(e) ? convert(result, rep::BIT, e) : result;
     }

@@ -237,6 +237,9 @@ expr *verilog_lowerer::resize_directly(expr *operand, int target, bool want_sign
         out = operand;
         out_signed = operand_signed;
         if (!leaf) {
+            if (has_no_size(operand)) {
+                return nullptr; // no concatenation takes it, so a function has to
+            }
             out = make(expr_kind::REPLICATE);
             out->replicate_count = 1;
             out->a = operand;

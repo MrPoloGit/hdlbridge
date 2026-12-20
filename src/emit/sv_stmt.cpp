@@ -3,6 +3,7 @@
 #include "emit/sv_internal.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <utility>
 
@@ -323,11 +324,11 @@ void target_reads(const emitter &ctx, const hb::ir::expr *e, std::unordered_set<
     }
 }
 
-// Whether the process looks at any signal: if not, '@*' has nothing to wait for and never runs.
-bool reads_signals(const emitter &ctx, const hb::ir::process &p)
+// The names one statement reads, in itself and in the statements it holds.
+void statement_reads(const emitter &ctx, std::span<hb::ir::stmt *const> one,
+                     std::unordered_set<std::string> &names)
 {
-    std::unordered_set<std::string> names;
-    hb::ir::for_each_stmt(p.body, [&](const hb::ir::stmt &s) {
+    hb::ir::for_each_stmt(one, [&](const hb::ir::stmt &s) {
         for (const hb::ir::expr *e :
              {s.index, s.value, s.selector, s.loop_first_expr, s.loop_last_expr}) {
             names_read(ctx, e, names);
@@ -348,11 +349,68 @@ bool reads_signals(const emitter &ctx, const hb::ir::process &p)
             names.erase(ctx.key(s.loop_var));
         }
     });
+}
+
+// Whether every name in `read` is a parameter's or a genvar's. A width can be a text of its own,
+// such as '(W-1)'.
+bool is_fixed(const emitter &ctx, std::string_view read)
+{
+    auto is_part = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+    };
+    for (std::size_t i = 0; i < read.size(); ++i) {
+        if (!is_part(read[i])) {
+            continue;
+        }
+        std::size_t end = i;
+        while (end < read.size() && is_part(read[end])) {
+            ++end;
+        }
+        std::string word(read.substr(i, end - i));
+        bool is_number = std::isdigit(static_cast<unsigned char>(word.front())) != 0;
+        if (!is_number && !ctx.constants.contains(word) &&
+            std::ranges::find(ctx.active_genvars, word) == ctx.active_genvars.end()) {
+            return false;
+        }
+        i = end;
+    }
+    return true;
+}
+
+// Whether the process looks at any signal: if not, '@*' has nothing to wait for and never runs.
+// Parameters, genvars, locals and what the block has just assigned itself can't wake it.
+bool reads_signals(const emitter &ctx, const hb::ir::process &p)
+{
+    std::unordered_set<std::string> names;
+    std::unordered_set<std::string> own;
+    for (std::size_t i = 0; i < p.body.size(); ++i) {
+        std::unordered_set<std::string> read;
+        statement_reads(ctx, p.body.subspan(i, 1), read);
+        std::erase_if(read, [&](const std::string &n) { return own.contains(n); });
+        names.merge(read);
+        const hb::ir::stmt &s = *p.body[i];
+        if (s.kind == hb::ir::stmt_kind::ASSIGN && !s.target_expr && !s.index && s.field.empty()) {
+            own.insert(ctx.key(s.target));
+        }
+    }
     for (const hb::ir::signal &local : p.locals) {
         names.erase(ctx.key(local.name));
     }
-    return std::any_of(names.begin(), names.end(),
-                       [&](const std::string &n) { return !ctx.constants.contains(n); });
+    return std::ranges::any_of(names, [&](const std::string &n) { return !is_fixed(ctx, n); });
+}
+
+// Whether a Verilog block that reads nothing needs something to wait on: it drives, which
+// synthesis has to see in an 'always', and prints nothing that could then be printed twice.
+bool waits_on_once(const emitter &ctx, const hb::ir::process &p)
+{
+    bool drives = false;
+    bool reports = false;
+    hb::ir::for_each_stmt(p.body, [&](const hb::ir::stmt &s) {
+        drives = drives || s.kind == hb::ir::stmt_kind::ASSIGN;
+        reports = reports || s.kind == hb::ir::stmt_kind::ASSERT_STMT;
+    });
+    return ctx.verilog && p.kind != hb::ir::process_kind::FF && drives && !reports &&
+           !reads_signals(ctx, p);
 }
 
 } // namespace
@@ -561,6 +619,38 @@ std::string emit_signals(emitter &ctx, const hb::ir::region &r)
     return out;
 }
 
+// A combinational or latching process. Always_comb runs once at time zero, but Verilog's '@*'
+// with nothing to wait for never does: an 'initial' block then does the work. One that drives
+// something waits on a constant net besides, for synthesis; one that only reports needs neither.
+void emit_unclocked(emitter &ctx, std::string &out, const hb::ir::process &p)
+{
+    bool is_latch = p.kind == hb::ir::process_kind::LATCH;
+    std::string head = is_latch ? "always_latch" : "always_comb";
+    if (ctx.verilog || p.is_copy) {
+        head = "always @*";
+    }
+    bool is_idle = ctx.verilog && !reads_signals(ctx, p);
+    bool drives = false;
+    hb::ir::for_each_stmt(p.body, [&](const hb::ir::stmt &s) {
+        drives = drives || s.kind == hb::ir::stmt_kind::ASSIGN;
+    });
+    if (waits_on_once(ctx, p)) {
+        head = "always @(hb_once)";
+    }
+    auto block = [&](const std::string &opening) {
+        out += ctx.indent(1) + opening + " begin" + block_name(ctx, p.locals, p.body) + "\n";
+        emit_locals(ctx, out, p.locals, p.body, 2);
+        emit_stmts(ctx, out, p.body, false, 2);
+        out += ctx.indent(1) + "end\n\n";
+    };
+    if (!is_idle || drives) {
+        block(head);
+    }
+    if (is_idle) {
+        block("initial");
+    }
+}
+
 void emit_process(emitter &ctx, std::string &out, const hb::ir::process &p)
 {
     std::string lead = ctx.lead(p.line, 1);
@@ -568,22 +658,7 @@ void emit_process(emitter &ctx, std::string &out, const hb::ir::process &p)
     std::string trail = ctx.trail(p.line);
     std::size_t start = out.size();
     if (p.kind != hb::ir::process_kind::FF) {
-        bool latch = p.kind == hb::ir::process_kind::LATCH;
-        std::string head = latch ? "always_latch" : "always_comb";
-        if (ctx.verilog || p.is_copy) {
-            head = "always @*";
-        }
-        out += ctx.indent(1) + head + " begin" + block_name(ctx, p.locals, p.body) + "\n";
-        emit_locals(ctx, out, p.locals, p.body, 2);
-        emit_stmts(ctx, out, p.body, false, 2);
-        out += ctx.indent(1) + "end\n\n";
-        if (ctx.verilog && !reads_signals(ctx, p)) {
-            // Always_comb runs once at time zero; '@*' with nothing to wait for never does.
-            out += ctx.indent(1) + "initial begin" + block_name(ctx, p.locals, p.body) + "\n";
-            emit_locals(ctx, out, p.locals, p.body, 2);
-            emit_stmts(ctx, out, p.body, false, 2);
-            out += ctx.indent(1) + "end\n\n";
-        }
+        emit_unclocked(ctx, out, p);
     } else {
         std::string_view edge = p.edge == hb::ir::clock_edge::POS ? "posedge" : "negedge";
         std::string events = std::format("{} {}", edge, ctx.ref(p.clock));
@@ -606,6 +681,15 @@ void emit_process(emitter &ctx, std::string &out, const hb::ir::process &p)
 std::string emit_region(emitter &ctx, const hb::ir::region &r)
 {
     std::string out = emit_signals(ctx, r);
+    // Declared by the outermost block that needs it: a net in a branch not taken would be unused.
+    bool declares_once =
+        !ctx.is_once_declared && std::ranges::any_of(r.processes, [&](const hb::ir::process &p) {
+            return waits_on_once(ctx, p);
+        });
+    if (declares_once) {
+        out += ctx.indent(1) + "wire hb_once = 1'b0; // for blocks that read no signal\n\n";
+        ctx.is_once_declared = true;
+    }
     for (const hb::ir::process &p : r.processes) {
         emit_process(ctx, out, p);
     }
@@ -646,6 +730,9 @@ std::string emit_region(emitter &ctx, const hb::ir::region &r)
         std::string name = std::format("hb_width_{}", ctx.width_checks++);
         out += emit_elaboration_check(ctx, emit_expr(ctx, *check), name,
                                       "a resize here would truncate a signed value");
+    }
+    if (declares_once) {
+        ctx.is_once_declared = false;
     }
     return out;
 }

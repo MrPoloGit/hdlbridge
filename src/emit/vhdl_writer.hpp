@@ -64,6 +64,8 @@ class vhdl_writer
     std::string width_text(const hb::ir::expr &e);
     rendered natural(const hb::ir::expr &e, rep want);
     rendered convert(rendered from, rep want, const hb::ir::expr &e);
+    std::string integer_bits(const hb::ir::expr &from, const std::string &value,
+                             const hb::ir::expr &sized);
     rendered name_value(const hb::ir::expr &e, rep want);
     rendered literal(const hb::ir::expr &e, rep want);
     rendered unary_value(const hb::ir::expr &e, rep want);

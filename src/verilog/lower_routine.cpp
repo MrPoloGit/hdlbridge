@@ -400,7 +400,7 @@ void lowerer::lift_signals(const routine &r, std::span<hb::ir::stmt *const> body
             if (s->is_memory) {
                 error(s->loc, std::format("a function can't read the memory '{}' yet", read));
             }
-            params.push_back({s->name, ir_type(*s)});
+            params.push_back({s->name, ir_type(*s), hb::ir::port_dir::INPUT, true});
             lifted.push_back(s->name);
         }
     }

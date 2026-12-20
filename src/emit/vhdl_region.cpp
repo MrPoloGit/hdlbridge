@@ -144,8 +144,14 @@ std::string vhdl_writer::function_text(const hb::ir::function &f)
         signals_[name] = info;
     };
     std::string params;
+    // A signal passed in would hide itself under its own name, so inside it goes by another.
+    std::vector<std::pair<std::string_view, std::string>> renamed;
     for (const hb::ir::param &p : f.params) {
         declare(p.name, p.kind);
+        if (p.is_signal_read) {
+            renamed.emplace_back(p.name, names_.ref(p.name));
+            names_.redirect(p.name, names_.fresh(std::format("{}_now", p.name)));
+        }
         params += std::format("{}{} : {}", params.empty() ? "" : "; ", names_.ref(p.name),
                               signal_type_text(p.kind));
     }
@@ -158,6 +164,9 @@ std::string vhdl_writer::function_text(const hb::ir::function &f)
                            signal_type_text(local.kind));
     }
     out += indent(1) + "begin\n" + statements(f.body, 2) + indent(1) + "end function;\n";
+    for (const auto &[name, own] : renamed) {
+        names_.redirect(name, own);
+    }
     signals_ = std::move(outer);
     return out;
 }
