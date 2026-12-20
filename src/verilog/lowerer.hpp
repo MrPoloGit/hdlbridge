@@ -134,6 +134,7 @@ class lowerer
     void declare_parameter(const parameter &p, const amount *override_value,
                            binding *block = nullptr);
     void declare_signal(const decl &d);
+    long long cut_to_width(const parameter &p, const expression_type &type, amount &value);
     void emit_parameter(const parameter &p, const symbol &s, const amount &value);
     void declare_range(symbol &s, const decl &d);
     hb::ir::type ir_type(const symbol &s);
@@ -209,6 +210,8 @@ class lowerer
     // lower_const.cpp
     bool is_constant_expression(const expr &e);
     amount evaluate(const expr &e);
+    amount evaluate_literal(const expr &e);
+    amount evaluate_name(const expr &e);
     amount evaluate_operator(const expr &e);
     amount evaluate_cast(const expr &e);
     amount evaluate_concat(const expr &e);

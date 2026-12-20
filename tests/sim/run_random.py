@@ -110,9 +110,7 @@ def top_module(widths: list[tuple[int, int]], outputs: list[str], is_clocked: bo
             size = re.search(r"\[(.+)-1:0\]", declared)
             width = 8 if not size else eval(size[1], {"__builtins__": {}},  # noqa: S307
                                             {"W": w, "V": v})
-            # GHDL loses starting values of a 'signed' port connected by type conversion.
-            kind = "signed " if is_clocked and "output reg signed " in declared else ""
-            top_ports.append(f"    output {kind}[{width - 1}:0] {name}_{number}")
+            top_ports.append(f"    output [{width - 1}:0] {name}_{number}")
             connections.append(f".{name}({name}_{number})")
         instances.append(f"    sized #(.W({w}), .V({v})) u{number} ({', '.join(connections)});")
     top = "module top (\n" + ",\n".join(top_ports) + "\n);\n" + "\n".join(instances)

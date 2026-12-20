@@ -36,7 +36,7 @@ Without Ninja, add `GENERATOR="Unix Makefiles"`. On macOS and Windows use the `c
 make format-check                          # CI runs this; `make format` fixes it
 python3 scripts/check_comment_length.py    # CI runs this
 make test                                  # CI runs this
-make lint                                  # add no new warnings; some old ones remain
+make lint                                  # should report no warnings
 ```
 
 CI builds with warnings as errors using GCC 13 and Clang 18 on Linux, Apple Clang on macOS and

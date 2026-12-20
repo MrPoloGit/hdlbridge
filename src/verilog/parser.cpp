@@ -229,21 +229,25 @@ void parser::parse_port_list(std::vector<item> &items, std::vector<std::string_v
 
 bool parser::parse_unsupported_item()
 {
+    const unsupported_item *found = nullptr;
     for (const unsupported_item &u : unsupported_items) {
-        if (!at(u.keyword)) {
-            continue;
+        if (at(u.keyword)) {
+            found = &u;
+            break;
         }
-        error(std::format("'{}' isn't supported yet", u.keyword));
-        if (u.closing.empty()) {
-            skip_statement();
-            return true;
-        }
-        while (peek().kind != token_kind::END && !at("endmodule") && !accept(u.closing)) {
-            next();
-        }
+    }
+    if (!found) {
+        return false;
+    }
+    error(std::format("'{}' isn't supported yet", found->keyword));
+    if (found->closing.empty()) {
+        skip_statement();
         return true;
     }
-    return false;
+    while (peek().kind != token_kind::END && !at("endmodule") && !accept(found->closing)) {
+        next();
+    }
+    return true;
 }
 
 void parser::parse_item(std::vector<item> &items)

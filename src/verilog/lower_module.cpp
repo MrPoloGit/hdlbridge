@@ -92,13 +92,34 @@ std::string_view lowerer::unique_name(std::string_view base)
 
 bool override_parameter(const module_decl &module, std::string_view name, expr *value)
 {
-    for (const item &it : module.items) {
-        if (it.kind == item_kind::PARAMETER && !it.param->is_local && it.param->name == name) {
-            it.param->value = value;
-            return true;
-        }
+    auto found = std::ranges::find_if(module.items, [&](const item &it) {
+        return it.kind == item_kind::PARAMETER && !it.param->is_local && it.param->name == name;
+    });
+    if (found == module.items.end()) {
+        return false;
     }
-    return false;
+    found->param->value = value;
+    return true;
+}
+
+// Verilog cuts a value to the parameter's width. A value that depends on another parameter can't
+// be cut ahead of time: the bound it has to stay below is returned instead.
+long long lowerer::cut_to_width(const parameter &p, const expression_type &type, amount &value)
+{
+    long long span = 1LL << type.width.value;
+    if (value.is_constant()) {
+        value.value &= span - 1;
+        value.value -= type.is_signed && value.value >= span / 2 ? span : 0;
+        return 0;
+    }
+    if (type.width.value >= 31) { // Verilog can't write a wider bound
+        return 0;
+    }
+    long long wraps_at = type.is_signed ? span / 2 : span;
+    if (value.value >= wraps_at || value.value < (type.is_signed ? -wraps_at : 0)) {
+        error(p.loc, std::format("'{}' doesn't fit its range", p.name));
+    }
+    return wraps_at;
 }
 
 void lowerer::declare_parameter(const parameter &p, const amount *override_value, binding *block)
@@ -125,19 +146,9 @@ void lowerer::declare_parameter(const parameter &p, const amount *override_value
                        value.value < std::numeric_limits<std::int32_t>::min())) {
         error(p.loc, std::format("'{}' doesn't fit a VHDL integer; give it a range", p.name));
     }
-    // Verilog cuts a value to the parameter's width.
     long long wraps_at = 0;
     if (!is_integer && !is_wide && type.width.value < 63) {
-        long long span = 1LL << type.width.value;
-        if (value.is_constant()) {
-            value.value &= span - 1;
-            value.value -= type.is_signed && value.value >= span / 2 ? span : 0;
-        } else if (type.width.value < 31) { // Verilog can't write a wider bound
-            wraps_at = type.is_signed ? span / 2 : span;
-            if (value.value >= wraps_at || value.value < (type.is_signed ? -wraps_at : 0)) {
-                error(p.loc, std::format("'{}' doesn't fit its range", p.name));
-            }
-        }
+        wraps_at = cut_to_width(p, type, value);
     }
     bool is_local = p.is_local || block;
     symbol *s = nullptr;

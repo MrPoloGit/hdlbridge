@@ -342,6 +342,32 @@ class lowerer
     };
     std::optional<int> returned_width(const function_decl &f, const constant_table &scalars);
     long long lowest_index(const expr &e);
+    void lower_generic(const generic_decl &g, const entity_decl &entity, constant_table &fold_scope,
+                       std::vector<ir::generic> &generics_out);
+    void lower_declarations(const architecture_decl &architecture);
+    void lower_port(const port_decl &p, std::vector<ir::port> &ports);
+    void lower_shared_variable(const shared_variable_decl &v);
+    void check_single_drivers();
+    ir::expr *lower_name(const expr &e);
+    ir::expr *lower_bit_literal(const expr &e);
+    ir::expr *lower_vector_literal(const expr &e);
+    ir::expr *lower_binary(const expr &e);
+    ir::expr *lower_call(const expr &e);
+    ir::expr *lower_element_read(const expr &e, const ir::type &array_type);
+    std::optional<ir::expr *> lower_builtin_call(const expr &e, const std::string &lcallee);
+    ir::expr *lower_attribute(const expr &e);
+    ir::expr *lower_indexed(const expr &e);
+    ir::expr *lower_field(const expr &e);
+    std::optional<int> operand_width(const expr &e);
+    std::optional<int> binary_width(const expr &e);
+    std::optional<int> call_width(const expr &e);
+    std::optional<ir::type> slice_type(const expr &e);
+    std::optional<ir::type> lower_string_subtype(const subtype_indication &t);
+    std::optional<int> result_width(const expr &e, const function_decl &f, constant_table &scalars,
+                                    std::string &suffix);
+    std::optional<bool> lower_edge_process(const process_stmt &p, ir::process &out);
+    const entity_signature *instance_signature(const instance_decl &inst);
+    void type_connections(const entity_signature &entity, std::vector<ir::connection> &ports);
     void lower_typed_generic(const generic_decl &g, std::vector<ir::generic> &out);
     ir::expr *lower_variable_rotate(const expr &e, bool is_left, const operand_info &info);
     ir::expr *placeholder();
@@ -495,6 +521,8 @@ class lowerer
         bool unconstrained = false; // 'array (natural range <>)'
         bool descending = false;    // declared with 'downto'
     };
+    std::optional<ir::type> lower_array_subtype(const subtype_indication &t,
+                                                const array_info &info);
     std::unordered_map<std::string, array_info> array_types_; // lowercase type name
     static ir::type array_of(const array_info &info, int left, int right);
 
@@ -708,7 +736,7 @@ std::string_view lowerer::arena_string(const std::string &s)
     }
     char *data = arena_.allocate_bytes(s.size(), 1);
     std::copy(s.begin(), s.end(), data);
-    return std::string_view(data, s.size());
+    return {data, s.size()};
 }
 
 // Resolves one range bound: an empty `name` means `offset` is the literal; otherwise `name` must be
@@ -724,16 +752,17 @@ std::optional<int> lowerer::resolve_bound(std::string_view name, int offset, int
         scalar_it != scalar_param_values_.end()) {
         return static_cast<int>(scalar_it->second) + offset;
     }
-    if (auto local = local_constants_.find(lname);
-        local != local_constants_.end() && local->second.value) {
-        if (local->second.generic_dependent) {
+    auto local = local_constants_.find(lname);
+    if (const auto *found = local != local_constants_.end() ? &local->second : nullptr;
+        found && found->value) {
+        if (found->generic_dependent) {
             report(line, column,
                    std::format("constant '{}' depends on a generic, so here it can only size a "
                                "vector's own width, as '<constant>[+N|-N] downto 0'",
                                name));
             return std::nullopt;
         }
-        return static_cast<int>(*local->second.value) + offset;
+        return static_cast<int>(*found->value) + offset;
     }
     auto it = constants_.find(lname);
     if (it == constants_.end()) {
@@ -777,9 +806,10 @@ std::optional<int> lowerer::resolve_generate_bound(std::string_view name, int of
         require_bound(lower_expr(symbol), *value, line, column);
         return static_cast<int>(*value) + offset;
     }
-    if (auto local = local_constants_.find(lname);
-        local != local_constants_.end() && local->second.value) {
-        return static_cast<int>(*local->second.value) + offset;
+    auto local = local_constants_.find(lname);
+    if (const auto *found = local != local_constants_.end() ? &local->second : nullptr;
+        found && found->value) {
+        return static_cast<int>(*found->value) + offset;
     }
     auto lit = loop_vars_.find(lname);
     if (lit != loop_vars_.end()) {
@@ -1152,6 +1182,72 @@ void lowerer::lower_record_type_decl(const type_decl &t)
         record_info{t.name, std::move(fields), region_->localparams.size(), functions_out_.size()};
 }
 
+// VHDL's 'string', which only builds message text.
+std::optional<ir::type> lowerer::lower_string_subtype(const subtype_indication &t)
+{
+    // Maps to SV's own dynamic 'string'. Every string index elsewhere
+    // in this project assumes the standard positive-indexed '(1 to N)'
+    // form, validated below whenever a constraint parses at all.
+    bool first_bound_is_plain_one = t.ascending && t.first_bound == 1 &&
+                                    t.first_bound_name.empty() &&
+                                    t.first_bound_attribute_base.empty();
+    if ((t.has_constant_range || !t.string_length_base.empty()) && !first_bound_is_plain_one) {
+        report(t.line, t.column,
+               "a 'string' range constraint is only supported as '(1 to N)' (the standard "
+               "positive-indexed form every string index in this project assumes)");
+        return std::nullopt;
+    }
+    // The declared length only pre-sizes a local before an indexed write (SV's 'string' never
+    // auto-extends). It becomes `ir::type::width`, 0 meaning unresolved: correct only for an
+    // unconstrained parameter, which is never indexed before the caller's value arrives.
+    std::optional<int> length;
+    if (t.has_constant_range || !t.string_length_base.empty()) {
+        length = resolve_string_length(t);
+        if (!length) {
+            return std::nullopt; // resolve_string_length already reported why
+        }
+    } else if (!t.constraint_text.empty()) {
+        report(t.line, t.column,
+               "a 'string' local's own declared length must resolve to a known value at "
+               "conversion time (only '(1 to N)' or '(1 to <name>'length [+|-|*|/ N])' are "
+               "understood), needed to safely pre-size it in the generated SV before any "
+               "indexed write");
+        return std::nullopt;
+    }
+    // 0, not the usual default of 1, is the right "no pre-size" width.
+    ir::type result{0, false, {}, 0, {}, {}};
+    result.is_string = true;
+    if (length) {
+        result.width = *length;
+    }
+    return result;
+}
+
+std::optional<ir::type> lowerer::lower_array_subtype(const subtype_indication &t,
+                                                     const array_info &info)
+{
+    if (t.has_constant_range != info.unconstrained) {
+        report(t.line, t.column,
+               info.unconstrained
+                   ? std::format("array type '{}' needs a range here", t.name)
+                   : std::format("array type '{}' cannot have a range constraint", t.name));
+        return std::nullopt;
+    }
+    if (!info.unconstrained) {
+        return array_of(info, info.left, info.right);
+    }
+    std::optional<int> first =
+        resolve_bound(t.first_bound_name, t.first_bound, t.first_bound_line, t.first_bound_column);
+    std::optional<int> second = resolve_bound(t.second_bound_name, t.second_bound,
+                                              t.second_bound_line, t.second_bound_column);
+    if (!first || !second) {
+        return std::nullopt;
+    }
+    ir::type sized = array_of(info, *first, *second);
+    sized.array_descending = !t.ascending; // the range is given here, not by the type
+    return sized;
+}
+
 std::optional<ir::type> lowerer::lower_subtype(const subtype_indication &t)
 {
     std::string lname = to_lower(t.name);
@@ -1189,42 +1285,7 @@ std::optional<ir::type> lowerer::lower_subtype(const subtype_indication &t)
         return result;
     }
     if (lname == "string") {
-        // Maps to SV's own dynamic 'string'. Every string index elsewhere
-        // in this project assumes the standard positive-indexed '(1 to N)'
-        // form, validated below whenever a constraint parses at all.
-        bool first_bound_is_plain_one = t.ascending && t.first_bound == 1 &&
-                                        t.first_bound_name.empty() &&
-                                        t.first_bound_attribute_base.empty();
-        if ((t.has_constant_range || !t.string_length_base.empty()) && !first_bound_is_plain_one) {
-            report(t.line, t.column,
-                   "a 'string' range constraint is only supported as '(1 to N)' (the standard "
-                   "positive-indexed form every string index in this project assumes)");
-            return std::nullopt;
-        }
-        // The declared length only pre-sizes a local before an indexed write (SV's 'string' never
-        // auto-extends). It becomes `ir::type::width`, 0 meaning unresolved: correct only for an
-        // unconstrained parameter, which is never indexed before the caller's value arrives.
-        std::optional<int> length;
-        if (t.has_constant_range || !t.string_length_base.empty()) {
-            length = resolve_string_length(t);
-            if (!length) {
-                return std::nullopt; // resolve_string_length already reported why
-            }
-        } else if (!t.constraint_text.empty()) {
-            report(t.line, t.column,
-                   "a 'string' local's own declared length must resolve to a known value at "
-                   "conversion time (only '(1 to N)' or '(1 to <name>'length [+|-|*|/ N])' are "
-                   "understood), needed to safely pre-size it in the generated SV before any "
-                   "indexed write");
-            return std::nullopt;
-        }
-        // 0, not the usual default of 1, is the right "no pre-size" width.
-        ir::type result{0, false, {}, 0, {}, {}};
-        result.is_string = true;
-        if (length) {
-            result.width = *length;
-        }
-        return result;
+        return lower_string_subtype(t);
     }
     bool is_signed_type = lname == "signed";
     if (lname == "std_logic_vector" || lname == "std_ulogic_vector" || lname == "bit_vector" ||
@@ -1256,27 +1317,7 @@ std::optional<ir::type> lowerer::lower_subtype(const subtype_indication &t)
     }
     auto array_it = array_types_.find(lname);
     if (array_it != array_types_.end()) {
-        const array_info &info = array_it->second;
-        if (t.has_constant_range != info.unconstrained) {
-            report(t.line, t.column,
-                   info.unconstrained
-                       ? std::format("array type '{}' needs a range here", t.name)
-                       : std::format("array type '{}' cannot have a range constraint", t.name));
-            return std::nullopt;
-        }
-        if (!info.unconstrained) {
-            return array_of(info, info.left, info.right);
-        }
-        std::optional<int> first = resolve_bound(t.first_bound_name, t.first_bound,
-                                                 t.first_bound_line, t.first_bound_column);
-        std::optional<int> second = resolve_bound(t.second_bound_name, t.second_bound,
-                                                  t.second_bound_line, t.second_bound_column);
-        if (!first || !second) {
-            return std::nullopt;
-        }
-        ir::type sized = array_of(info, *first, *second);
-        sized.array_descending = !t.ascending; // the range is given here, not by the type
-        return sized;
+        return lower_array_subtype(t, array_it->second);
     }
     auto record_it = record_types_.find(lname);
     if (record_it != record_types_.end()) {
@@ -1311,118 +1352,359 @@ ir::expr *lowerer::placeholder()
     return node;
 }
 
+ir::expr *lowerer::lower_name(const expr &e)
+{
+    std::string lname = to_lower(e.text);
+    if (!lookup(e.text)) {
+        if (lname == "true" || lname == "false") {
+            auto *node = arena_.make<ir::expr>();
+            node->kind = ir::expr_kind::BIT_CONST;
+            node->text = lname == "true" ? "1" : "0";
+            return node;
+        }
+        auto generic = generics_.find(lname);
+        if (generic != generics_.end()) {
+            // Also passed through verbatim, not folded to its default: it is a real SV
+            // 'parameter' (see ir::generic), so a plain reference stays parameterized, not just
+            // its width bound (ir::type::width_expr).
+            auto *node = arena_.make<ir::expr>();
+            node->kind = ir::expr_kind::NAME;
+            node->text = generic->second.name;
+            return node;
+        }
+        auto loop_var = loop_vars_.find(lname);
+        if (loop_var != loop_vars_.end()) {
+            // Unlike a generic, this is folded to a plain literal: the loop is fully unrolled
+            // before this is reached, so no identifier remains in the output for it to stay
+            // symbolic as (see loop_vars_).
+            auto *node = arena_.make<ir::expr>();
+            node->kind = ir::expr_kind::INT_CONST;
+            node->text = arena_string(std::to_string(loop_var->second));
+            return node;
+        }
+        auto constant = constants_.find(lname);
+        if (constant != constants_.end()) {
+            auto *node = arena_.make<ir::expr>();
+            node->kind = ir::expr_kind::INT_CONST;
+            node->text = arena_string(std::to_string(constant->second));
+            return node;
+        }
+        auto literal = enum_literals_.find(lname);
+        if (literal != enum_literals_.end()) {
+            // Passed through verbatim, not resolved to a number: the emitted SV 'typedef enum'
+            // declares this exact name, which reads better than a magic number and keeps SV's
+            // type checking on the value.
+            auto *node = arena_.make<ir::expr>();
+            node->kind = ir::expr_kind::NAME;
+            node->text = literal->second;
+            return node;
+        }
+        auto record_const = record_constants_.find(lname);
+        if (record_const != record_constants_.end()) {
+            return lower_record_aggregate(*record_const->second.aggregate,
+                                          record_const->second.type_name);
+        }
+        report(e.line, e.column,
+               std::format("undeclared signal, port, constant, generic, loop variable or "
+                           "enumeration literal '{}'",
+                           e.text));
+    }
+    auto *node = arena_.make<ir::expr>();
+    node->kind = ir::expr_kind::NAME;
+    auto shadow = raw_shadow_.find(lname);
+    node->text = shadow != raw_shadow_.end() ? shadow->second : e.text;
+    return node;
+}
+
+ir::expr *lowerer::lower_bit_literal(const expr &e)
+{
+    auto *node = arena_.make<ir::expr>();
+    node->kind = ir::expr_kind::BIT_CONST;
+    std::string_view mapped = e.text.size() == 3 ? map_bit_literal(e.text[1]) : "";
+    if (e.text.size() == 3) {
+        check_nine_value(e, e.text.substr(1, 1));
+    }
+    if (mapped.empty()) {
+        report(e.line, e.column, std::format("invalid std_logic value {}", e.text));
+    } else {
+        node->text = mapped;
+    }
+    return node;
+}
+
+ir::expr *lowerer::lower_vector_literal(const expr &e)
+{
+    // e.text is the raw quoted spelling, e.g. "01xZ" (with the quotes);
+    // each character is its own std_logic value under the same
+    // nine-to-four-value mapping single-char literals use.
+    std::string_view content =
+        e.text.size() >= 2 ? e.text.substr(1, e.text.size() - 2) : std::string_view{};
+    check_nine_value(e, content);
+    std::string mapped;
+    mapped.reserve(content.size());
+    bool all_valid = !content.empty();
+    for (char c : content) {
+        std::string_view m = map_bit_literal(c);
+        if (m.empty()) {
+            all_valid = false;
+            break;
+        }
+        mapped += m;
+    }
+    if (!all_valid) {
+        report(e.line, e.column, std::format("invalid std_logic vector literal {}", e.text));
+        return placeholder();
+    }
+    auto *node = arena_.make<ir::expr>();
+    node->kind = ir::expr_kind::BIT_VECTOR_CONST;
+    node->text = arena_string(mapped);
+    return node;
+}
+
+ir::expr *lowerer::lower_binary(const expr &e)
+{
+    if (e.bop == binary_op::MOD) {
+        return lower_mod(e);
+    }
+    if (e.bop == binary_op::POW) {
+        return lower_pow(e);
+    }
+    auto *node = arena_.make<ir::expr>();
+    node->kind = ir::expr_kind::BINARY;
+    node->bop = map_binary_op(e.bop);
+    node->a = integer_operand(*e.a, lower_expr(*e.a));
+    node->b = integer_operand(*e.b, lower_expr(*e.b));
+    if (e.bop == binary_op::CONCAT || e.bop == binary_op::EQ || e.bop == binary_op::NEQ ||
+        e.bop == binary_op::LT || e.bop == binary_op::LTE || e.bop == binary_op::GT ||
+        e.bop == binary_op::GTE) {
+        node->a = sized(*e.a, node->a);
+        node->b = sized(*e.b, node->b);
+    }
+    return node;
+}
+
+// 'mem(addr)' or 'vec(i)': VHDL writes an index as it writes a call.
+ir::expr *lowerer::lower_element_read(const expr &e, const ir::type &array_type)
+{
+    if (e.args.size() != 1) {
+        report(e.line, e.column,
+               std::format("'{}' needs exactly one index or bit position", e.callee));
+        return placeholder();
+    }
+    auto *base = arena_.make<ir::expr>();
+    base->kind = ir::expr_kind::NAME;
+    auto shadow = raw_shadow_.find(to_lower(e.callee));
+    base->text = shadow != raw_shadow_.end() ? shadow->second : e.callee;
+    auto *node = arena_.make<ir::expr>();
+    node->kind = ir::expr_kind::INDEX;
+    node->a = base;
+    ir::expr *lowered_index = lower_expr(*e.args[0]);
+    node->b = array_type.is_string ? to_zero_based(lowered_index) : lowered_index;
+    return node;
+}
+
+// A conversion, shift or other function of the VHDL libraries; none for any other name.
+std::optional<ir::expr *> lowerer::lower_builtin_call(const expr &e, const std::string &lcallee)
+{
+    if (lcallee == "unsigned" || lcallee == "std_logic_vector" || lcallee == "std_ulogic_vector" ||
+        lcallee == "bit_vector" || lcallee == "std_logic" || lcallee == "std_ulogic" ||
+        lcallee == "to_stdulogic" || lcallee == "to_stdulogicvector" ||
+        lcallee == "to_stdlogicvector" || lcallee == "to_bit" || lcallee == "to_bitvector") {
+        if (e.args.size() != 1) {
+            report(e.line, e.column, std::format("'{}' expects exactly one argument", e.callee));
+            return placeholder();
+        }
+        return lower_expr(*e.args[0]); // a transparent reinterpretation, nothing to emit
+    }
+    if ((lcallee == "to_unsigned" || lcallee == "to_signed") && e.args.size() == 2) {
+        return lower_to_vector(e, lcallee == "to_signed");
+    }
+    if (lcallee == "boolean" && e.args.size() == 1) {
+        return lower_expr(*e.args[0]); // a comparison is already one bit in SV
+    }
+    if (lcallee == "signed") {
+        if (e.args.size() != 1) {
+            report(e.line, e.column, std::format("'{}' expects exactly one argument", e.callee));
+            return placeholder();
+        }
+        // Unlike unsigned(..), this is not a no-op: an undeclared-signed SV value already
+        // behaves as unsigned, so numeric_std's signed semantics (sign-extension, signed
+        // comparison, ...) need an explicit $signed().
+        auto *node = arena_.make<ir::expr>();
+        node->kind = ir::expr_kind::SIGNED_CAST;
+        node->a = lower_expr(*e.args[0]);
+        return node;
+    }
+    if (lcallee == "resize") {
+        return lower_resize(e);
+    }
+    if (lcallee == "abs") {
+        return lower_abs(e);
+    }
+    if (lcallee == "shift_left" || lcallee == "shift_right") {
+        if (e.args.size() != 2) {
+            report(e.line, e.column,
+                   std::format("'{}' expects exactly two arguments: a value and a shift "
+                               "count",
+                               e.callee));
+            return placeholder();
+        }
+        auto *node = arena_.make<ir::expr>();
+        node->kind = ir::expr_kind::BINARY;
+        // shift_left is always logical (fills with '0'). shift_right emits '>>>', which SV
+        // treats as arithmetic only for a $signed(..) operand and logical otherwise, which is
+        // exactly shift_right's signed/unsigned split, so no separate op is needed.
+        node->bop = lcallee == "shift_left" ? ir::binary_op::SHL : ir::binary_op::SHR;
+        node->a = lower_expr(*e.args[0]);
+        node->b = lower_expr(*e.args[1]);
+        return node;
+    }
+    if (lcallee == "rotate_left" || lcallee == "rotate_right") {
+        return lower_rotate(e, lcallee == "rotate_left");
+    }
+    if (lcallee == "to_integer") {
+        return lower_to_integer(e);
+    }
+    return std::nullopt;
+}
+
+ir::expr *lowerer::lower_call(const expr &e)
+{
+    std::string lcallee = to_lower(e.callee);
+    // A call-shaped name that is a declared array signal is an element read, 'mem(addr)'.
+    // On a plain vector (array_depth 0) it is 'vec(i)', e.g. a for-generate loop variable.
+    // VHDL has no separate index syntax, so this is checked before the builtin names.
+    const ir::type *array_type = lookup(e.callee);
+    // A 'string' is always indexable too (its own `width` is
+    // meaningless, see lower_subtype), the same exception the
+    // assignment-target side (lower_target_selector) takes.
+    bool is_vector_bit_select =
+        array_type && array_type->array_depth <= 0 && array_type->enum_type_name.empty() &&
+        array_type->record_type_name.empty() &&
+        (array_type->width > 1 || array_type->is_vector || array_type->is_string);
+    if (array_type && (array_type->array_depth > 0 || is_vector_bit_select)) {
+        return lower_element_read(e, *array_type);
+    }
+    if (std::optional<ir::expr *> built = lower_builtin_call(e, lcallee)) {
+        return *built;
+    }
+    if (auto fn_it = functions_.find(lcallee); fn_it != functions_.end()) {
+        if (e.args.size() != fn_it->second.param_count) {
+            report(e.line, e.column,
+                   std::format("'{}' takes {} argument(s), but this call has {}",
+                               fn_it->second.name, fn_it->second.param_count, e.args.size()));
+            return placeholder();
+        }
+        std::vector<ir::expr *> args;
+        args.reserve(e.args.size());
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            // Each parameter's own declared type picks the right
+            // literal reading for its argument (see lower_expr_as),
+            // e.g. a quoted literal argument to a 'string' parameter.
+            args.push_back(lower_expr_as(*e.args[i], fn_it->second.param_types[i]));
+        }
+        auto *node = arena_.make<ir::expr>();
+        node->kind = ir::expr_kind::CALL;
+        node->text = fn_it->second.name; // the function's own declared spelling, not the
+                                         // call site's (case-insensitive VHDL names, but
+                                         // SV's are case-sensitive)
+        node->args = hb::common::make_array<ir::expr *>(arena_, args);
+        return node;
+    }
+    if (auto uc_it = unconstrained_functions_.find(lcallee);
+        uc_it != unconstrained_functions_.end()) {
+        return lower_unconstrained_call(e, *uc_it->second);
+    }
+    report(e.line, e.column, std::format("unknown function '{}' (no rule for it yet)", e.callee));
+    return placeholder();
+}
+
+ir::expr *lowerer::lower_attribute(const expr &e)
+{
+    // 'length/'low/'high on the unconstrained parameter being specialized
+    // (lower_function_specialization) resolve against its now-known width, using the same "0 to
+    // width-1" indexing used for every vector (see is_vector_family_type_name).
+    if (is_unconstrained_param_name(to_lower(e.text))) {
+        std::string lattr = to_lower(e.callee);
+        int width = unconstrained_width();
+        std::optional<long long> value;
+        if (lattr == "length") {
+            value = width;
+        } else if (lattr == "high") {
+            value = width - 1;
+        } else if (lattr == "low") {
+            value = 0;
+        }
+        if (value) {
+            auto *node = arena_.make<ir::expr>();
+            node->kind = ir::expr_kind::INT_CONST;
+            node->text = arena_string(std::to_string(*value));
+            return node;
+        }
+    }
+    if (ir::expr *bound = lower_bound_attribute(e)) {
+        return bound;
+    }
+    report(e.line, e.column,
+           std::format("'{}' isn't supported on this: only a clock-edge condition's 'event, "
+                       "and 'length/'left/'right/'high/'low of a vector of fixed width",
+                       e.callee));
+    return placeholder();
+}
+
+ir::expr *lowerer::lower_indexed(const expr &e)
+{
+    std::optional<ir::type> element = prefix_type(e);
+    if (!element) {
+        report(e.line, e.column,
+               "only a vector, array, or a field or element that is one can be indexed");
+        return placeholder();
+    }
+    auto *node = arena_.make<ir::expr>();
+    node->kind = ir::expr_kind::INDEX;
+    node->a = lower_expr(*e.a);
+    ir::expr *index = lower_expr(*e.args[0]);
+    std::optional<ir::type> indexed = prefix_type(*e.a);
+    node->b = indexed && indexed->is_string ? to_zero_based(index) : index;
+    return node;
+}
+
+ir::expr *lowerer::lower_field(const expr &e)
+{
+    std::optional<ir::type> base_type = prefix_type(*e.a);
+    std::string_view base_name = e.a->kind == expr_kind::NAME ? e.a->text : "this prefix";
+    if (!base_type || base_type->record_type_name.empty() || base_type->array_depth > 0) {
+        report(e.line, e.column, std::format("'{}' is not a record: it has no fields", base_name));
+        return placeholder();
+    }
+    if (!prefix_type(e)) {
+        report(e.line, e.column,
+               std::format("record type '{}' has no field '{}'",
+                           record_types_.at(to_lower(base_type->record_type_name)).name, e.text));
+        return placeholder();
+    }
+    auto *node = arena_.make<ir::expr>();
+    node->kind = ir::expr_kind::FIELD;
+    node->a = lower_expr(*e.a);
+    node->text = field_spelling(base_type->record_type_name, e.text);
+    return node;
+}
+
 ir::expr *lowerer::lower_expr(const expr &e)
 {
     switch (e.kind) {
-    case expr_kind::NAME: {
-        std::string lname = to_lower(e.text);
-        if (!lookup(e.text)) {
-            if (lname == "true" || lname == "false") {
-                auto *node = arena_.make<ir::expr>();
-                node->kind = ir::expr_kind::BIT_CONST;
-                node->text = lname == "true" ? "1" : "0";
-                return node;
-            }
-            auto generic = generics_.find(lname);
-            if (generic != generics_.end()) {
-                // Also passed through verbatim, not folded to its default: it is a real SV
-                // 'parameter' (see ir::generic), so a plain reference stays parameterized, not just
-                // its width bound (ir::type::width_expr).
-                auto *node = arena_.make<ir::expr>();
-                node->kind = ir::expr_kind::NAME;
-                node->text = generic->second.name;
-                return node;
-            }
-            auto loop_var = loop_vars_.find(lname);
-            if (loop_var != loop_vars_.end()) {
-                // Unlike a generic, this is folded to a plain literal: the loop is fully unrolled
-                // before this is reached, so no identifier remains in the output for it to stay
-                // symbolic as (see loop_vars_).
-                auto *node = arena_.make<ir::expr>();
-                node->kind = ir::expr_kind::INT_CONST;
-                node->text = arena_string(std::to_string(loop_var->second));
-                return node;
-            }
-            auto constant = constants_.find(lname);
-            if (constant != constants_.end()) {
-                auto *node = arena_.make<ir::expr>();
-                node->kind = ir::expr_kind::INT_CONST;
-                node->text = arena_string(std::to_string(constant->second));
-                return node;
-            }
-            auto literal = enum_literals_.find(lname);
-            if (literal != enum_literals_.end()) {
-                // Passed through verbatim, not resolved to a number: the emitted SV 'typedef enum'
-                // declares this exact name, which reads better than a magic number and keeps SV's
-                // type checking on the value.
-                auto *node = arena_.make<ir::expr>();
-                node->kind = ir::expr_kind::NAME;
-                node->text = literal->second;
-                return node;
-            }
-            auto record_const = record_constants_.find(lname);
-            if (record_const != record_constants_.end()) {
-                return lower_record_aggregate(*record_const->second.aggregate,
-                                              record_const->second.type_name);
-            }
-            report(e.line, e.column,
-                   std::format("undeclared signal, port, constant, generic, loop variable or "
-                               "enumeration literal '{}'",
-                               e.text));
-        }
-        auto *node = arena_.make<ir::expr>();
-        node->kind = ir::expr_kind::NAME;
-        auto shadow = raw_shadow_.find(lname);
-        node->text = shadow != raw_shadow_.end() ? shadow->second : e.text;
-        return node;
-    }
-    case expr_kind::BIT_LITERAL: {
-        auto *node = arena_.make<ir::expr>();
-        node->kind = ir::expr_kind::BIT_CONST;
-        std::string_view mapped = e.text.size() == 3 ? map_bit_literal(e.text[1]) : "";
-        if (e.text.size() == 3) {
-            check_nine_value(e, e.text.substr(1, 1));
-        }
-        if (mapped.empty()) {
-            report(e.line, e.column, std::format("invalid std_logic value {}", e.text));
-        } else {
-            node->text = mapped;
-        }
-        return node;
-    }
+    case expr_kind::NAME:
+        return lower_name(e);
+    case expr_kind::BIT_LITERAL:
+        return lower_bit_literal(e);
     case expr_kind::INT_LITERAL: {
         auto *node = arena_.make<ir::expr>();
         node->kind = ir::expr_kind::INT_CONST;
         node->text = e.text; // VHDL and SV both allow underscores: a direct passthrough works
         return node;
     }
-    case expr_kind::VECTOR_LITERAL: {
-        // e.text is the raw quoted spelling, e.g. "01xZ" (with the quotes);
-        // each character is its own std_logic value under the same
-        // nine-to-four-value mapping single-char literals use.
-        std::string_view content =
-            e.text.size() >= 2 ? e.text.substr(1, e.text.size() - 2) : std::string_view{};
-        check_nine_value(e, content);
-        std::string mapped;
-        mapped.reserve(content.size());
-        bool all_valid = !content.empty();
-        for (char c : content) {
-            std::string_view m = map_bit_literal(c);
-            if (m.empty()) {
-                all_valid = false;
-                break;
-            }
-            mapped += m;
-        }
-        if (!all_valid) {
-            report(e.line, e.column, std::format("invalid std_logic vector literal {}", e.text));
-            return placeholder();
-        }
-        auto *node = arena_.make<ir::expr>();
-        node->kind = ir::expr_kind::BIT_VECTOR_CONST;
-        node->text = arena_string(mapped);
-        return node;
-    }
+    case expr_kind::VECTOR_LITERAL:
+        return lower_vector_literal(e);
     case expr_kind::OTHERS_FILL: {
         auto *node = arena_.make<ir::expr>();
         node->kind = ir::expr_kind::FILL;
@@ -1447,180 +1729,12 @@ ir::expr *lowerer::lower_expr(const expr &e)
         node->a = integer_operand(*e.a, lower_expr(*e.a));
         return node;
     }
-    case expr_kind::BINARY: {
-        if (e.bop == binary_op::MOD) {
-            return lower_mod(e);
-        }
-        if (e.bop == binary_op::POW) {
-            return lower_pow(e);
-        }
-        auto *node = arena_.make<ir::expr>();
-        node->kind = ir::expr_kind::BINARY;
-        node->bop = map_binary_op(e.bop);
-        node->a = integer_operand(*e.a, lower_expr(*e.a));
-        node->b = integer_operand(*e.b, lower_expr(*e.b));
-        if (e.bop == binary_op::CONCAT || e.bop == binary_op::EQ || e.bop == binary_op::NEQ ||
-            e.bop == binary_op::LT || e.bop == binary_op::LTE || e.bop == binary_op::GT ||
-            e.bop == binary_op::GTE) {
-            node->a = sized(*e.a, node->a);
-            node->b = sized(*e.b, node->b);
-        }
-        return node;
-    }
-    case expr_kind::CALL: {
-        std::string lcallee = to_lower(e.callee);
-        // A call-shaped name that is a declared array signal is an element read, 'mem(addr)'.
-        // On a plain vector (array_depth 0) it is 'vec(i)', e.g. a for-generate loop variable.
-        // VHDL has no separate index syntax, so this is checked before the builtin names.
-        const ir::type *array_type = lookup(e.callee);
-        // A 'string' is always indexable too (its own `width` is
-        // meaningless, see lower_subtype), the same exception the
-        // assignment-target side (lower_target_selector) takes.
-        bool is_vector_bit_select =
-            array_type && array_type->array_depth <= 0 && array_type->enum_type_name.empty() &&
-            array_type->record_type_name.empty() &&
-            (array_type->width > 1 || array_type->is_vector || array_type->is_string);
-        if (array_type && (array_type->array_depth > 0 || is_vector_bit_select)) {
-            if (e.args.size() != 1) {
-                report(e.line, e.column,
-                       std::format("'{}' needs exactly one index or bit position", e.callee));
-                return placeholder();
-            }
-            auto *base = arena_.make<ir::expr>();
-            base->kind = ir::expr_kind::NAME;
-            auto shadow = raw_shadow_.find(lcallee);
-            base->text = shadow != raw_shadow_.end() ? shadow->second : e.callee;
-            auto *node = arena_.make<ir::expr>();
-            node->kind = ir::expr_kind::INDEX;
-            node->a = base;
-            ir::expr *lowered_index = lower_expr(*e.args[0]);
-            node->b = array_type->is_string ? to_zero_based(lowered_index) : lowered_index;
-            return node;
-        }
-        if (lcallee == "unsigned" || lcallee == "std_logic_vector" ||
-            lcallee == "std_ulogic_vector" || lcallee == "bit_vector" || lcallee == "std_logic" ||
-            lcallee == "std_ulogic" || lcallee == "to_stdulogic" ||
-            lcallee == "to_stdulogicvector" || lcallee == "to_stdlogicvector" ||
-            lcallee == "to_bit" || lcallee == "to_bitvector") {
-            if (e.args.size() != 1) {
-                report(e.line, e.column,
-                       std::format("'{}' expects exactly one argument", e.callee));
-                return placeholder();
-            }
-            return lower_expr(*e.args[0]); // a transparent reinterpretation, nothing to emit
-        }
-        if ((lcallee == "to_unsigned" || lcallee == "to_signed") && e.args.size() == 2) {
-            return lower_to_vector(e, lcallee == "to_signed");
-        }
-        if (lcallee == "boolean" && e.args.size() == 1) {
-            return lower_expr(*e.args[0]); // a comparison is already one bit in SV
-        }
-        if (lcallee == "signed") {
-            if (e.args.size() != 1) {
-                report(e.line, e.column,
-                       std::format("'{}' expects exactly one argument", e.callee));
-                return placeholder();
-            }
-            // Unlike unsigned(..), this is not a no-op: an undeclared-signed SV value already
-            // behaves as unsigned, so numeric_std's signed semantics (sign-extension, signed
-            // comparison, ...) need an explicit $signed().
-            auto *node = arena_.make<ir::expr>();
-            node->kind = ir::expr_kind::SIGNED_CAST;
-            node->a = lower_expr(*e.args[0]);
-            return node;
-        }
-        if (lcallee == "resize") {
-            return lower_resize(e);
-        }
-        if (lcallee == "abs") {
-            return lower_abs(e);
-        }
-        if (lcallee == "shift_left" || lcallee == "shift_right") {
-            if (e.args.size() != 2) {
-                report(e.line, e.column,
-                       std::format("'{}' expects exactly two arguments: a value and a shift "
-                                   "count",
-                                   e.callee));
-                return placeholder();
-            }
-            auto *node = arena_.make<ir::expr>();
-            node->kind = ir::expr_kind::BINARY;
-            // shift_left is always logical (fills with '0'). shift_right emits '>>>', which SV
-            // treats as arithmetic only for a $signed(..) operand and logical otherwise, which is
-            // exactly shift_right's signed/unsigned split, so no separate op is needed.
-            node->bop = lcallee == "shift_left" ? ir::binary_op::SHL : ir::binary_op::SHR;
-            node->a = lower_expr(*e.args[0]);
-            node->b = lower_expr(*e.args[1]);
-            return node;
-        }
-        if (lcallee == "rotate_left" || lcallee == "rotate_right") {
-            return lower_rotate(e, lcallee == "rotate_left");
-        }
-        if (lcallee == "to_integer") {
-            return lower_to_integer(e);
-        }
-        if (auto fn_it = functions_.find(lcallee); fn_it != functions_.end()) {
-            if (e.args.size() != fn_it->second.param_count) {
-                report(e.line, e.column,
-                       std::format("'{}' takes {} argument(s), but this call has {}",
-                                   fn_it->second.name, fn_it->second.param_count, e.args.size()));
-                return placeholder();
-            }
-            std::vector<ir::expr *> args;
-            args.reserve(e.args.size());
-            for (std::size_t i = 0; i < e.args.size(); ++i) {
-                // Each parameter's own declared type picks the right
-                // literal reading for its argument (see lower_expr_as),
-                // e.g. a quoted literal argument to a 'string' parameter.
-                args.push_back(lower_expr_as(*e.args[i], fn_it->second.param_types[i]));
-            }
-            auto *node = arena_.make<ir::expr>();
-            node->kind = ir::expr_kind::CALL;
-            node->text = fn_it->second.name; // the function's own declared spelling, not the
-                                             // call site's (case-insensitive VHDL names, but
-                                             // SV's are case-sensitive)
-            node->args = hb::common::make_array<ir::expr *>(arena_, args);
-            return node;
-        }
-        if (auto uc_it = unconstrained_functions_.find(lcallee);
-            uc_it != unconstrained_functions_.end()) {
-            return lower_unconstrained_call(e, *uc_it->second);
-        }
-        report(e.line, e.column,
-               std::format("unknown function '{}' (no rule for it yet)", e.callee));
-        return placeholder();
-    }
-    case expr_kind::ATTRIBUTE: {
-        // 'length/'low/'high on the unconstrained parameter being specialized
-        // (lower_function_specialization) resolve against its now-known width, using the same "0 to
-        // width-1" indexing used for every vector (see is_vector_family_type_name).
-        if (is_unconstrained_param_name(to_lower(e.text))) {
-            std::string lattr = to_lower(e.callee);
-            int width = unconstrained_width();
-            std::optional<long long> value;
-            if (lattr == "length") {
-                value = width;
-            } else if (lattr == "high") {
-                value = width - 1;
-            } else if (lattr == "low") {
-                value = 0;
-            }
-            if (value) {
-                auto *node = arena_.make<ir::expr>();
-                node->kind = ir::expr_kind::INT_CONST;
-                node->text = arena_string(std::to_string(*value));
-                return node;
-            }
-        }
-        if (ir::expr *bound = lower_bound_attribute(e)) {
-            return bound;
-        }
-        report(e.line, e.column,
-               std::format("'{}' isn't supported on this: only a clock-edge condition's 'event, "
-                           "and 'length/'left/'right/'high/'low of a vector of fixed width",
-                           e.callee));
-        return placeholder();
-    }
+    case expr_kind::BINARY:
+        return lower_binary(e);
+    case expr_kind::CALL:
+        return lower_call(e);
+    case expr_kind::ATTRIBUTE:
+        return lower_attribute(e);
     case expr_kind::COND: {
         auto *node = arena_.make<ir::expr>();
         node->kind = ir::expr_kind::COND;
@@ -1629,42 +1743,10 @@ ir::expr *lowerer::lower_expr(const expr &e)
         node->c = e.c ? lower_expr(*e.c) : placeholder(); // e.c is null only after a parse error
         return node;
     }
-    case expr_kind::INDEXED: {
-        std::optional<ir::type> element = prefix_type(e);
-        if (!element) {
-            report(e.line, e.column,
-                   "only a vector, array, or a field or element that is one can be indexed");
-            return placeholder();
-        }
-        auto *node = arena_.make<ir::expr>();
-        node->kind = ir::expr_kind::INDEX;
-        node->a = lower_expr(*e.a);
-        ir::expr *index = lower_expr(*e.args[0]);
-        std::optional<ir::type> indexed = prefix_type(*e.a);
-        node->b = indexed && indexed->is_string ? to_zero_based(index) : index;
-        return node;
-    }
-    case expr_kind::FIELD: {
-        std::optional<ir::type> base_type = prefix_type(*e.a);
-        std::string_view base_name = e.a->kind == expr_kind::NAME ? e.a->text : "this prefix";
-        if (!base_type || base_type->record_type_name.empty() || base_type->array_depth > 0) {
-            report(e.line, e.column,
-                   std::format("'{}' is not a record: it has no fields", base_name));
-            return placeholder();
-        }
-        if (!prefix_type(e)) {
-            report(e.line, e.column,
-                   std::format("record type '{}' has no field '{}'",
-                               record_types_.at(to_lower(base_type->record_type_name)).name,
-                               e.text));
-            return placeholder();
-        }
-        auto *node = arena_.make<ir::expr>();
-        node->kind = ir::expr_kind::FIELD;
-        node->a = lower_expr(*e.a);
-        node->text = field_spelling(base_type->record_type_name, e.text);
-        return node;
-    }
+    case expr_kind::INDEXED:
+        return lower_indexed(e);
+    case expr_kind::FIELD:
+        return lower_field(e);
     case expr_kind::ARRAY_AGGREGATE:
         // Only built by parse_initial_value for a signal's ':=' default. lower_block_contents'
         // signal loop consumes it directly (lower_array_initial_value), never through this general
@@ -1927,6 +2009,64 @@ std::optional<lowerer::operand_info> lowerer::resolve_operand_info(const expr &e
     return std::nullopt;
 }
 
+std::optional<int> lowerer::operand_width(const expr &e)
+{
+    std::optional<operand_info> info = resolve_operand_info(e);
+    return info ? std::optional<int>(info->width) : std::nullopt;
+}
+
+std::optional<int> lowerer::binary_width(const expr &e)
+{
+    if (e.bop == binary_op::EQ || e.bop == binary_op::NEQ || e.bop == binary_op::LT ||
+        e.bop == binary_op::LTE || e.bop == binary_op::GT || e.bop == binary_op::GTE) {
+        return 1;
+    }
+    std::optional<int> a = expression_width(*e.a);
+    std::optional<int> b = expression_width(*e.b);
+    if (e.bop == binary_op::CONCAT) {
+        return a && b ? std::optional<int>(*a + *b) : std::nullopt;
+    }
+    if (e.bop == binary_op::MUL) {
+        return a && b ? std::optional<int>(*a + *b) : std::nullopt;
+    }
+    // A vector combined with a scalar or an integer keeps the vector's width.
+    if (a && b) {
+        return std::max(*a, *b);
+    }
+    return a ? a : b;
+}
+
+std::optional<int> lowerer::call_width(const expr &e)
+{
+    std::string lcallee = to_lower(e.callee);
+    if ((lcallee == "to_unsigned" || lcallee == "to_signed" || lcallee == "resize") &&
+        e.args.size() == 2) {
+        std::optional<long long> size =
+            fold_const_expr(*e.args[1], constant_scope(), eval_context());
+        return size && !depends_on_generic(*e.args[1]) ? std::optional<int>(static_cast<int>(*size))
+                                                       : std::nullopt;
+    }
+    if (auto it = unconstrained_functions_.find(lcallee); it != unconstrained_functions_.end()) {
+        // As wide as its first unconstrained argument, if it has one.
+        const function_decl &f = *it->second;
+        for (std::size_t i = 0; i < f.params.size() && i < e.args.size(); ++i) {
+            if (is_vector_family_type_name(to_lower(f.params[i].type.name)) &&
+                !f.params[i].type.has_constant_range) {
+                return expression_width(*e.args[i]);
+            }
+        }
+        return std::nullopt;
+    }
+    if (auto fn = functions_.find(lcallee); fn != functions_.end()) {
+        const ir::type &t = fn->second.return_type;
+        return t.width_expr.empty() ? std::optional<int>(t.width) : std::nullopt;
+    }
+    if (!lookup(e.callee) && !e.args.empty()) {
+        return expression_width(*e.args[0]); // a conversion, shift or rotate
+    }
+    return operand_width(e);
+}
+
 // The width of any expression whose value is a bit or vector, when it is fixed.
 std::optional<int> lowerer::expression_width(const expr &e)
 {
@@ -1939,61 +2079,14 @@ std::optional<int> lowerer::expression_width(const expr &e)
         return expression_width(*e.a);
     case expr_kind::COND:
         return expression_width(*e.b);
-    case expr_kind::BINARY: {
-        if (e.bop == binary_op::EQ || e.bop == binary_op::NEQ || e.bop == binary_op::LT ||
-            e.bop == binary_op::LTE || e.bop == binary_op::GT || e.bop == binary_op::GTE) {
-            return 1;
-        }
-        std::optional<int> a = expression_width(*e.a);
-        std::optional<int> b = expression_width(*e.b);
-        if (e.bop == binary_op::CONCAT) {
-            return a && b ? std::optional<int>(*a + *b) : std::nullopt;
-        }
-        if (e.bop == binary_op::MUL) {
-            return a && b ? std::optional<int>(*a + *b) : std::nullopt;
-        }
-        // A vector combined with a scalar or an integer keeps the vector's width.
-        if (a && b) {
-            return std::max(*a, *b);
-        }
-        return a ? a : b;
-    }
-    case expr_kind::CALL: {
-        std::string lcallee = to_lower(e.callee);
-        if ((lcallee == "to_unsigned" || lcallee == "to_signed" || lcallee == "resize") &&
-            e.args.size() == 2) {
-            std::optional<long long> size =
-                fold_const_expr(*e.args[1], constant_scope(), eval_context());
-            return size && !depends_on_generic(*e.args[1])
-                       ? std::optional<int>(static_cast<int>(*size))
-                       : std::nullopt;
-        }
-        if (auto it = unconstrained_functions_.find(lcallee);
-            it != unconstrained_functions_.end()) {
-            // As wide as its first unconstrained argument, if it has one.
-            const function_decl &f = *it->second;
-            for (std::size_t i = 0; i < f.params.size() && i < e.args.size(); ++i) {
-                if (is_vector_family_type_name(to_lower(f.params[i].type.name)) &&
-                    !f.params[i].type.has_constant_range) {
-                    return expression_width(*e.args[i]);
-                }
-            }
-            return std::nullopt;
-        }
-        if (auto fn = functions_.find(lcallee); fn != functions_.end()) {
-            const ir::type &t = fn->second.return_type;
-            return t.width_expr.empty() ? std::optional<int>(t.width) : std::nullopt;
-        }
-        if (!lookup(e.callee) && !e.args.empty()) {
-            return expression_width(*e.args[0]); // a conversion, shift or rotate
-        }
-        break;
-    }
+    case expr_kind::BINARY:
+        return binary_width(e);
+    case expr_kind::CALL:
+        return call_width(e);
     default:
         break;
     }
-    std::optional<operand_info> info = resolve_operand_info(e);
-    return info ? std::optional<int>(info->width) : std::nullopt;
+    return operand_width(e);
 }
 
 // Whether `e` is a numeric_std vector (or bits), as opposed to a VHDL integer.
@@ -3354,6 +3447,37 @@ std::optional<int> lowerer::returned_width(const function_decl &f, const constan
     return std::nullopt;
 }
 
+// The width of an unconstrained result, given the call's integer arguments, which also go
+// into 'scalars' and into the specialization's name.
+std::optional<int> lowerer::result_width(const expr &e, const function_decl &f,
+                                         constant_table &scalars, std::string &suffix)
+{
+    for (std::size_t i = 0; i < f.params.size(); ++i) {
+        std::string pt = to_lower(f.params[i].type.name);
+        if (pt != "natural" && pt != "integer" && pt != "positive") {
+            continue;
+        }
+        std::optional<int> folded = fold_bound_expr(*e.args[i]);
+        if (!folded) {
+            return std::nullopt; // fold_bound_expr already reported why
+        }
+        if (depends_on_generic(*e.args[i])) {
+            require_bound(lower_expr(*e.args[i]), *folded, e.line, e.column);
+        }
+        scalars[to_lower(f.params[i].name)] = *folded;
+        suffix += std::format("_{}", *folded);
+    }
+    std::optional<int> size = returned_width(f, scalars);
+    if (!size) {
+        report(e.line, e.column,
+               std::format("can't tell how wide '{}''s result is: return a variable with a "
+                           "declared range",
+                           f.name));
+        return std::nullopt;
+    }
+    return size;
+}
+
 // A call to a function with no single SV signature: its width comes from this call, and one
 // concrete function is built per distinct width.
 ir::expr *lowerer::lower_unconstrained_call(const expr &e, const function_decl &f)
@@ -3415,27 +3539,8 @@ ir::expr *lowerer::lower_unconstrained_call(const expr &e, const function_decl &
     std::string suffix;
     if (param_indices.empty() && is_vector_family_type_name(to_lower(f.return_type.name)) &&
         !f.return_type.has_constant_range) {
-        for (std::size_t i = 0; i < f.params.size(); ++i) {
-            std::string pt = to_lower(f.params[i].type.name);
-            if (pt != "natural" && pt != "integer" && pt != "positive") {
-                continue;
-            }
-            std::optional<int> folded = fold_bound_expr(*e.args[i]);
-            if (!folded) {
-                return placeholder(); // fold_bound_expr already reported why
-            }
-            if (depends_on_generic(*e.args[i])) {
-                require_bound(lower_expr(*e.args[i]), *folded, e.line, e.column);
-            }
-            scalars[to_lower(f.params[i].name)] = *folded;
-            suffix += std::format("_{}", *folded);
-        }
-        std::optional<int> size = returned_width(f, scalars);
+        std::optional<int> size = result_width(e, f, scalars, suffix);
         if (!size) {
-            report(e.line, e.column,
-                   std::format("can't tell how wide '{}''s result is: return a variable with a "
-                               "declared range",
-                               f.name));
             return placeholder();
         }
         width = *size;
@@ -4151,6 +4256,85 @@ void lowerer::lower_comb_process(const process_stmt &p, ir::process &out, int pr
     }
 }
 
+// A process whose one 'if' ends in a clock test. None when no branch tests an edge, so it is
+// combinational; otherwise whether it could be lowered.
+std::optional<bool> lowerer::lower_edge_process(const process_stmt &p, ir::process &out)
+{
+    const stmt &top = *p.body[0];
+    for (std::size_t i = 0; i < top.branches.size(); ++i) {
+        const if_branch &b = top.branches[i];
+        if (!b.condition) {
+            continue; // a trailing 'else' is never the clock-edge condition
+        }
+        auto clk = recognize_clock_edge(*b.condition);
+        if (!clk) {
+            continue;
+        }
+        if (i != top.branches.size() - 1) {
+            report(b.condition->line, b.condition->column,
+                   "the clock-edge condition must be the final branch checked (e.g. 'if "
+                   "reset then .. elsif rising_edge(clk) then ..')");
+            return false;
+        }
+        bool listed =
+            std::any_of(p.sensitivity.begin(), p.sensitivity.end(), [&](std::string_view name) {
+                return name == "all" || to_lower(name) == to_lower(clk->first);
+            });
+        if (!listed) {
+            report(b.condition->line, b.condition->column,
+                   std::format("process is not sensitive to '{}', the signal its clock-edge "
+                               "condition uses",
+                               clk->first));
+            return false;
+        }
+        // Branches ahead of the clock edge act without it, as synthesis reads them.
+        std::vector<ir::async_control> resets;
+        for (std::size_t j = 0; j < i; ++j) {
+            std::optional<ir::async_control> reset =
+                recognize_async_control(*top.branches[j].condition);
+            if (!reset) {
+                report(top.branches[j].condition->line, top.branches[j].condition->column,
+                       "a condition ahead of the clock edge is an asynchronous reset, so it "
+                       "must be '<signal> = '0'' or '<signal> = '1'' on a single bit");
+                return false;
+            }
+            resets.push_back(*reset);
+        }
+        out.resets = hb::common::make_array<ir::async_control>(arena_, resets);
+        out.kind = ir::process_kind::FF;
+        // NOLINTBEGIN(bugprone-unchecked-optional-access): checked at the top of the loop
+        out.clock = clk->first;
+        out.edge = clk->second;
+        // NOLINTEND(bugprone-unchecked-optional-access)
+        if (i == 0) {
+            out.clock_line = top.line;
+            out.body = hb::common::make_array<ir::stmt *>(arena_, lower_stmts(b.body));
+            return true;
+        }
+        std::vector<ir::if_branch> branches;
+        for (std::size_t j = 0; j < i; ++j) {
+            ir::if_branch ib;
+            ib.line = top.branches[j].line;
+            ib.condition = lower_expr(*top.branches[j].condition);
+            ib.body = hb::common::make_array<ir::stmt *>(arena_, lower_stmts(top.branches[j].body));
+            branches.push_back(ib);
+        }
+        ir::if_branch else_branch; // the clock branch becomes the implicit 'else'
+        else_branch.line = b.line;
+        else_branch.body = hb::common::make_array<ir::stmt *>(arena_, lower_stmts(b.body));
+        branches.push_back(else_branch);
+
+        auto *wrapper = arena_.make<ir::stmt>();
+        wrapper->line = top.line;
+        wrapper->kind = ir::stmt_kind::IF_STMT;
+        wrapper->branches = hb::common::make_array<ir::if_branch>(arena_, branches);
+        std::vector<ir::stmt *> body{wrapper};
+        out.body = hb::common::make_array<ir::stmt *>(arena_, body);
+        return true;
+    }
+    return std::nullopt;
+}
+
 bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process_index)
 {
     // Unscopes process-local variables (and their symbol-table entries)
@@ -4206,78 +4390,8 @@ bool lowerer::lower_process(const process_stmt &p, ir::process &out, int process
     }
 
     if (!p.sensitivity.empty() && p.body.size() == 1 && p.body[0]->kind == stmt_kind::IF_STMT) {
-        const stmt &top = *p.body[0];
-        for (std::size_t i = 0; i < top.branches.size(); ++i) {
-            const if_branch &b = top.branches[i];
-            if (!b.condition) {
-                continue; // a trailing 'else' is never the clock-edge condition
-            }
-            auto clk = recognize_clock_edge(*b.condition);
-            if (!clk) {
-                continue;
-            }
-            if (i != top.branches.size() - 1) {
-                report(b.condition->line, b.condition->column,
-                       "the clock-edge condition must be the final branch checked (e.g. 'if "
-                       "reset then .. elsif rising_edge(clk) then ..')");
-                return false;
-            }
-            bool listed =
-                std::any_of(p.sensitivity.begin(), p.sensitivity.end(), [&](std::string_view name) {
-                    return name == "all" || to_lower(name) == to_lower(clk->first);
-                });
-            if (!listed) {
-                report(b.condition->line, b.condition->column,
-                       std::format("process is not sensitive to '{}', the signal its clock-edge "
-                                   "condition uses",
-                                   clk->first));
-                return false;
-            }
-            // Branches ahead of the clock edge act without it, as synthesis reads them.
-            std::vector<ir::async_control> resets;
-            for (std::size_t j = 0; j < i; ++j) {
-                std::optional<ir::async_control> reset =
-                    recognize_async_control(*top.branches[j].condition);
-                if (!reset) {
-                    report(top.branches[j].condition->line, top.branches[j].condition->column,
-                           "a condition ahead of the clock edge is an asynchronous reset, so it "
-                           "must be '<signal> = '0'' or '<signal> = '1'' on a single bit");
-                    return false;
-                }
-                resets.push_back(*reset);
-            }
-            out.resets = hb::common::make_array<ir::async_control>(arena_, resets);
-            out.kind = ir::process_kind::FF;
-            // NOLINTBEGIN(bugprone-unchecked-optional-access): checked at the top of the loop
-            out.clock = clk->first;
-            out.edge = clk->second;
-            // NOLINTEND(bugprone-unchecked-optional-access)
-            if (i == 0) {
-                out.clock_line = top.line;
-                out.body = hb::common::make_array<ir::stmt *>(arena_, lower_stmts(b.body));
-                return true;
-            }
-            std::vector<ir::if_branch> branches;
-            for (std::size_t j = 0; j < i; ++j) {
-                ir::if_branch ib;
-                ib.line = top.branches[j].line;
-                ib.condition = lower_expr(*top.branches[j].condition);
-                ib.body =
-                    hb::common::make_array<ir::stmt *>(arena_, lower_stmts(top.branches[j].body));
-                branches.push_back(ib);
-            }
-            ir::if_branch else_branch; // the clock branch becomes the implicit 'else'
-            else_branch.line = b.line;
-            else_branch.body = hb::common::make_array<ir::stmt *>(arena_, lower_stmts(b.body));
-            branches.push_back(else_branch);
-
-            auto *wrapper = arena_.make<ir::stmt>();
-            wrapper->line = top.line;
-            wrapper->kind = ir::stmt_kind::IF_STMT;
-            wrapper->branches = hb::common::make_array<ir::if_branch>(arena_, branches);
-            std::vector<ir::stmt *> body{wrapper};
-            out.body = hb::common::make_array<ir::stmt *>(arena_, body);
-            return true;
+        if (std::optional<bool> is_lowered = lower_edge_process(p, out)) {
+            return *is_lowered;
         }
     }
 
@@ -4620,11 +4734,10 @@ bool lowerer::connect_omitted_ports(const instance_decl &inst, const entity_sign
     return ok;
 }
 
-std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
+// What the instance's maps are checked against: the component's declaration or the entity's.
+// None, having said why, when it names nothing that can be instantiated.
+const entity_signature *lowerer::instance_signature(const instance_decl &inst)
 {
-    if (!declare_unique(inst.label, inst.line, inst.column, "instance")) {
-        return std::nullopt;
-    }
     const entity_signature *sig = nullptr;
     if (inst.is_component) {
         auto comp_it = components_.find(to_lower(inst.entity_name));
@@ -4632,7 +4745,7 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
             report(inst.line, inst.column,
                    std::format("component '{}' is not declared in this architecture",
                                inst.entity_name));
-            return std::nullopt;
+            return nullptr;
         }
         sig = &comp_it->second;
         // Default binding (docs/CHECKLIST.md M4; no 'configuration' support): the component's
@@ -4644,7 +4757,7 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
                                "binding (a 'configuration' choosing a different one isn't "
                                "supported yet)",
                                inst.entity_name, inst.entity_name));
-            return std::nullopt;
+            return nullptr;
         }
     } else {
         auto entity_it = entities_.find(to_lower(inst.entity_name));
@@ -4652,7 +4765,7 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
             report(inst.line, inst.column,
                    std::format("instantiated entity '{}' is not declared in any input file",
                                inst.entity_name));
-            return std::nullopt;
+            return nullptr;
         }
         sig = &entity_it->second;
         if (!inst.architecture_name.empty()) {
@@ -4664,7 +4777,7 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
                        std::format("entity '{}' has no architecture declared, so '{}' can't "
                                    "be selected for it",
                                    inst.entity_name, inst.architecture_name));
-                return std::nullopt;
+                return nullptr;
             }
             std::string lwant = to_lower(inst.architecture_name);
             bool is_known = false;
@@ -4678,7 +4791,7 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
                 report(inst.line, inst.column,
                        std::format("entity '{}' has no architecture named '{}'", inst.entity_name,
                                    inst.architecture_name));
-                return std::nullopt;
+                return nullptr;
             }
             if (to_lower(sig->architecture_names.back()) != lwant) {
                 report(inst.line, inst.column,
@@ -4689,9 +4802,46 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
                                    "instance isn't supported",
                                    inst.architecture_name, inst.entity_name,
                                    sig->architecture_names.back()));
-                return std::nullopt;
+                return nullptr;
             }
         }
+    }
+    return sig;
+}
+
+void lowerer::type_connections(const entity_signature &entity, std::vector<ir::connection> &ports)
+{
+    for (ir::connection &c : ports) {
+        // Verilog output needs to know which connections the instance drives.
+        for (const port_decl *declared : entity.ports) {
+            if (to_lower(declared->name) == to_lower(c.name)) {
+                c.dir = ir::port_dir::OUTPUT;
+                if (declared->mode == port_mode::IN_MODE) {
+                    c.dir = ir::port_dir::INPUT;
+                } else if (declared->mode == port_mode::INOUT_MODE) {
+                    c.dir = ir::port_dir::INOUT;
+                }
+                std::string lname = to_lower(declared->type.name);
+                if (auto record = record_types_.find(lname); record != record_types_.end()) {
+                    c.port_kind.record_type_name = record->second.name;
+                } else if (auto array = array_types_.find(lname);
+                           array != array_types_.end() && !array->second.unconstrained &&
+                           !declared->type.has_constant_range) {
+                    c.port_kind = array_of(array->second, array->second.left, array->second.right);
+                }
+            }
+        }
+    }
+}
+
+std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
+{
+    if (!declare_unique(inst.label, inst.line, inst.column, "instance")) {
+        return std::nullopt;
+    }
+    const entity_signature *sig = instance_signature(inst);
+    if (!sig) {
+        return std::nullopt;
     }
 
     std::vector<ir::connection> generics;
@@ -4721,27 +4871,7 @@ std::optional<ir::instance> lowerer::lower_instance(const instance_decl &inst)
     respell(generics, entity.generic_names);
     respell(ports, entity.port_names);
 
-    for (ir::connection &c : ports) {
-        // Verilog output needs to know which connections the instance drives.
-        for (const port_decl *declared : entity.ports) {
-            if (to_lower(declared->name) == to_lower(c.name)) {
-                c.dir = ir::port_dir::OUTPUT;
-                if (declared->mode == port_mode::IN_MODE) {
-                    c.dir = ir::port_dir::INPUT;
-                } else if (declared->mode == port_mode::INOUT_MODE) {
-                    c.dir = ir::port_dir::INOUT;
-                }
-                std::string lname = to_lower(declared->type.name);
-                if (auto record = record_types_.find(lname); record != record_types_.end()) {
-                    c.port_kind.record_type_name = record->second.name;
-                } else if (auto array = array_types_.find(lname);
-                           array != array_types_.end() && !array->second.unconstrained &&
-                           !declared->type.has_constant_range) {
-                    c.port_kind = array_of(array->second, array->second.left, array->second.right);
-                }
-            }
-        }
-    }
+    type_connections(entity, ports);
     ir::instance result;
     result.label = inst.label;
     result.module_name = entity.name;
@@ -5264,6 +5394,39 @@ ir::stmt *lowerer::lower_local_initializer(const variable_decl &v, const ir::typ
     return node;
 }
 
+std::optional<ir::type> lowerer::slice_type(const expr &e)
+{
+    std::optional<ir::type> t = prefix_type(*e.a);
+    const_eval_context context = eval_context();
+    if (unconstrained_param_width_) {
+        context.unconstrained_names = &unconstrained_param_width_->first;
+        context.unconstrained_width = unconstrained_width();
+    }
+    constant_view scope = constant_scope();
+    std::optional<long long> first = fold_const_expr(*e.b, scope, context);
+    std::optional<long long> second = fold_const_expr(*e.c, scope, context);
+    if (t && (!first || !second) && (depends_on_generic(*e.b) || depends_on_generic(*e.c))) {
+        first = 1; // symbolic only: the number is never used
+        second = 0;
+    }
+    if (!t || !first || !second) {
+        return std::nullopt;
+    }
+    t->width = static_cast<int>(std::abs(*first - *second)) + 1;
+    t->low = 0;
+    t->is_vector = true;
+    t->width_hi_expr = nullptr;
+    t->width_lo_expr = nullptr;
+    if (depends_on_generic(*e.b) || depends_on_generic(*e.c)) {
+        t->width_expr = "generic"; // only ever tested for emptiness, never emitted
+        const expr &high = e.slice_ascending ? *e.c : *e.b;
+        const expr &low = e.slice_ascending ? *e.b : *e.c;
+        t->width_hi_expr = binary_node(ir::binary_op::SUB, lower_expr(high), lower_expr(low));
+        t->width_lo_expr = int_literal(0);
+    }
+    return t;
+}
+
 std::optional<ir::type> lowerer::prefix_type(const expr &e)
 {
     auto element_of = [](ir::type t) -> std::optional<ir::type> {
@@ -5309,37 +5472,8 @@ std::optional<ir::type> lowerer::prefix_type(const expr &e)
         }
         return std::nullopt;
     }
-    case expr_kind::SLICE_READ: {
-        std::optional<ir::type> t = prefix_type(*e.a);
-        const_eval_context context = eval_context();
-        if (unconstrained_param_width_) {
-            context.unconstrained_names = &unconstrained_param_width_->first;
-            context.unconstrained_width = unconstrained_width();
-        }
-        constant_view scope = constant_scope();
-        std::optional<long long> first = fold_const_expr(*e.b, scope, context);
-        std::optional<long long> second = fold_const_expr(*e.c, scope, context);
-        if (t && (!first || !second) && (depends_on_generic(*e.b) || depends_on_generic(*e.c))) {
-            first = 1; // symbolic only: the number is never used
-            second = 0;
-        }
-        if (!t || !first || !second) {
-            return std::nullopt;
-        }
-        t->width = static_cast<int>(std::abs(*first - *second)) + 1;
-        t->low = 0;
-        t->is_vector = true;
-        t->width_hi_expr = nullptr;
-        t->width_lo_expr = nullptr;
-        if (depends_on_generic(*e.b) || depends_on_generic(*e.c)) {
-            t->width_expr = "generic"; // only ever tested for emptiness, never emitted
-            const expr &high = e.slice_ascending ? *e.c : *e.b;
-            const expr &low = e.slice_ascending ? *e.b : *e.c;
-            t->width_hi_expr = binary_node(ir::binary_op::SUB, lower_expr(high), lower_expr(low));
-            t->width_lo_expr = int_literal(0);
-        }
-        return t;
-    }
+    case expr_kind::SLICE_READ:
+        return slice_type(e);
     default:
         return std::nullopt;
     }
@@ -5647,83 +5781,66 @@ void lowerer::lower_typed_generic(const generic_decl &g, std::vector<ir::generic
     out.push_back(result);
 }
 
-ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &architecture)
+// An integer or boolean generic; 'fold_scope' gains its value, for later defaults to use.
+void lowerer::lower_generic(const generic_decl &g, const entity_decl &entity,
+                            constant_table &fold_scope, std::vector<ir::generic> &generics_out)
 {
-    // Generics first: declarations below may size themselves from one (resolve_vector_width),
-    // so generics_ must be populated first. `fold_scope` gains each generic as it folds, so a
-    // later default may reference an earlier one, as VHDL allows.
-    constant_table fold_scope = constants_;
-    std::vector<ir::generic> generics_out;
-    for (const generic_decl &g : entity.generics) {
-        // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions): an aggregate, built with
-        // braces
-        struct at_line {
-            std::vector<ir::generic> &out;
-            std::size_t before;
-            int line;
-            ~at_line()
-            {
-                if (out.size() > before) {
-                    out.back().line = line;
-                }
-            }
-        } set_line{generics_out, generics_out.size(), g.line};
-        std::string ltype = to_lower(g.type.name);
-        bool is_boolean_generic = ltype == "boolean";
-        if (ltype == "string" || is_vector_family_type_name(ltype) || ltype == "std_logic" ||
-            ltype == "std_ulogic" || ltype == "bit") {
-            lower_typed_generic(g, generics_out);
-            continue;
-        }
-        if (ltype != "integer" && ltype != "natural" && ltype != "positive" &&
-            !is_boolean_generic) {
-            report(g.line, g.column,
-                   std::format("generic '{}' has type '{}', which isn't supported for a generic",
-                               g.name, g.type.name));
-            continue;
-        }
-        std::string lname = to_lower(g.name);
-        std::optional<long long> folded;
-        ir::expr *default_expr = nullptr;
-        if (g.default_value) {
-            folded = fold_const_expr(*g.default_value, fold_scope);
-            if (!folded && !depends_on_generic(*g.default_value)) {
-                report(g.line, g.column,
-                       std::format("generic '{}''s default value must be a literal, another "
-                                   "already-declared constant or generic, or +, -, *, / between "
-                                   "them (this is not general constant folding)",
-                                   g.name));
-                continue;
-            }
-            // 'integer(<real math>)' has no SV form here yet, so it stays the folded number.
-            if (depends_on_generic(*g.default_value) &&
-                !(folded && uses_real_math(*g.default_value))) {
-                default_expr = lower_expr(*g.default_value);
-            }
-        }
-        if (!declare_unique(g.name, g.line, g.column, "generic")) {
-            continue;
-        }
-        std::string_view default_text =
-            folded ? arena_string(std::to_string(*folded)) : std::string_view{};
-        // What instances pass decides structure; the emitted default stays the source's own.
-        std::optional<long long> value = folded;
-        if (options_.instance_generics) {
-            auto entry = options_.instance_generics->find(to_lower(entity.name));
-            if (entry != options_.instance_generics->end()) {
-                if (auto it = entry->second.find(lname); it != entry->second.end() && it->second) {
-                    value = it->second;
-                }
-            }
-        }
-        generics_[lname] = generic_info{g.name, value};
-        if (value) {
-            fold_scope[lname] = *value;
-        }
-        generics_out.push_back(
-            ir::generic{g.name, default_text, default_expr, is_boolean_generic, false, false, {}});
+    std::string ltype = to_lower(g.type.name);
+    bool is_boolean_generic = ltype == "boolean";
+    if (ltype == "string" || is_vector_family_type_name(ltype) || ltype == "std_logic" ||
+        ltype == "std_ulogic" || ltype == "bit") {
+        lower_typed_generic(g, generics_out);
+        return;
     }
+    if (ltype != "integer" && ltype != "natural" && ltype != "positive" && !is_boolean_generic) {
+        report(g.line, g.column,
+               std::format("generic '{}' has type '{}', which isn't supported for a generic",
+                           g.name, g.type.name));
+        return;
+    }
+    std::string lname = to_lower(g.name);
+    std::optional<long long> folded;
+    ir::expr *default_expr = nullptr;
+    if (g.default_value) {
+        folded = fold_const_expr(*g.default_value, fold_scope);
+        if (!folded && !depends_on_generic(*g.default_value)) {
+            report(g.line, g.column,
+                   std::format("generic '{}''s default value must be a literal, another "
+                               "already-declared constant or generic, or +, -, *, / between "
+                               "them (this is not general constant folding)",
+                               g.name));
+            return;
+        }
+        // 'integer(<real math>)' has no SV form here yet, so it stays the folded number.
+        if (depends_on_generic(*g.default_value) && !(folded && uses_real_math(*g.default_value))) {
+            default_expr = lower_expr(*g.default_value);
+        }
+    }
+    if (!declare_unique(g.name, g.line, g.column, "generic")) {
+        return;
+    }
+    std::string_view default_text =
+        folded ? arena_string(std::to_string(*folded)) : std::string_view{};
+    // What instances pass decides structure; the emitted default stays the source's own.
+    std::optional<long long> value = folded;
+    if (options_.instance_generics) {
+        auto entry = options_.instance_generics->find(to_lower(entity.name));
+        if (entry != options_.instance_generics->end()) {
+            if (auto it = entry->second.find(lname); it != entry->second.end() && it->second) {
+                value = it->second;
+            }
+        }
+    }
+    generics_[lname] = generic_info{g.name, value};
+    if (value) {
+        fold_scope[lname] = *value;
+    }
+    generics_out.push_back(
+        ir::generic{g.name, default_text, default_expr, is_boolean_generic, false, false, {}});
+}
 
+void lowerer::lower_declarations(const architecture_decl &architecture)
+{
     // A used package's types and functions (docs/CHECKLIST.md M4's "NEORV32 whole core") are
     // lowered first, as if declared locally, through the same lower_type_decl/lower_function_decl
     // the architecture's own use right below.
@@ -5777,127 +5894,122 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
     for (const component_decl &c : architecture.components) {
         lower_component_decl(c);
     }
+}
 
-    std::vector<ir::port> ports;
-    for (const port_decl &p : entity.ports) {
-        std::optional<ir::type> t = lower_subtype(p.type);
-        ir::port_dir dir = ir::port_dir::INPUT;
-        bool mode_ok = true;
-        switch (p.mode) {
-        case port_mode::IN_MODE:
-            dir = ir::port_dir::INPUT;
-            break;
-        case port_mode::OUT_MODE:
-            dir = ir::port_dir::OUTPUT;
-            break;
-        case port_mode::INOUT_MODE:
-            dir = ir::port_dir::INOUT;
-            break;
-        case port_mode::BUFFER_MODE:
-        case port_mode::LINKAGE_MODE:
-            report(p.type.line, p.type.column,
-                   "'buffer' and 'linkage' ports are not supported until later milestones");
-            mode_ok = false;
-            break;
-        }
-        if (t && !t->enum_type_name.empty() && !is_package_type(t->enum_type_name)) {
-            report(p.type.line, p.type.column,
-                   std::format("port '{}' has an enumeration type declared in this "
-                               "architecture: a port's type must come from a package",
-                               p.name));
-            continue;
-        }
-        if (t && !t->record_type_name.empty() && !is_package_type(t->record_type_name)) {
-            report(p.type.line, p.type.column,
-                   std::format("port '{}' has a record type declared in this architecture: "
-                               "a port's type must come from a package",
-                               p.name));
-            continue;
-        }
-        if (t && (t->is_string || t->is_char)) {
-            report(p.type.line, p.type.column,
-                   std::format("port '{}' can't have VHDL's 'string' or 'character' type: these "
-                               "exist only to build 'report'/'assert' message text, with no "
-                               "synthesizable hardware meaning as a port",
-                               p.name));
-            continue;
-        }
-        if (!t || !mode_ok) {
-            continue;
-        }
-        if (!declare_unique(p.name, p.type.line, p.type.column, "port")) {
-            continue;
-        }
-        declare(p.name, *t);
-        if (p.default_value && dir != ir::port_dir::INPUT &&
-            !refuses_initial_value(*p.default_value, "port", p.name) &&
-            !options_.drop_init_values) {
-            report(p.type.line, p.type.column,
-                   std::format("port '{}' has an initial value, which isn't emitted; remove it, "
-                               "or give '--opt init-value=drop' to discard it",
-                               p.name));
-        } else if (p.default_value && dir == ir::port_dir::INPUT) {
+void lowerer::lower_port(const port_decl &p, std::vector<ir::port> &ports)
+{
+    std::optional<ir::type> t = lower_subtype(p.type);
+    ir::port_dir dir = ir::port_dir::INPUT;
+    bool mode_ok = true;
+    switch (p.mode) {
+    case port_mode::IN_MODE:
+        dir = ir::port_dir::INPUT;
+        break;
+    case port_mode::OUT_MODE:
+        dir = ir::port_dir::OUTPUT;
+        break;
+    case port_mode::INOUT_MODE:
+        dir = ir::port_dir::INOUT;
+        break;
+    case port_mode::BUFFER_MODE:
+    case port_mode::LINKAGE_MODE:
+        report(p.type.line, p.type.column,
+               "'buffer' and 'linkage' ports are not supported until later milestones");
+        mode_ok = false;
+        break;
+    }
+    if (t && !t->enum_type_name.empty() && !is_package_type(t->enum_type_name)) {
+        report(p.type.line, p.type.column,
+               std::format("port '{}' has an enumeration type declared in this "
+                           "architecture: a port's type must come from a package",
+                           p.name));
+        return;
+    }
+    if (t && !t->record_type_name.empty() && !is_package_type(t->record_type_name)) {
+        report(p.type.line, p.type.column,
+               std::format("port '{}' has a record type declared in this architecture: "
+                           "a port's type must come from a package",
+                           p.name));
+        return;
+    }
+    if (t && (t->is_string || t->is_char)) {
+        report(p.type.line, p.type.column,
+               std::format("port '{}' can't have VHDL's 'string' or 'character' type: these "
+                           "exist only to build 'report'/'assert' message text, with no "
+                           "synthesizable hardware meaning as a port",
+                           p.name));
+        return;
+    }
+    if (!t || !mode_ok) {
+        return;
+    }
+    if (!declare_unique(p.name, p.type.line, p.type.column, "port")) {
+        return;
+    }
+    declare(p.name, *t);
+    if (p.default_value && dir != ir::port_dir::INPUT &&
+        !refuses_initial_value(*p.default_value, "port", p.name) && !options_.drop_init_values) {
+        report(p.type.line, p.type.column,
+               std::format("port '{}' has an initial value, which isn't emitted; remove it, "
+                           "or give '--opt init-value=drop' to discard it",
+                           p.name));
+    } else if (p.default_value && dir == ir::port_dir::INPUT) {
+        diagnostics_.report(
+            hb::common::severity::WARNING, {file_name_, p.type.line, p.type.column},
+            std::format("input port '{}''s default is applied to instances converted here, "
+                        "but the SV module has none: hand-written instances must connect it",
+                        p.name),
+            "PORTDEFAULT");
+    }
+    ports.push_back(ir::port{p.name, dir, *t, p.type.line});
+}
+
+// A shared variable is storage like a signal; only ':=' vs '<=' assignment differs.
+// Marking it in variable_names_ (never unmarked) exempts its reads from shadowing
+// (lower_comb_process), so reads always see the latest write.
+void lowerer::lower_shared_variable(const shared_variable_decl &v)
+{
+    std::optional<ir::type> t = lower_subtype(v.type);
+    if (!t) {
+        return;
+    }
+    if (!declare_unique(v.name, v.type.line, v.type.column, "shared variable")) {
+        return;
+    }
+    declare(v.name, *t);
+    variable_names_.insert(to_lower(v.name));
+    if (options_.refuse.shared_variables) {
+        report(v.type.line, v.type.column,
+               std::format("--opt shared-var=error: '{}' is a shared variable", v.name));
+    }
+    bool is_kept =
+        v.default_value && !refuses_initial_value(*v.default_value, "shared variable", v.name);
+    if (is_kept && t->array_depth == 0) {
+        reject_dropped_initial_value(*v.default_value, "shared variable", v.name);
+    }
+    std::vector<ir::expr *> init_values;
+    if (is_kept && t->array_depth > 0 && !options_.drop_init_values) {
+        lower_array_initial_value(*v.default_value, *t, v.name, init_values);
+        if (!init_values.empty() && options_.asic_target) {
             diagnostics_.report(
-                hb::common::severity::WARNING, {file_name_, p.type.line, p.type.column},
-                std::format("input port '{}''s default is applied to instances converted here, "
-                            "but the SV module has none: hand-written instances must connect it",
-                            p.name),
-                "PORTDEFAULT");
+                hb::common::severity::WARNING,
+                {file_name_, v.default_value->line, v.default_value->column},
+                std::format("shared variable '{}' has an initial value; an ASIC target "
+                            "needs a vendor memory macro for this (docs/PLAN.md section "
+                            "6; '--target fpga' keeps it as-is)",
+                            v.name),
+                "INITVAL");
         }
-        ports.push_back(ir::port{p.name, dir, *t, p.type.line});
     }
+    region_->signals.push_back(
+        ir::signal{v.name, *t, hb::common::make_array<ir::expr *>(arena_, init_values)});
+}
 
-    // A shared variable is storage like a signal; only ':=' vs '<=' assignment differs.
-    // Marking it in variable_names_ (never unmarked) exempts its reads from shadowing
-    // (lower_comb_process), so reads always see the latest write.
-    for (const shared_variable_decl &v : architecture.shared_variables) {
-        std::optional<ir::type> t = lower_subtype(v.type);
-        if (!t) {
-            continue;
-        }
-        if (!declare_unique(v.name, v.type.line, v.type.column, "shared variable")) {
-            continue;
-        }
-        declare(v.name, *t);
-        variable_names_.insert(to_lower(v.name));
-        if (options_.refuse.shared_variables) {
-            report(v.type.line, v.type.column,
-                   std::format("--opt shared-var=error: '{}' is a shared variable", v.name));
-        }
-        bool is_kept =
-            v.default_value && !refuses_initial_value(*v.default_value, "shared variable", v.name);
-        if (is_kept && t->array_depth == 0) {
-            reject_dropped_initial_value(*v.default_value, "shared variable", v.name);
-        }
-        std::vector<ir::expr *> init_values;
-        if (is_kept && t->array_depth > 0 && !options_.drop_init_values) {
-            lower_array_initial_value(*v.default_value, *t, v.name, init_values);
-            if (!init_values.empty() && options_.asic_target) {
-                diagnostics_.report(
-                    hb::common::severity::WARNING,
-                    {file_name_, v.default_value->line, v.default_value->column},
-                    std::format("shared variable '{}' has an initial value; an ASIC target "
-                                "needs a vendor memory macro for this (docs/PLAN.md section "
-                                "6; '--target fpga' keeps it as-is)",
-                                v.name),
-                    "INITVAL");
-            }
-        }
-        region_->signals.push_back(
-            ir::signal{v.name, *t, hb::common::make_array<ir::expr *>(arena_, init_values)});
-    }
-
-    std::vector<type_decl> all_types(visible_types_.begin(), visible_types_.end());
-    all_types.insert(all_types.end(), architecture.types.begin(), architecture.types.end());
-    // The architecture's constants and types were lowered above, in source order.
-    concurrent_region body = static_cast<const concurrent_region &>(architecture);
-    body.constants = {};
-    body.types = {};
-    lower_region(body, all_types);
-
-    // Checked once, module-wide. declared_names_ filters out a
-    // typo'd/undeclared target (already its own error). Sorted since
-    // an unordered_map's own order isn't deterministic.
+// Checked once, module-wide. declared_names_ filters out a
+// typo'd/undeclared target (already its own error). Sorted since
+// an unordered_map's own order isn't deterministic.
+void lowerer::check_single_drivers()
+{
     struct multi_driver_violation {
         std::string_view display_name;
         std::size_t count;
@@ -5928,6 +6040,43 @@ ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &arc
                            "here -- the first driver is at line {}",
                            v.display_name, v.count, v.first_line));
     }
+}
+
+ir::module *lowerer::run(const entity_decl &entity, const architecture_decl &architecture)
+{
+    // Generics first: declarations below may size themselves from one (resolve_vector_width),
+    // so generics_ must be populated first. `fold_scope` gains each generic as it folds, so a
+    // later default may reference an earlier one, as VHDL allows.
+    constant_table fold_scope = constants_;
+    std::vector<ir::generic> generics_out;
+    for (const generic_decl &g : entity.generics) {
+        std::size_t before = generics_out.size();
+        lower_generic(g, entity, fold_scope, generics_out);
+        if (generics_out.size() > before) {
+            generics_out.back().line = g.line;
+        }
+    }
+
+    lower_declarations(architecture);
+
+    std::vector<ir::port> ports;
+    for (const port_decl &p : entity.ports) {
+        lower_port(p, ports);
+    }
+
+    for (const shared_variable_decl &v : architecture.shared_variables) {
+        lower_shared_variable(v);
+    }
+
+    std::vector<type_decl> all_types(visible_types_.begin(), visible_types_.end());
+    all_types.insert(all_types.end(), architecture.types.begin(), architecture.types.end());
+    // The architecture's constants and types were lowered above, in source order.
+    concurrent_region body = static_cast<const concurrent_region &>(architecture);
+    body.constants = {};
+    body.types = {};
+    lower_region(body, all_types);
+
+    check_single_drivers();
 
     if (!ok_) {
         return nullptr;

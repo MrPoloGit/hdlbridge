@@ -301,6 +301,25 @@ void collect_nets(const emitter &ctx, const hb::ir::region &r, std::unordered_se
     }
 }
 
+// The module line with its ports, or without the parentheses when it has none.
+std::string emit_port_list(emitter &ctx, const hb::ir::module &m, const std::string &generic_header)
+{
+    if (m.ports.empty()) {
+        return std::format("module {}{};\n", ctx.resolve(m.name), generic_header);
+    }
+    std::string out = std::format("module {}{} (\n", ctx.resolve(m.name), generic_header);
+    for (std::size_t i = 0; i < m.ports.size(); ++i) {
+        out += ctx.lead(m.ports[i].line, 1);
+        out += ctx.indent(1) + emit_port(ctx, m.ports[i]);
+        out += (i + 1 < m.ports.size()) ? "," : "";
+        if (i + 1 == m.ports.size() || m.ports[i + 1].line != m.ports[i].line) {
+            out += ctx.trail(m.ports[i].line);
+        }
+        out += "\n";
+    }
+    return out + ");\n";
+}
+
 std::string emit_module(emitter &ctx, const hb::ir::module &m, std::string_view source_file)
 {
     ctx.is_case_sensitive = m.is_case_sensitive;
@@ -338,21 +357,7 @@ std::string emit_module(emitter &ctx, const hb::ir::module &m, std::string_view 
     }
     generic_header += emit_generic_header(ctx, m.generics);
     std::size_t header = out.size();
-    if (m.ports.empty()) {
-        out += std::format("module {}{};\n", ctx.resolve(m.name), generic_header);
-    } else {
-        out += std::format("module {}{} (\n", ctx.resolve(m.name), generic_header);
-        for (std::size_t i = 0; i < m.ports.size(); ++i) {
-            out += ctx.lead(m.ports[i].line, 1);
-            out += ctx.indent(1) + emit_port(ctx, m.ports[i]);
-            out += (i + 1 < m.ports.size()) ? "," : "";
-            if (i + 1 == m.ports.size() || m.ports[i + 1].line != m.ports[i].line) {
-                out += ctx.trail(m.ports[i].line);
-            }
-            out += "\n";
-        }
-        out += ");\n";
-    }
+    out += emit_port_list(ctx, m, generic_header);
     attach(out, header, "", module_trail);
     out += ctx.lead(m.architecture_line, 1);
 

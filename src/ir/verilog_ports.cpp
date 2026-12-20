@@ -129,6 +129,20 @@ bool verilog_lowerer::name_taken(std::string_view name) const
                        [&](const generic &g) { return same(g.name); });
 }
 
+// The port that carries one piece of a split port; none when its name is taken.
+std::optional<port> verilog_lowerer::leaf_port(const port &p, const port_leaf &leaf)
+{
+    if (name_taken(leaf.name)) {
+        fail(std::format("the name '{}' for a piece of port '{}' is already used", leaf.name,
+                         p.name));
+        return std::nullopt;
+    }
+    port q = p;
+    q.name = store(leaf.name);
+    q.kind = leaf.kind.array_depth > 0 ? pack_array(leaf.kind) : flat(leaf.kind, q.name);
+    return q;
+}
+
 // The ports as Verilog has them. A record port with `record=flatten`, or an array port with
 // `array-port=split`, becomes one port per piece; the module keeps a packed signal of the port's
 // own name, so its body does not change. `array-port=flatten` just makes the vector one.
@@ -151,16 +165,9 @@ void verilog_lowerer::lower_ports()
             // Bidirectional nets cannot be joined into a vector: each piece is its own port, and
             // the body reads and drives it by name (make_window).
             for (const port_leaf &leaf : split_inout_[key(p.name)]) {
-                if (name_taken(leaf.name)) {
-                    fail(std::format("the name '{}' for a piece of port '{}' is already used",
-                                     leaf.name, p.name));
-                    continue;
+                if (std::optional<port> q = leaf_port(p, leaf)) {
+                    ports.push_back(*q);
                 }
-                port q = p;
-                q.name = store(leaf.name);
-                q.kind =
-                    leaf.kind.array_depth > 0 ? pack_array(leaf.kind) : flat(leaf.kind, q.name);
-                ports.push_back(q);
             }
             continue;
         }
@@ -169,24 +176,20 @@ void verilog_lowerer::lower_ports()
         signals.push_back(signal{whole, packed, {}, p.line});
         std::vector<std::pair<long long, expr *>> pieces; // by low bit
         for (const port_leaf &leaf : port_leaves(p.kind, std::string(p.name))) {
-            if (name_taken(leaf.name)) {
-                fail(std::format("the name '{}' for a piece of port '{}' is already used",
-                                 leaf.name, p.name));
+            std::optional<port> q = leaf_port(p, leaf);
+            if (!q) {
                 continue;
             }
-            port q = p;
-            q.name = store(leaf.name);
-            q.kind = leaf.kind.array_depth > 0 ? pack_array(leaf.kind) : flat(leaf.kind, q.name);
-            ports.push_back(q);
+            ports.push_back(*q);
             if (p.dir == port_dir::OUTPUT) {
                 concurrent_assign drive;
-                drive.target = q.name;
+                drive.target = q->name;
                 drive.value = make_window(name_ref(whole), position{leaf.low, nullptr},
                                           position{leaf.width, nullptr});
                 drive.line = p.line;
                 assigns.push_back(drive);
             } else {
-                pieces.emplace_back(leaf.low, name_ref(q.name));
+                pieces.emplace_back(leaf.low, name_ref(q->name));
             }
         }
         if (p.dir == port_dir::INPUT && !pieces.empty()) {

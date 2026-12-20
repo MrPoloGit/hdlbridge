@@ -152,23 +152,44 @@ bool lowerer::is_constant_expression(const expr &e)
         e.args, [this](const expr *child) { return is_constant_expression(*child); });
 }
 
-amount lowerer::evaluate(const expr &e)
+// A number, a string or a fill such as '1.
+amount lowerer::evaluate_literal(const expr &e)
 {
-    if (e.kind == expr_kind::NUMBER || e.kind == expr_kind::STRING) {
-        if (e.bits.size() > 63 &&
-            e.bits.substr(0, e.bits.size() - 63).find('1') != std::string_view::npos) {
-            error(e.loc, "this constant doesn't fit 64 bits");
-        }
-        if (e.bits.find_first_of("xz") != std::string_view::npos) {
-            error(e.loc, "a constant used as a number can't hold x or z");
-        }
-        return constant_amount(bits_value(e.bits, e.is_signed));
-    }
     if (e.kind == expr_kind::FILL) {
         if (e.bits.front() != '0' && e.bits.front() != '1') {
             error(e.loc, "a constant used as a number can't hold x or z");
         }
         return constant_amount(e.bits.front() == '1' ? -1 : 0); // cut to its width by the user
+    }
+    if (e.bits.size() > 63 &&
+        e.bits.substr(0, e.bits.size() - 63).find('1') != std::string_view::npos) {
+        error(e.loc, "this constant doesn't fit 64 bits");
+    }
+    if (e.bits.find_first_of("xz") != std::string_view::npos) {
+        error(e.loc, "a constant used as a number can't hold x or z");
+    }
+    return constant_amount(bits_value(e.bits, e.is_signed));
+}
+
+amount lowerer::evaluate_name(const expr &e)
+{
+    symbol *s = find(e.text);
+    if (!s || !s->is_constant()) {
+        error(e.loc,
+              std::format("'{}' isn't a constant; only parameters can be used here", e.text));
+        return constant_amount(1);
+    }
+    if (long long limit = std::exchange(s->wraps_at, 0); limit != 0) {
+        require(hb::ir::binary_op::LT, s->value, constant_amount(limit));
+        require(hb::ir::binary_op::GTE, s->value, constant_amount(s->is_signed ? -limit : 0));
+    }
+    return s->value;
+}
+
+amount lowerer::evaluate(const expr &e)
+{
+    if (e.kind == expr_kind::NUMBER || e.kind == expr_kind::STRING || e.kind == expr_kind::FILL) {
+        return evaluate_literal(e);
     }
     if (e.kind == expr_kind::CAST) {
         return evaluate_cast(e);
@@ -183,17 +204,7 @@ amount lowerer::evaluate(const expr &e)
         return evaluate(*constant_body(e));
     }
     if (e.kind == expr_kind::NAME) {
-        symbol *s = find(e.text);
-        if (!s || !s->is_constant()) {
-            error(e.loc,
-                  std::format("'{}' isn't a constant; only parameters can be used here", e.text));
-            return constant_amount(1);
-        }
-        if (long long limit = std::exchange(s->wraps_at, 0); limit != 0) {
-            require(hb::ir::binary_op::LT, s->value, constant_amount(limit));
-            require(hb::ir::binary_op::GTE, s->value, constant_amount(s->is_signed ? -limit : 0));
-        }
-        return s->value;
+        return evaluate_name(e);
     }
     if (e.kind == expr_kind::SYSTEM_CALL && e.args.size() == 1) {
         amount argument = evaluate(*e.args[0]);

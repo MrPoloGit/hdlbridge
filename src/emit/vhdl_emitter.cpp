@@ -574,8 +574,7 @@ std::string vhdl_writer::write(std::string_view source_file)
                             indent(1), integer_test(*check), indent(2), module_.name);
     }
     std::string entity;
-    std::string copies; // signals standing in for 'out' ports
-    std::string drivers;
+    std::string copies;              // signals standing in for 'out' ports
     std::set<std::string> in_entity; // helpers the entity calls
     auto write_entity = [&] {
         std::set<std::string> in_body = std::exchange(helpers_, {});
@@ -585,12 +584,14 @@ std::string vhdl_writer::write(std::string_view source_file)
             helpers_.erase(key);
         }
     };
-    if (style_.vhdl93) {
+    std::vector<const hb::ir::port *> stood_in = stood_in_outputs();
+    bool is_entity_first = style_.vhdl93 || !stood_in.empty();
+    if (is_entity_first) {
         write_entity(); // before any name is redirected
-        drivers = redirect_read_outputs(copies);
     }
+    std::string drivers = redirect_outputs(stood_in, copies);
     body += region_text(module_, 1) + drivers;
-    if (!style_.vhdl93) {
+    if (!is_entity_first) {
         write_entity();
     }
     for (const std::string &key : in_entity) {

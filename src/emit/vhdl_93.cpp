@@ -1,4 +1,5 @@
-// vhdl_93.cpp - what '--std 93' writes where VHDL-2008 has a shorter form.
+// vhdl_93.cpp - what '--std 93' writes for VHDL-2008's shorter forms, and the signals that
+// stand in for 'out' ports.
 // SPDX-License-Identifier: Apache-2.0
 #include "emit/vhdl_writer.hpp"
 
@@ -102,6 +103,54 @@ void names_of_signals(const hb::ir::region &r, name_set &out)
     }
 }
 
+// The names of which some assignment writes only a part: a bit, a slice or an element.
+void part_writes(std::span<hb::ir::stmt *const> body, name_set &out)
+{
+    for (const hb::ir::stmt *s : body) {
+        bool is_part = s->index || !s->field.empty() ||
+                       (s->target_expr && s->target_expr->kind != hb::ir::expr_kind::NAME);
+        if (s->kind == hb::ir::stmt_kind::ASSIGN && is_part) {
+            out.insert(s->target);
+        }
+        for (const hb::ir::if_branch &branch : s->branches) {
+            part_writes(branch.body, out);
+        }
+        for (const hb::ir::case_choice &choice : s->cases) {
+            part_writes(choice.body, out);
+        }
+        part_writes(s->body, out);
+        for (std::size_t i = 0; s->called && i < s->call_args.size(); ++i) {
+            const hb::ir::expr *at = s->call_args[i];
+            if (s->called->params[i].dir == hb::ir::port_dir::INPUT ||
+                at->kind == hb::ir::expr_kind::NAME) {
+                continue;
+            }
+            while (at->a && at->kind != hb::ir::expr_kind::NAME) {
+                at = at->a;
+            }
+            out.insert(at->text);
+        }
+    }
+}
+
+void part_writes(const hb::ir::region &r, name_set &out)
+{
+    for (const hb::ir::concurrent_assign &a : r.assigns) {
+        if (a.index || !a.field.empty() ||
+            (a.target_expr && a.target_expr->kind != hb::ir::expr_kind::NAME)) {
+            out.insert(a.target);
+        }
+    }
+    for (const hb::ir::process &p : r.processes) {
+        part_writes(p.body, out);
+    }
+    for (const hb::ir::generate *g : r.generates) {
+        for (const hb::ir::generate_arm &arm : g->arms) {
+            part_writes(arm.body, out);
+        }
+    }
+}
+
 } // namespace
 
 // What 'process (all)' would be sensitive to; "" when the process reads no signal.
@@ -126,17 +175,33 @@ std::string vhdl_writer::sensitivity_list(const hb::ir::process &p)
     return out;
 }
 
-// VHDL-93 can't read an 'out' port, so one that is read gets a signal that drives it. The
-// signal's declarations are added to 'declared', the drivers returned.
-std::string vhdl_writer::redirect_read_outputs(std::string &declared)
+// 'out' ports that need a signal to drive them: those read, which VHDL-93 can't do, and those
+// with a starting value written by part, which GHDL loses where a port map converts the type.
+std::vector<const hb::ir::port *> vhdl_writer::stood_in_outputs() const
 {
     name_set read;
-    reads_of(module_, modules_, read);
-    std::string drivers;
+    if (style_.vhdl93) {
+        reads_of(module_, modules_, read);
+    }
+    name_set parts;
+    part_writes(module_, parts);
+    std::vector<const hb::ir::port *> out;
     for (const hb::ir::port &p : module_.ports) {
-        if (p.dir != hb::ir::port_dir::OUTPUT || !read.contains(p.name)) {
-            continue;
+        bool is_needed = read.contains(p.name) || (p.init && parts.contains(p.name));
+        if (p.dir == hb::ir::port_dir::OUTPUT && is_needed) {
+            out.push_back(&p);
         }
+    }
+    return out;
+}
+
+// The signals' declarations are added to 'declared', their drivers returned.
+std::string vhdl_writer::redirect_outputs(std::span<const hb::ir::port *const> ports,
+                                          std::string &declared)
+{
+    std::string drivers;
+    for (const hb::ir::port *stood_in : ports) {
+        const hb::ir::port &p = *stood_in;
         std::string port = names_.ref(p.name);
         std::string signal = names_.fresh(std::format("{}_i", p.name));
         names_.redirect(p.name, signal);

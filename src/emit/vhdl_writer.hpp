@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "emit/vhdl_emitter.hpp"
 #include "emit/vhdl_names.hpp"
@@ -114,7 +115,8 @@ class vhdl_writer
 
     // vhdl_93.cpp
     std::string sensitivity_list(const hb::ir::process &p);
-    std::string redirect_read_outputs(std::string &declared);
+    std::vector<const hb::ir::port *> stood_in_outputs() const;
+    std::string redirect_outputs(std::span<const hb::ir::port *const> ports, std::string &declared);
     std::string qualified_selector(const hb::ir::expr &selector, rep kind);
     std::string conditional_assignment(const std::string &head, const hb::ir::expr &v, rep kind,
                                        int level);

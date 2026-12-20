@@ -96,6 +96,7 @@ class verilog_lowerer
     // verilog_ports.cpp: the interface
     std::vector<port_leaf> port_leaves(const type &kind, const std::string &prefix);
     bool name_taken(std::string_view name) const;
+    std::optional<port> leaf_port(const port &p, const port_leaf &leaf);
     void lower_ports();
     bool splits_port(const type &kind) const;
     expr *window_of_leaf(const std::vector<port_leaf> &leaves, const expr *whole, position low,

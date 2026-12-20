@@ -339,6 +339,157 @@ bool validate(const std::vector<const catalog_entry *> &candidates, std::string_
     return false;
 }
 
+void not_implemented(std::string_view flag, const key_value &kv, const catalog_entry &entry,
+                     std::vector<std::string> &errors)
+{
+    errors.push_back(std::format("{} {}={}: not implemented yet{}{}", flag, kv.key, kv.value,
+                                 entry.why.empty() ? "" : ": ", entry.why));
+}
+
+// 'array-port' and 'record', which say what shape ports take. False for any other key or value.
+bool resolve_port_shape(const key_value &kv, const options &opts, resolved_settings &out,
+                        std::vector<std::string> &errors)
+{
+    // A later value replaces an earlier one, so each starts from the default.
+    if (kv.key == "array-port") {
+        out.flatten_array_ports = false;
+        out.split_array_ports = false;
+    }
+    if (kv.key == "record") {
+        out.flatten_records = false;
+        out.refuse.records = kv.value == "error";
+        if (out.refuse.records) {
+            return true;
+        }
+    }
+    if (kv.key == "array-port" && (kv.value == "flatten" || kv.value == "split")) {
+        // VHDL output takes 'flatten' for SystemVerilog's array ports.
+        bool is_vhdl_flatten = opts.to == target_language::VHDL && kv.value == "flatten";
+        if (opts.to != target_language::VERILOG && !is_vhdl_flatten) {
+            errors.push_back(
+                std::format("--opt array-port={}: not available for this output", kv.value));
+        }
+        out.flatten_array_ports = kv.value == "flatten";
+        out.split_array_ports = kv.value == "split";
+        return true;
+    }
+    if (kv.key == "record" && kv.value == "flatten") {
+        if (opts.to != target_language::VERILOG) {
+            errors.emplace_back("--opt record=flatten: only Verilog output has records to "
+                                "flatten; SystemVerilog keeps them as packed structs");
+        }
+        out.flatten_records = true;
+        return true;
+    }
+    return false;
+}
+
+// One '--opt' whose key and value the catalog knows.
+void resolve_conv_option(const key_value &kv, const catalog_entry &entry, const options &opts,
+                         resolved_settings &out, std::vector<std::string> &errors)
+{
+    if (kv.key == "multi-arch") {
+        // 'last' (this project's default) and 'error' are implemented; 'all' is not (it needs
+        // separate outputs per architecture).
+        if (kv.value == "all") {
+            errors.emplace_back(
+                "--opt multi-arch=all: not implemented yet (only 'last' and 'error' are)");
+        }
+        out.multi_arch_error = kv.value == "error";
+        return;
+    }
+    if (resolve_port_shape(kv, opts, out, errors)) {
+        return;
+    }
+    if (kv.key == "assert") {
+        out.drop_asserts = kv.value == "drop";
+        if (kv.value != "drop" && kv.value != "keep") {
+            errors.push_back(std::format(
+                "--opt assert={}: not implemented yet (only 'keep' and 'drop' are)", kv.value));
+        }
+        return;
+    }
+    if (kv.key == "init-value") {
+        out.drop_init_values = kv.value == "drop";
+        out.refuse.initial_values = kv.value == "error";
+        return;
+    }
+    if (resolve_refusal(kv.key, kv.value, out.refuse)) {
+        return;
+    }
+    if (kv.key == "clocked-process") {
+        out.split_clocked = kv.value == "split";
+        return;
+    }
+    bool is_verilog_row = std::any_of(vsv_input_catalog().begin(), vsv_input_catalog().end(),
+                                      [&](const catalog_entry &row) { return row.key == kv.key; });
+    if (is_verilog_row && reads_verilog(opts) && resolve_verilog(kv.key, kv.value, out.verilog)) {
+        return;
+    }
+    if (kv.value != entry.accepted) {
+        not_implemented("--opt", kv, entry, errors);
+    }
+}
+
+// The '--style' keys that the catalog doesn't check. False for any other key.
+bool resolve_text_layout(const key_value &kv, const options &opts, resolved_settings &out,
+                         std::vector<std::string> &errors)
+{
+    if (kv.key == "indent") {
+        int width = 0;
+        auto [ptr, ec] = std::from_chars(kv.value.data(), std::to_address(kv.value.end()), width);
+        if (ec != std::errc{} || ptr != std::to_address(kv.value.end()) || width < 1 || width > 8) {
+            errors.push_back(
+                std::format("--style indent={}: expected a number from 1 to 8", kv.value));
+            return true;
+        }
+        out.indent_width = width;
+        return true;
+    }
+    if (kv.key == "indent-char") {
+        if (kv.value == "space") {
+            out.indent_char = ' ';
+        } else if (kv.value == "tab") {
+            out.indent_char = '\t';
+        } else {
+            errors.push_back(std::format(
+                "--style indent-char={}: unknown value (expected one of: space, tab)", kv.value));
+        }
+        return true;
+    }
+    if (kv.key == "line-width") {
+        resolve_line_width(kv.value, opts.to == target_language::VHDL, out, errors);
+        return true;
+    }
+    if (kv.key == "line-ending") {
+        if (kv.value == "lf") {
+            out.crlf = false;
+        } else if (kv.value == "crlf") {
+            out.crlf = true;
+        } else {
+            errors.push_back(std::format(
+                "--style line-ending={}: unknown value (expected one of: lf, crlf)", kv.value));
+        }
+        return true;
+    }
+    return false;
+}
+
+void resolve_style_option(const key_value &kv, const catalog_entry &entry, const options &opts,
+                          resolved_settings &out, std::vector<std::string> &errors)
+{
+    if (opts.to == target_language::VHDL && resolve_vhdl_style(kv, out)) {
+        return;
+    }
+    if (kv.key == "comments") {
+        out.strip_comments = kv.value == "strip";
+        return;
+    }
+    if (kv.value != entry.accepted) {
+        not_implemented("--style", kv, entry, errors);
+    }
+}
+
 } // namespace
 
 resolved_settings resolve_options(const options &opts, std::vector<std::string> &errors)
@@ -356,80 +507,8 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
 
     for (const key_value &kv : opts.conv_options) {
         const catalog_entry *entry = nullptr;
-        if (!validate(conv_candidates, "--opt", kv.key, kv.value, errors, &entry)) {
-            continue;
-        }
-        if (kv.key == "multi-arch") {
-            // 'last' (this project's default) and 'error' are implemented; 'all' is not (it needs
-            // separate outputs per architecture).
-            if (kv.value == "all") {
-                errors.emplace_back(
-                    "--opt multi-arch=all: not implemented yet (only 'last' and 'error' are)");
-            }
-            out.multi_arch_error = kv.value == "error";
-            continue;
-        }
-        // A later value replaces an earlier one, so each starts from the default.
-        if (kv.key == "array-port") {
-            out.flatten_array_ports = false;
-            out.split_array_ports = false;
-        }
-        if (kv.key == "record") {
-            out.flatten_records = false;
-            out.refuse.records = kv.value == "error";
-            if (out.refuse.records) {
-                continue;
-            }
-        }
-        if (kv.key == "array-port" && (kv.value == "flatten" || kv.value == "split")) {
-            // VHDL output takes 'flatten' for SystemVerilog's array ports.
-            bool is_vhdl_flatten = opts.to == target_language::VHDL && kv.value == "flatten";
-            if (opts.to != target_language::VERILOG && !is_vhdl_flatten) {
-                errors.push_back(
-                    std::format("--opt array-port={}: not available for this output", kv.value));
-            }
-            out.flatten_array_ports = kv.value == "flatten";
-            out.split_array_ports = kv.value == "split";
-            continue;
-        }
-        if (kv.key == "record" && kv.value == "flatten") {
-            if (opts.to != target_language::VERILOG) {
-                errors.emplace_back("--opt record=flatten: only Verilog output has records to "
-                                    "flatten; SystemVerilog keeps them as packed structs");
-            }
-            out.flatten_records = true;
-            continue;
-        }
-        if (kv.key == "assert") {
-            out.drop_asserts = kv.value == "drop";
-            if (kv.value != "drop" && kv.value != "keep") {
-                errors.push_back(std::format(
-                    "--opt assert={}: not implemented yet (only 'keep' and 'drop' are)", kv.value));
-            }
-            continue;
-        }
-        if (kv.key == "init-value") {
-            out.drop_init_values = kv.value == "drop";
-            out.refuse.initial_values = kv.value == "error";
-            continue;
-        }
-        if (resolve_refusal(kv.key, kv.value, out.refuse)) {
-            continue;
-        }
-        if (kv.key == "clocked-process") {
-            out.split_clocked = kv.value == "split";
-            continue;
-        }
-        bool is_verilog_row =
-            std::any_of(vsv_input_catalog().begin(), vsv_input_catalog().end(),
-                        [&](const catalog_entry &row) { return row.key == kv.key; });
-        if (is_verilog_row && reads_verilog(opts) &&
-            resolve_verilog(kv.key, kv.value, out.verilog)) {
-            continue;
-        }
-        if (kv.value != entry->accepted) {
-            errors.push_back(std::format("--opt {}={}: not implemented yet{}{}", kv.key, kv.value,
-                                         entry->why.empty() ? "" : ": ", entry->why));
+        if (validate(conv_candidates, "--opt", kv.key, kv.value, errors, &entry)) {
+            resolve_conv_option(kv, *entry, opts, out, errors);
         }
     }
 
@@ -450,64 +529,15 @@ resolved_settings resolve_options(const options &opts, std::vector<std::string> 
     out.indent_width = compact_preset ? 2 : 4;
 
     for (const key_value &kv : opts.style_options) {
-        if (kv.key == "indent") {
-            int width = 0;
-            auto [ptr, ec] =
-                std::from_chars(kv.value.data(), std::to_address(kv.value.end()), width);
-            if (ec != std::errc{} || ptr != std::to_address(kv.value.end()) || width < 1 ||
-                width > 8) {
-                errors.push_back(
-                    std::format("--style indent={}: expected a number from 1 to 8", kv.value));
-                continue;
-            }
-            out.indent_width = width;
-            continue;
-        }
-        if (kv.key == "indent-char") {
-            if (kv.value == "space") {
-                out.indent_char = ' ';
-            } else if (kv.value == "tab") {
-                out.indent_char = '\t';
-            } else {
-                errors.push_back(std::format(
-                    "--style indent-char={}: unknown value (expected one of: space, tab)",
-                    kv.value));
-            }
-            continue;
-        }
-        if (kv.key == "line-width") {
-            resolve_line_width(kv.value, opts.to == target_language::VHDL, out, errors);
-            continue;
-        }
-        if (kv.key == "line-ending") {
-            if (kv.value == "lf") {
-                out.crlf = false;
-            } else if (kv.value == "crlf") {
-                out.crlf = true;
-            } else {
-                errors.push_back(std::format(
-                    "--style line-ending={}: unknown value (expected one of: lf, crlf)", kv.value));
-            }
+        if (resolve_text_layout(kv, opts, out, errors)) {
             continue;
         }
         const catalog_entry *entry = nullptr;
-        if (!validate(style_candidates, "--style", kv.key, kv.value, errors, &entry)) {
-            continue;
-        }
-        if (opts.to == target_language::VHDL && resolve_vhdl_style(kv, out)) {
-            continue;
-        }
-        if (kv.key == "comments") {
-            out.strip_comments = kv.value == "strip";
-            continue;
-        }
-        if (kv.value != entry->accepted) {
-            errors.push_back(std::format("--style {}={}: not implemented yet{}{}", kv.key, kv.value,
-                                         entry->why.empty() ? "" : ": ", entry->why));
+        if (validate(style_candidates, "--style", kv.key, kv.value, errors, &entry)) {
+            resolve_style_option(kv, *entry, opts, out, errors);
         }
     }
 
     return out;
 }
-
 } // namespace hb::driver
